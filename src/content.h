@@ -254,37 +254,48 @@ inline void recolorTexture(Bytes& dds, const float want[3]) {
     });
 }
 
+// Any simple one-piece item model of the game works as the starting point for new models.
+struct Template {
+    std::string path, object; std::vector<gsc::Stream> streams; bool flip = false;  // flip: which way round the game expects triangles
+    void orient(gsc::Mesh& m) const {
+        for (size_t i = 0; i + 2 < m.idx.size(); i += 3) if (facing(m, i) * (flip ? -1 : 1) < 0) std::swap(m.idx[i + 1], m.idx[i + 2]);
+    }
+    static float facing(const gsc::Mesh& m, size_t i) {  // does the winding agree with the normals?
+        const gsc::Vert &a = m.verts[m.idx[i]], &b = m.verts[m.idx[i + 1]], &c = m.verts[m.idx[i + 2]]; float u[3] = {b.p.x - a.p.x, b.p.y - a.p.y, b.p.z - a.p.z}, v[3] = {c.p.x - a.p.x, c.p.y - a.p.y, c.p.z - a.p.z};
+        return (u[1] * v[2] - u[2] * v[1]) * (a.n.x + b.n.x + c.n.x) + (u[2] * v[0] - u[0] * v[2]) * (a.n.y + b.n.y + c.n.y) + (u[0] * v[1] - u[1] * v[0]) * (a.n.z + b.n.z + c.n.z);
+    }
+};
+inline Template findTemplate(const Files& f) {
+    std::vector<std::string> tryThese = {"CHARS\\MISC\\ITEMS\\COOKIE_DX11.GSC"};
+    for (auto& n : f.names) if (!n.compare(0, 17, "CHARS\\MISC\\ITEMS\\") && ends(n, "_DX11.GSC")) tryThese.push_back(n);
+    for (auto& n : tryThese) try {
+        if (!f.has(n)) continue;
+        Template t; t.path = n.substr(0, n.size() - 4); gsc::Model m(f.read(n)); if (m.partCount() != 1 || m.streams.size() > 2) continue;
+        gsc::Textures(f.read(t.path + ".NXG_TEXTURES")).main(); f.read(t.path + ".PC_SHADERS"); t.object = m.objectName(); t.streams = m.streams;
+        gsc::Mesh g = m.firstMesh(); float sum = 0; for (size_t i = 0; i + 2 < g.idx.size(); i += 3) { float x = Template::facing(g, i); sum += x > 0 ? 1.f : x < 0 ? -1.f : 0.f; } t.flip = sum < 0; return t;
+    } catch (std::exception&) {}
+    throw Problem("None of the game's item models could be used as a starting point for new models.");
+}
+
 class Builder {
     const Files& f_; const Catalog& c_; Result r_; std::map<std::string, std::string> text_; std::vector<Built> built_; std::vector<ArmorModel> armor_;
     std::string newXml_, collect_, spawns_, csv_, abilities_; std::vector<cd::Entry> minifigs_, faces_;
     std::map<std::string, std::map<size_t, std::vector<int>>> linked_;  // xml file -> insert position -> hashes
     std::map<std::string, std::string> fresh_;                          // pool -> new <resource> elements
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> spawnIn_;
-    std::string cookie_, object_; int serial_ = 0;
+    std::optional<Template> base_; std::string object_; int serial_ = 0;
     const std::string kDir = "CHARS\\MINIFIG\\LWSM\\";
     static constexpr const char* kSuper = "Chars\\Super_Character\\"; static constexpr const char* kTex = "Chars\\Super_Character_Texture\\";
 
     std::string& edit(const std::string& path, const std::string& empty) { auto it = text_.find(path); if (it != text_.end()) return it->second; return text_[path] = f_.has(path) ? f_.readText(path) : empty; }
     void note(const std::string& s) { if (std::find(r_.notes.begin(), r_.notes.end(), s) == r_.notes.end()) r_.notes.push_back(s); }
 
-    // Any simple one-piece item model works as the starting point for new models.
-    void findTemplate() {
-        std::vector<std::string> tryThese = {"CHARS\\MISC\\ITEMS\\COOKIE_DX11.GSC"};
-        for (auto& n : f_.names) if (!n.compare(0, 17, "CHARS\\MISC\\ITEMS\\") && ends(n, "_DX11.GSC")) tryThese.push_back(n);
-        for (auto& n : tryThese) try {
-            if (!f_.has(n)) continue;
-            std::string b = n.substr(0, n.size() - 4); gsc::Model m(f_.read(n)); if (m.partCount() != 1) continue;
-            gsc::Textures t(f_.read(b + ".NXG_TEXTURES")); t.main(); f_.read(b + ".PC_SHADERS"); object_ = m.objectName(); cookie_ = b; return;
-        } catch (std::exception&) {}
-        throw Problem("None of the game's item models could be used as a starting point for new models.");
-    }
     void addModel(const std::string& base, const gsc::Mesh& mesh, const Bytes& dds) {
-        if (cookie_.empty()) findTemplate();
-        gsc::Model m(f_.read(cookie_ + ".GSC")); gsc::Textures t(f_.read(cookie_ + ".NXG_TEXTURES")); Bytes g = m.withMesh(mesh);
+        gsc::Model m(f_.read(base_->path + ".GSC")); gsc::Textures t(f_.read(base_->path + ".NXG_TEXTURES")); gsc::Mesh turned = mesh; base_->orient(turned); Bytes g = m.withMesh(turned);
         uint8_t id[16]; uint64_t h = 0xcbf29ce484222325ull; for (char c : base) h = (h ^ uint8_t(c)) * 0x100000001b3ull;
         for (int i = 0; i < 16; i++) { if (i == 8) h = (h ^ 0x4c57534d) * 0x100000001b3ull; id[i] = uint8_t(h >> (8 * (i % 8))); }
         Bytes x = t.withTexture(dds, id, g);
-        r_.files.add(base + "_DX11.GSC", g); r_.files.add(base + "_DX11.NXG_TEXTURES", x); r_.files.add(base + "_DX11.PC_SHADERS", f_.read(cookie_ + ".PC_SHADERS"));
+        r_.files.add(base + "_DX11.GSC", g); r_.files.add(base + "_DX11.NXG_TEXTURES", x); r_.files.add(base + "_DX11.PC_SHADERS", f_.read(base_->path + ".PC_SHADERS"));
     }
     static std::string resource(const std::string& path, const Spot* s, const std::string& special, const Tinted* tint, const std::string& icon, const std::vector<Tinted>& links, const std::vector<int>& owners, bool open) {
         std::string o = "    <resource"; auto a = [&](const char* k, const std::string& v) { o += std::string(" ") + k + "=\"" + v + "\""; };
@@ -424,7 +435,7 @@ public:
         for (auto& p : picks) { Use u = useOf(*p.first); if (p.second.recolor) fresh_[c_.pools[size_t(p.first->pool)].name] += recolor(*p.first, p.second, u, n.id, hash); else own(*p.first, hash); put(u); }
         for (auto* b : mine) { put(useOf(*b)); std::string& x = fresh_[b->part.pool]; size_t at = x.find("\"" + pathOf(*b) + "\""), e = at == x.npos ? at : x.find("    </resource>", at); if (e != x.npos) x.insert(e, "        <character name=\"" + std::to_string(hash) + "\" />\r\n"); }
         if (!n.weapon.compare(0, 5, "item:")) for (auto& b : built_) if (b.part.pool == "Hand" && b.part.id == n.weapon.substr(5)) put(useOf(b));
-        if (n.armor) for (auto& a : armor_) { cd::Attachment t; t.id = a.piece == models::HEAD && !hasSpot(d, 3) ? 0 : 0x15; t.type = 0; t.locator = a.locator; t.layer = a.layer; t.file = kSuper + ("Survival\\LWSM_" + a.name); t.object = object_; d.list("Attachment")->push_back(cd::make(t, like)); }
+        if (n.armor) for (auto& a : armor_) { if (a.piece == models::HAND && !n.weapon.empty()) continue; cd::Attachment t; t.id = a.piece == models::HEAD && !hasSpot(d, 3) ? 0 : 0x15; t.type = 0; t.locator = a.locator; t.layer = a.layer; t.file = kSuper + ("Survival\\LWSM_" + a.name); t.object = object_; d.list("Attachment")->push_back(cd::make(t, like)); }
         if (const Character* mv = c_.find(n.moves); mv && mv != base) if (auto* m = definition(*mv)) if (auto* from = m->list("Animation Sets"); from && !from->empty()) {
             auto* to = d.list("Animation Sets"); to->clear();
             for (auto& r : *from) { cd::Rec q{"Character Anim Set Reference", {}}; cd::Reader x{r.body}; std::string s = x.s(); cd::put(q.body, 0); cd::putS(q.body, s); q.body.push_back(x.c()); q.body.push_back(x.c()); to->push_back(q); }
@@ -451,12 +462,12 @@ public:
     }
     static bool usable(const cd::File& d) { return d.list("Material") && d.list("Texture") && d.list("Attachment") && !d.list("Attachment")->empty() && d.list("Animation Sets"); }
     static bool hasSpot(cd::File& d, int locator) { for (auto& r : *d.list("Attachment")) if (cd::readAttachment(r).locator == locator) return true; return false; }
-    std::vector<std::string> playerCharacters() const { std::vector<std::string> v; for (int i = 1; i <= 20; i++) { char b[16]; snprintf(b, sizeof b, "Custom_%02d", i); v.push_back(b); } v.push_back("LWSM_survivor"); v.push_back("Astronaut"); v.push_back("IntergalacticGirl"); return v; }
+    std::vector<std::string> playerCharacters() const { std::vector<std::string> v; for (int i = 1; i <= 20; i++) v.push_back((i < 10 ? "Custom_0" : "Custom_") + std::to_string(i)); v.push_back("LWSM_survivor"); v.push_back("Astronaut"); v.push_back("IntergalacticGirl"); return v; }
 
     Result build(const std::vector<NewCharacter>& people, const Options& o) {
         // New parts belong to the Survivor, who is always unlocked, so they show up in the customizer from the start.
         const int survivor = cd::nameHash("LWSM_survivor");
-        if (!built_.empty() || !armor_.empty()) findTemplate();
+        if (!built_.empty() || !armor_.empty()) { base_ = findTemplate(f_); object_ = base_->object; }
         for (auto it = built_.begin(); it != built_.end();) try { addPart(*it, survivor); ++it; } catch (std::exception& e) { note(it->part.name + ": " + e.what()); it = built_.erase(it); }
         for (auto& a : armor_) {
             tex::Image grey; grey.w = grey.h = 64; grey.px.resize(64 * 64 * 4); for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) { uint8_t v = uint8_t(170 + ((x / 8 + y / 8) & 1) * 12); uint8_t* p = &grey.px[size_t(y * 64 + x) * 4]; p[0] = p[1] = p[2] = v; p[3] = 255; }

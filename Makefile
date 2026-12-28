@@ -3,7 +3,7 @@ CXX := x86_64-w64-mingw32-g++-posix
 CC := x86_64-w64-mingw32-gcc-posix
 WINDRES := x86_64-w64-mingw32-windres
 B ?= build
-INC := -Ithird_party/imgui -Ithird_party/stb -Ithird_party/ufbx -Isrc
+INC := -Ithird_party/imgui -isystem third_party/stb -isystem third_party/ufbx -Isrc
 FLAGS := -O2 -DUNICODE -D_UNICODE -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -DNOMINMAX -DIMGUI_IMPL_WIN32_DISABLE_GAMEPAD $(INC)
 CXXFLAGS := -std=c++20 -Wall -Wextra -Wno-missing-field-initializers -Wno-cast-function-type $(FLAGS)
 LINK := -static -s

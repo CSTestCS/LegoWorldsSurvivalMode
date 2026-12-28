@@ -115,7 +115,8 @@ inline void lz2k(const uint8_t* in, size_t n, uint8_t* out, size_t outN) {
 }
 
 // TT's "DFLT": ordinary deflate with the block type numbers for stored and dynamic swapped.
-inline void dflt(const uint8_t* in, size_t n, uint8_t* out, size_t outN) {
+// `plain`: ordinary Deflate block numbers. The other way round, 0 and 2 trade places and stored blocks have no check value.
+inline void dflt(const uint8_t* in, size_t n, uint8_t* out, size_t outN, bool plain) {
     static const uint16_t LB[] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
     static const uint8_t LE[] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
     static const uint16_t DB[] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
@@ -128,10 +129,11 @@ inline void dflt(const uint8_t* in, size_t n, uint8_t* out, size_t outN) {
     };
     auto bits = [&](int k) { int v = 0; for (int i = 0; i < k; i++) v |= bit() << i; return v; };
     for (bool last = false; !last && o < outN;) {
-        last = bit(); int type = bits(2);
+        last = bit(); int type = bits(2); if (plain && type != 1) type = type == 0 ? 2 : type == 2 ? 0 : 3;
         if (type == 2) {
             size_t b = (bp + 7) / 8; if (b + 2 > n) throw Fail("DFLT stored block");
             size_t len = in[b] | in[b + 1] << 8; b += 2;
+            if (plain) { if (b + 2 > n || (in[b] | in[b + 1] << 8) != int(~len & 0xffff)) throw Fail("DFLT stored block"); b += 2; }
             if (b + len > n || o + len > outN) throw Fail("DFLT stored block");
             memcpy(out + o, in + b, len); o += len; bp = (b + len) * 8; continue;
         }
@@ -190,7 +192,7 @@ inline Bytes unpack(Bytes z) {
                 memcpy(out.data() + at, z.data() + p, us); rc4(key, 4, out.data() + at, us);
             } else if (zs == us) memcpy(out.data() + at, z.data() + p, us);
             else if (lz) lz2k(z.data() + p, zs, out.data() + at, us);
-            else dflt(z.data() + p, zs, out.data() + at, us);
+            else try { dflt(z.data() + p, zs, out.data() + at, us, false); } catch (Fail&) { dflt(z.data() + p, zs, out.data() + at, us, true); }
             p += zs;
         }
         z.swap(out);

@@ -1,0 +1,161 @@
+// The game's file formats, tried on a tiny made-up "game": no real game data is needed or included.
+#define STB_IMAGE_IMPLEMENTATION
+#include <random>
+#include "../src/studio.h"
+using namespace content;
+static int failed = 0;
+#define CHECK(x) do { if (!(x)) { failed++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
+
+struct Out { Bytes b; Out& be(uint32_t v, int n = 4) { while (n--) b.push_back(uint8_t(v >> (8 * n))); return *this; } Out& f(float x) { uint32_t v; memcpy(&v, &x, 4); return be(v); } Out& t(const char* s, size_t n) { b.insert(b.end(), s, s + n); return *this; } Out& zero(size_t n) { b.resize(b.size() + n); return *this; } };
+static Bytes block(const char* name, const Bytes& body) { Bytes o; cd::put(o, uint32_t(8 + strlen(name) + 1 + body.size())); cd::putS(o, name); o.insert(o.end(), body.begin(), body.end()); return o; }
+static void add(Bytes& o, const Bytes& x) { o.insert(o.end(), x.begin(), x.end()); }
+static Bytes str(const std::string& s) { Bytes o; cd::putS(o, s); return o; }
+static Bytes definition(const std::vector<std::string>& comps) {  // an empty character file or character list
+    const std::vector<std::string> classes = {"Root", "Character Texture", "Character Material", "Character Attachment", "Character Anim Set Reference", "CharDef File"}; Bytes o, v; cd::put(v, 0x30); add(o, block("StreamInfo", v)); add(o, block("TypeList", v));
+    Bytes l; cd::put(l, uint32_t(classes.size())); for (auto& c : classes) { Bytes x = str(c); if (c == "Root") { Bytes k; cd::put(k, uint32_t(comps.size())); for (auto& n : comps) add(k, block("Comp", str(n))); add(x, block("Components", k)); } add(l, block("Class", x)); }
+    add(o, block("ClassList", l)); cd::put(o, 7); Bytes r; cd::put(r, 0); r.push_back(42); for (size_t i = 0; i < comps.size(); i++) { Bytes n; cd::put(n, 0); add(r, block("OLST", n)); }
+    Bytes b; cd::put(b, 1); b.push_back(0); b.push_back(0); add(b, block("MOBJ", r)); add(o, block("OLST", b)); return o;
+}
+static const std::vector<std::string> kLists = {"Animation Sets", "Texture", "Krawly Texture", "Material", "Attachment"};
+static cd::Rec attachment(const cd::Attachment& a) { cd::Attachment none; Bytes b; cd::Rec like{"Character Attachment", {}}; Bytes& q = like.body; for (int i = 0; i < 4; i++) cd::put(q, 0); q.push_back(0); for (int i = 0; i < 20; i++) cd::put(q, 0); q.push_back(1); cd::putS(q, ""); q.push_back(0); cd::putS(q, ""); for (int i = 0; i < 31; i++) q.push_back(uint8_t(i)); return cd::make(a, like); }
+static Bytes person(const std::string& look, cd::Color skin) {
+    cd::File d(definition(kLists)); cd::Rec an{"Character Anim Set Reference", {}}; cd::put(an.body, 0); cd::putS(an.body, "Anims_" + look); an.body.push_back(0); an.body.push_back(0); d.list("Animation Sets")->push_back(an);
+    d.list("Texture")->push_back(cd::make(cd::Texture{3, 0, "Chars\\Super_Character_Texture\\Body\\" + look})); cd::Material m; m.material = 1; m.tint[0] = skin; d.list("Material")->push_back(cd::make(m));
+    cd::Attachment h; h.type = 0; h.locator = 3; h.layer = 13; h.file = "Chars\\Super_Character\\Hat\\Cap"; h.object = "cap"; d.list("Attachment")->push_back(attachment(h)); return d.build();
+}
+static const uint8_t kId[16] = {9, 8, 7, 6, 5, 4, 3, 2, 1, 2, 3, 4, 5, 6, 7, 8};
+static Bytes model() {  // one triangle, facing its normals
+    Out o; o.t("\0\0\0\1LBTN\0\0\0\0default_string\0thing\0", 33); o.b.insert(o.b.end(), kId, kId + 16); o.t("HSEM", 4).be(0xaf).be(1).be(0).be(2);
+    const float p[3][3] = {{0, 0, 0}, {.1f, 0, 0}, {0, .1f, 0}};
+    o.be(1).be(0x100).be(3).t("DXTV", 4).be(0xa9).be(1).t("\0\6\0", 3).zero(6); for (auto& v : p) for (int k = 0; k < 4; k++) { uint16_t h = gsc::toHalf(k < 3 ? v[k] : 1); o.b.push_back(uint8_t(h)); o.b.push_back(uint8_t(h >> 8)); } o.zero(4);
+    o.be(1).be(0x100).be(3).t("DXTV", 4).be(0xa9).be(3).t("\1\10\0\2\11\4\5\5\10", 9).zero(6); for (int i = 0; i < 3; i++) o.t("\200\200\377\377\377\377\377\377\0\0\0\0", 12); o.zero(4);
+    o.be(0).be(1).be(0x100).be(3).be(2).t("\0\0\1\0\2\0", 6); size_t t = o.b.size(); o.zero(70); auto put = [&](size_t at, uint32_t v) { for (int i = 0; i < 4; i++) o.b[t + at + size_t(i)] = uint8_t(v >> (24 - 8 * i)); }; put(4, 3); put(14, 3); return o.zero(24).b;
+}
+static tex::Image flat(int s, uint8_t r, uint8_t g, uint8_t b) { tex::Image i; i.w = i.h = s; for (int k = 0; k < s * s; k++) i.px.insert(i.px.end(), {r, g, b, 255}); return i; }
+static Bytes textures(const tex::Image& im) { Out o; o.t("\0\0\0\0.CC4TSXTROTV", 16).be(1); o.b.insert(o.b.end(), kId, kId + 16); o.zero(3).be(5, 2).t("thing", 5).zero(9); add(o.b, tex::encodeDds(im, false)); return o.zero(4).b; }
+
+static void writeGame(const fs::path& dir) {
+    dat::Writer w; auto res = [](const char* path, const char* more, const char* owner) { return std::string("    <resource path=\"") + path + "\" " + more + " icon_path=\"\" unlocked_by_default=\"false\">\r\n        <character name=\"" + std::to_string(cd::nameHash(owner)) + "\" />\r\n    </resource>\r\n"; };
+    for (const char* n : {"Cowboy", "Pirate"}) { std::string c = std::string("chars\\minifig\\") + n + "\\" + n; w.add(c + ".cd", person(n, {.9f, .7f, .2f})); w.add(c + ".txt", std::string("txt_file \"x\"\r\nname_override_tag tag_") + n + "\r\nAbility \"JetpackFlight\"\r\nSFX_Hurt ouch\r\n"); w.add(std::string("chars\\super_character_texture\\body\\") + n + "_dx11.tex", tex::encodeDds(flat(64, 40, 60, 200), false)); }
+    w.add("chars\\minifig\\custom\\custom_01.cd", person("Cowboy", {1, 1, 1})); w.add("chars\\minifig\\custom\\custom_01.txt", std::string("Ability \"Walks\"\r\nAbility \"JetpackFlight\"\r\n"));
+    w.add("chars\\templatecharacters\\minifigtemplate_standard.txt", std::string("Ability \"JetpackFlight\" // up\r\nAbility \"Walks\"\r\n")); w.add("abilities\\characters\\flying.txt", std::string("ability_start \"JetpackFlight\"\r\nability_end\r\n")); w.add("abilities\\abilities.txt", std::string("txt_file \"abilities/characters/flying.txt\"\r\n"));
+    w.add(Catalog::kMainXml, "<resource_pool name=\"Body Front\">\r\n" + res("Body\\Cowboy", "", "Cowboy") + res("Body\\Pirate", "", "Pirate") + "</resource_pool>\r\n<resource_pool name=\"Hat\">\r\n" + res("Hat\\Cap", "locator_id=\"3\" layer_id=\"13\" special_name=\"cap\"", "Pirate") + "</resource_pool>\r\n");
+    w.add("chars\\badger_minifig.cpj", definition({"Char Def Files"})); w.add("chars\\badger_facetex.cpj", definition({"Char Def Files"})); w.add("chars\\collection.txt", std::string("collect \"Cowboy\" locked\r\n"));
+    w.add("stuff\\text\\text.csv", std::string("\"TAG_COWBOY\",\"All\",\"Char\",\"Rancher\"\r\n")); w.add("stuff\\terraform\\themes\\index.txt", std::string("Desert.txt\r\n")); w.add("stuff\\terraform\\themes\\desert.txt", std::string("Name x\r\nCharacters\r\n{\r\n\tAddCharacter = \"Cowboy\"\r\n}\r\n"));
+    w.add("chars\\misc\\items\\cookie_dx11.gsc", model()); w.add("chars\\misc\\items\\cookie_dx11.nxg_textures", textures(flat(16, 9, 9, 9))); w.add("chars\\misc\\items\\cookie_dx11.pc_shaders", std::string("shaders"));
+    w.add("icons\\hud\\icon brickbybrick_dx11.tex", tex::encodeDds(flat(64, 1, 200, 3), true));
+    Bytes d = w.build("x"); std::fill(d.begin() + 8, d.begin() + 12, 0); sm::writeFile(dir / "GAME0.DAT", text(d));
+}
+
+int main() {
+    {   // compression
+        const std::string want = "survival survival survival";
+        auto chunk = [](const char* k, uint32_t a, uint32_t b, const Bytes& z) { Bytes o(k, k + 4); cd::put(o, a); cd::put(o, b); add(o, z); return o; };
+        const Bytes fixedBlock = {43,46,45,42,203,44,75,204,81,40,70,103,0,0}, dynamic = {69,146,75,146,195,48,8,68,247,57,133,143,144,200,82,156,248,54,136,239,84,165,230,254,203,129,24,52,59,176,48,253,104,248,252,252,242,118,63,183,219,39,130,199,185,225,21,181,115,155,124,133,187,135,102,87,220,207,205,148,230,149,12,79,64,21,174,236,233,25,211,148,76,143,115,3,0,165,122,126,157,27,153,145,16,101,171,247,18,117,249,148,122,56,0,104,198,129,128,245,16,16,162,148,153,99,48,91,181,126,4,8,169,162,100,238,40,50,109,162,214,135,35,72,13,88,49,199,123,188,150,186,115,100,219,230,32,80,177,147,80,253,223,28,69,140,83,174,57,139,226,26,172,133,39,66,106,85,236,52,42,32,182,90,57,14,226,100,152,179,126,57,74,189,57,71,250,209,28,4,202,114,39,33,78,155,247,216,138,172,172,69,55,46,99,118,135,97,19,179,122,238,209,69,221,170,42,24,177,73,167,165,50,118,127,150,250,126,172,125,239,14,2,21,191,191,91,206,141,223,195,220,250,183,59,139,40,112,86,118,135,33,224,89,167,210,131,6,149,17,114,210,222,99,237,232,119,32,9,216,71,169,247,231,114,190,59,200,18,12,75,102,233,189,99,60,72,107,135,179,40,3,102,229,8,24,252,31,117,196,197,168,24,149,207,35,174,6,17,137,165,74,122,169,15,231,168,182,113,47,21,31,95,187,50,9,20,156,245,20,11,210,169,120,251,3}; std::string longText = "line 0: \n"
+            "line 1: c\n"
+            "line 2: be\n"
+            "line 3: bhh\n"
+            "line 4: hgdb\n"
+            "line 5: hagga\n"
+            "line 6: hedbfa\n"
+            "line 7: aaagdga\n"
+            "line 8: dhhdfddh\n"
+            "line 9: \n"
+            "line 10: e\n"
+            "line 11: ag\n"
+            "line 12: bce\n"
+            "line 13: bfgd\n"
+            "line 14: eehga\n"
+            "line 15: hdggcf\n"
+            "line 16: fbhbcgf\n"
+            "line 17: hahaegcc\n"
+            "line 18: \n"
+            "line 19: d\n"
+            "line 20: ad\n"
+            "line 21: dgf\n"
+            "line 22: fhea\n"
+            "line 23: gcdga\n"
+            "line 24: hfdghf\n"
+            "line 25: gfafhad\n"
+            "line 26: ccbeabba\n"
+            "line 27: \n"
+            "line 28: h\n"
+            "line 29: ae\n"
+            "line 30: deb\n"
+            "line 31: cfeb\n"
+            "line 32: ccece\n"
+            "line 33: ehfhhb\n"
+            "line 34: aegfgde\n"
+            "line 35: bedgadag\n"
+            "line 36: \n"
+            "line 37: c\n"
+            "line 38: ac\n"
+            "line 39: hgd\n"
+            "line 40: hdag\n"
+            "line 41: fgaec\n"
+            "line 42: daebbe\n"
+            "line 43: ecgecaa\n"
+            "line 44: dhcagdfb\n"
+            "line 45: \n"
+            "line 46: d\n"
+            "line 47: gd\n"
+            "line 48: hbg\n"
+            "line 49: ehaf\n"
+            "line 50: geacd\n"
+            "line 51: fcfgde\n"
+            "line 52: bgfhdba\n"
+            "line 53: bcccdefe\n"
+            "line 54: \n"
+            "line 55: f\n"
+            "line 56: ff\n"
+            "line 57: bed\n"
+            "line 58: hcbf\n"
+            "line 59: agbgc\n";
+        CHECK(text(dat::unpack(chunk("DFLT", uint32_t(fixedBlock.size()), 26, fixedBlock))) == want);
+        CHECK(text(dat::unpack(chunk("DFLT", uint32_t(dynamic.size()), uint32_t(longText.size()), dynamic))) == longText);
+        Bytes other = dynamic; other[0] &= uint8_t(~6); CHECK(text(dat::unpack(chunk("DFLT", uint32_t(other.size()), uint32_t(longText.size()), other))) == longText);  // block numbers the other way round
+        Bytes z = bytes(want); uint8_t key[4] = {26, 0, 0, 0}; dat::detail::rc4(key, 4, z.data(), z.size()); CHECK(text(dat::unpack(chunk("ZIPX", 26, 26, z))) == want);
+        bool threw = false; Bytes bad(dynamic.begin(), dynamic.begin() + 100); try { dat::unpack(chunk("DFLT", 100, uint32_t(longText.size()), bad)); } catch (std::exception&) { threw = true; } CHECK(threw);
+    }
+    {   // pictures
+        tex::Image im = flat(64, 200, 30, 40), back; for (int i = 0; i < 64 * 20; i++) { im.px[size_t(i) * 4] = im.px[size_t(i) * 4 + 1] = im.px[size_t(i) * 4 + 2] = 10; }
+        Bytes d = tex::encodeDds(im, false); CHECK(tex::decode(d, back) && std::abs(back.px[64 * 60 * 4] - 200) < 9 && back.px[0] < 20);
+        const float green[3] = {.1f, .8f, .2f}; recolorTexture(d, green); CHECK(tex::decode(d, back)); const uint8_t* p = &back.px[64 * 60 * 4]; CHECK(p[1] > 180 && p[0] < 50); CHECK(back.px[1] < 40);  // the print stays dark
+        for (int m = 0; m < sm::kMaterialCount; m++) CHECK(models::skin(nullptr, m, 1, 3).px.size() == 128 * 128 * 4);
+    }
+    {   // shapes
+        for (auto& d : sm::builtinItems()) for (auto& h : studio::hangs(d.slot)) { gsc::Mesh g = studio::pieceMesh(studio::simpleShape(d), d, h); CHECK(g.idx.size() > 30); models::Mesh m = models::pack(g, gsc::Model(model()).streams), back; CHECK(models::fromFile(models::toFile(m), back) && back.idx == m.idx); }
+        studio::Mesh ball; for (int i = 0; i < 300; i++) studio::cylinder(ball, {0, i * .01f, 0}, 1 + i * .001f, .01f); gsc::Mesh g = studio::toGame(ball, studio::scaleBy(1), {}, 5000); CHECK(g.verts.size() <= 5000 && g.idx.size() > 3000);
+        std::string junk = models::toFile(models::Mesh()); models::Mesh none; CHECK(!models::fromFile(junk, none) && !models::fromFile("LWSMMESH", none));
+    }
+    fs::path dir = fs::temp_directory_path() / ("lwsm_content_test_" + std::to_string(std::random_device{}())); fs::create_directories(dir / "SurvivalMode" / "characters"); fs::create_directories(dir / "SurvivalMode" / "parts"); writeGame(dir);
+    sm::writeFile(dir / "PATCH.DAT", [] { dat::Writer w; w.add("chars\\collection.txt", std::string("collect \"SomeoneElse\"\r\n")); Bytes b = w.build("x"); std::fill(b.begin() + 8, b.begin() + 12, 0); return text(b); }());  // another mod
+    const std::string theirs = sm::readFile(dir / "PATCH.DAT"); auto quiet = [](const std::string&) {};
+    try {
+        auto w = studio::openWorld(dir, quiet); const Catalog& c = w->catalog; CHECK(c.chars.size() == 3 && c.parts.size() == 3 && c.flyAbilities.size() == 1 && c.themes.size() == 1); CHECK(c.find("cowboy") && c.find("cowboy")->label == "Rancher");
+        NewCharacter n; n.id = "raider"; n.name = "Rai\"der"; n.moves = "PIRATE"; n.weapon = "item:sword|4"; n.mood = HOSTILE; n.price = 1234; n.weight = 2; n.parts["Body Front"] = {c.outfit("PIRATE").at("Body Front"), true, {1, 0, 0}}; n.parts["Hat"] = {c.outfit("PIRATE").at("Hat")};
+        CHECK(toText(characterFromText("raider", toText(n))) == toText(n)); sm::writeFile(dir / "SurvivalMode" / "characters" / "raider.txt", toText(n));
+        sm::writeFile(dir / "SurvivalMode" / "parts" / "broken.txt", std::string("name=Broken\npool=Hat\n"));
+        for (int round = 0; round < 2; round++) {  // the second build replaces the first
+            auto r = studio::rebuild(dir, *w, true, quiet); CHECK(r.file == "PATCH0.DAT" && r.characters == 2); CHECK(r.notes.size() == 1 && r.notes[0].find("Broken") != std::string::npos); for (auto& x : r.notes) if (r.notes.size() != 1) printf("  note: %s\n", x.c_str());
+        }
+        CHECK(sm::readFile(dir / "PATCH.DAT") == theirs); CHECK(!fs::exists(dir / "PATCH1.DAT")); CHECK(sm::readFile(dir / "SurvivalMode" / "pictures.txt").find(" icon_brickbybrick_dx11\n") != std::string::npos);
+        dat::Archive p((dir / "PATCH0.DAT").string(), true); auto get = [&](const char* f) { return text(p.read(f)); };
+        std::string col = get("chars\\collection.txt"); CHECK(col.find("SomeoneElse") != col.npos);  // builds on the other mod's copy
+        CHECK(col.find("collect \"LWSM_raider\" locked buy_in_shop 1234") != col.npos && col.find("customiser_parts") != col.npos && col.find("collect \"LWSM_survivor\" UnlockedByDefault") != col.npos);
+        cd::File d(p.read("chars\\minifig\\lwsm\\lwsm_raider.cd")); CHECK(cd::readAnimSet(d.list("Animation Sets")->at(0)) == "Anims_Pirate"); std::set<std::string> on; for (auto& a : *d.list("Attachment")) on.insert(cd::readAttachment(a).file); CHECK(on.count("Chars\\Super_Character\\Hat\\Cap") && on.count("Chars\\Super_Character\\Items\\LWSM_sword_4") && on.size() == 2);
+        std::string tex = cd::readTexture(d.list("Texture")->at(0)).path; tex::Image im; CHECK(tex.find("LWSM_raider") != tex.npos && tex::decode(p.read(tex + "_DX11.TEX"), im) && im.px[0] > 200 && im.px[2] < 60);
+        cd::File s(p.read("chars\\minifig\\lwsm\\lwsm_survivor.cd")); CHECK(s.list("Attachment")->size() == 5); CHECK(cd::File(p.read("chars\\badger_minifig.cpj")).list("Char Def Files")->size() == 2);
+        std::string x = get(Catalog::kMainXml); CHECK(x.find("Survival\\LWSM_helmet") != x.npos && x.find("name=\"" + std::to_string(cd::nameHash("LWSM_raider")) + "\"") != x.npos);
+        std::string theme = get("stuff\\terraform\\themes\\desert.txt"); CHECK(theme.find("AddCharacter = \"LWSM_raider\"") != theme.npos && theme.find("LWSM_survivor") == theme.npos && theme.find("Cowboy") != theme.npos);
+        std::string tpl = get("chars\\templatecharacters\\minifigtemplate_standard.txt"), cus = get("chars\\minifig\\custom\\custom_01.txt"); CHECK(tpl.find("// Survival Mode: Ability \"JetpackFlight\"") == 0 && tpl.find("\nAbility \"Walks\"") != tpl.npos && cus.find("// Survival Mode: Ability") != cus.npos);
+        CHECK(get("abilities\\lwsm_characters.txt").find("AggressiveBehaviour") != std::string::npos); CHECK(get("stuff\\text\\patch.csv").find("Rai'der") != std::string::npos);
+        Bytes g = p.read("chars\\super_character\\survival\\lwsm_helmet_dx11.gsc"); gsc::Mesh m = gsc::Model(g).firstMesh(); CHECK(m.idx.size() > 100); int wrong = 0; for (size_t i = 0; i + 2 < m.idx.size(); i += 3) wrong += Template::facing(m, i) < -1e-9f; CHECK(!wrong);
+        gsc::Textures t(p.read("chars\\super_character\\survival\\lwsm_helmet_dx11.nxg_textures")); CHECK(models::findMark(&t.d[t.list[0].dds + 128]) == models::HEAD); CHECK(std::search(g.begin(), g.end(), kId, kId + 16) == g.end());
+        auto r = studio::rebuild(dir, *w, false, quiet); dat::Archive q((dir / r.file).string(), true); CHECK(!q.has("chars\\templatecharacters\\minifigtemplate_standard.txt"));  // flying stays when asked
+    } catch (std::exception& e) { CHECK(!"no exception"); printf("  %s\n", e.what()); }
+    try { studio::removePatch(dir); } catch (std::exception&) { CHECK(!"patch removal"); }
+    CHECK(!fs::exists(dir / "PATCH0.DAT") && sm::readFile(dir / "PATCH.DAT") == theirs); std::error_code ec; fs::remove_all(dir, ec);
+    if (failed) printf("%d FAILED\n", failed); else printf("content: all passed\n");
+    return failed != 0;
+}

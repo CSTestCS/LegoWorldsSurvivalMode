@@ -1,0 +1,225 @@
+// Survival Forge without its windows: shapes, model import, and turning everything the player made into game files.
+// The mannequin uses the game's own proportions: x to the character's left, y up, z out of the chest, 1 unit = kUnit in game.
+#pragma once
+#include <atomic>
+#include <mutex>
+#include "content.h"
+#include "stb_image.h"
+#include "ufbx.h"
+
+namespace studio {
+namespace fs = std::filesystem;
+struct Vec { float x = 0, y = 0, z = 0; };
+inline Vec operator+(Vec a, Vec b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline Vec operator-(Vec a, Vec b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline Vec operator*(Vec a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+inline float dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline Vec cross(Vec a, Vec b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+inline Vec norm(Vec a) { float l = std::sqrt(dot(a, a)); return l > 1e-12f ? a * (1 / l) : Vec{0, 1, 0}; }
+struct Mat { float m[4][4]; };  // row vectors: p * M
+inline Mat mul(const Mat& a, const Mat& b) { Mat r{}; for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) for (int k = 0; k < 4; k++) r.m[i][j] += a.m[i][k] * b.m[k][j]; return r; }
+inline Mat moveBy(Vec t) { return {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {t.x, t.y, t.z, 1}}}; }
+inline Mat scaleBy(float s) { return {{{s, 0, 0, 0}, {0, s, 0, 0}, {0, 0, s, 0}, {0, 0, 0, 1}}}; }
+inline Mat rotate(int axis, float deg) { float a = deg * 3.14159265f / 180, c = std::cos(a), s = std::sin(a); int i = (axis + 1) % 3, j = (axis + 2) % 3; Mat r = scaleBy(1); r.m[i][i] = c; r.m[i][j] = s; r.m[j][i] = -s; r.m[j][j] = c; return r; }
+inline Vec apply(const Mat& m, Vec p) { return {p.x * m.m[0][0] + p.y * m.m[1][0] + p.z * m.m[2][0] + m.m[3][0], p.x * m.m[0][1] + p.y * m.m[1][1] + p.z * m.m[2][1] + m.m[3][1], p.x * m.m[0][2] + p.y * m.m[1][2] + p.z * m.m[2][2] + m.m[3][2]}; }
+inline Vec turn(const Mat& m, Vec n) { return norm(apply(m, n) - apply(m, {})); }
+
+struct Vertex { Vec p, n; float u = 0, v = 0; };
+typedef std::vector<Vertex> Mesh;  // plain triangles
+inline void tri(Mesh& m, Vec a, Vec b, Vec c) { Vec n = norm(cross(b - a, c - a)); m.push_back({a, n}); m.push_back({b, n}); m.push_back({c, n}); }
+inline void prism(Mesh& m, Vec c, Vec half, float topX = 1) {  // box whose top can be narrower; every face shows the whole texture
+    Vec p[8]; for (int i = 0; i < 8; i++) p[i] = {c.x + (i & 1 ? half.x : -half.x) * (i & 2 ? topX : 1), c.y + (i & 2 ? half.y : -half.y), c.z + (i & 4 ? half.z : -half.z)};
+    const int f[6][4] = {{4, 5, 7, 6}, {1, 0, 2, 3}, {5, 1, 3, 7}, {0, 4, 6, 2}, {6, 7, 3, 2}, {0, 1, 5, 4}}; const float uv[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
+    for (auto& q : f) for (auto& t : {std::array<int, 3>{0, 1, 2}, std::array<int, 3>{0, 2, 3}}) { tri(m, p[q[t[0]]], p[q[t[1]]], p[q[t[2]]]); for (int k = 0; k < 3; k++) { Vertex& v = m[m.size() - 3 + size_t(k)]; v.u = uv[t[size_t(k)]][0]; v.v = uv[t[size_t(k)]][1]; } }
+}
+inline void cylinder(Mesh& m, Vec bottom, float r, float h, float topR = -1, float from = 0, float to = 6.2831853f, bool caps = true) {
+    if (topR < 0) topR = r;
+    const int N = 32;
+    for (int i = 0; i < N; i++) {
+        float f0 = float(i) / N, f1 = float(i + 1) / N, a = from + (to - from) * f0, b = from + (to - from) * f1; Vec da{std::sin(a), 0, std::cos(a)}, db{std::sin(b), 0, std::cos(b)}, top = bottom + Vec{0, h, 0};
+        Vec p0 = bottom + da * r, p1 = bottom + db * r, p2 = top + db * topR, p3 = top + da * topR;
+        for (auto& v : {Vertex{p0, da, f0, 1}, Vertex{p1, db, f1, 1}, Vertex{p2, db, f1, 0}, Vertex{p0, da, f0, 1}, Vertex{p2, db, f1, 0}, Vertex{p3, da, f0, 0}}) m.push_back(v);
+        if (caps) { tri(m, top, p3, p2); tri(m, bottom, p1, p0); }
+    }
+}
+inline void bounds(const Mesh& m, Vec& lo, Vec& hi) { lo = {1e30f, 1e30f, 1e30f}; hi = lo * -1; for (auto& v : m) { lo = {std::min(lo.x, v.p.x), std::min(lo.y, v.p.y), std::min(lo.z, v.p.z)}; hi = {std::max(hi.x, v.p.x), std::max(hi.y, v.p.y), std::max(hi.z, v.p.z)}; } }
+
+inline constexpr float kUnit = .0876f;
+// Where the game hangs things on a character, in game units.
+inline Vec locator(int id) { switch (id) { case 0: return {-.1159f, .1639f, -.0618f}; case 1: return {.1159f, .1639f, -.0618f}; case 3: return {0, .3742f, 0}; case 6: return {0, .288f, 0}; case 8: return {0, .1131f, 0}; case 9: return {0, .2428f, 0}; case 11: return {0, .2999f, 0}; case 30: return {-.04f, .1125f, 0}; case 31: return {.04f, .1125f, 0}; } return {}; }
+inline Vec onMannequin(Vec g) { return Vec{g.x, g.y, -g.z} * (1 / kUnit); }
+inline Vec handSpot() { return onMannequin(locator(0)); }
+
+struct Fit { Vec anchor; float size; };
+inline Fit fitFor(int slot) { switch (slot) { case sm::HEAD: return {{0, 3.93f, 0}, 1.42f}; case sm::TORSO: return {{0, 2.6f, 0}, 2.15f}; case sm::LEGS: return {{0, .95f, 0}, 2.05f}; } return {handSpot(), slot == sm::WEAPON ? 2.6f : 1.9f}; }
+inline Fit fitFor(const std::string& pool) {
+    if (pool == "Hair") return {{0, 3.95f, 0}, 1.4f};
+    if (pool == "Torso_Attachment") return {{0, 2.5f, -.85f}, 1.6f};
+    if (pool == "Cape") return {{0, 2.0f, -.6f}, 3.0f};
+    if (pool == "SkinnedBeard") return {{0, 3.4f, .3f}, 1.1f};
+    return {{0, 4.35f, 0}, 1.42f};
+}
+inline Mat placeAt(Vec anchor, const float pos[3], const float rot[3], float scale) { return mul(mul(mul(mul(scaleBy(scale), rotate(0, rot[0])), rotate(1, rot[1])), rotate(2, rot[2])), moveBy(anchor + Vec{pos[0], pos[1], pos[2]})); }
+
+inline Mesh simpleShape(const sm::ItemDef& d) {  // used until a model is imported
+    Mesh m; const Vec no{};
+    if (d.slot == sm::HEAD) { cylinder(m, {0, .24f, 0}, .66f, .4f); cylinder(m, {0, .64f, 0}, .66f, .16f, .38f); prism(m, {-.6f, .02f, -.08f}, {.08f, .28f, .4f}); prism(m, {.6f, .02f, -.08f}, {.08f, .28f, .4f}); }
+    if (d.slot == sm::TORSO) { prism(m, {0, 0, 0}, {.99f, .66f, .56f}, .8f); prism(m, {-1.0f, .5f, 0}, {.34f, .16f, .5f}); prism(m, {1.0f, .5f, 0}, {.34f, .16f, .5f}); }
+    if (d.slot == sm::LEGS) for (float x : {-.46f, .46f}) { prism(m, {x, -.1f, .03f}, {.45f, .6f, .5f}); prism(m, {x, -.15f, .57f}, {.27f, .18f, .08f}); }
+    if (d.slot == sm::WEAPON) {
+        prism(m, no, {.1f, .35f, .1f});
+        if (d.id == "hammer") { prism(m, {0, 1.0f, 0}, {.08f, .75f, .08f}); prism(m, {0, 1.6f, 0}, {.6f, .3f, .3f}); }
+        else { prism(m, {0, .38f, 0}, {.38f, .07f, .12f}); prism(m, {0, 1.25f, 0}, {.16f, .85f, .05f}, .45f); }
+    }
+    if (d.slot > sm::WEAPON) {  // tools: a grip and barrel, and a different head each
+        prism(m, no, {.12f, .32f, .12f}); prism(m, {0, .45f, .1f}, {.2f, .22f, .4f});
+        if (d.slot == sm::BUILD) { prism(m, {0, .5f, .75f}, {.3f, .14f, .25f}); for (float x : {-.14f, .14f}) for (float z : {.62f, .88f}) cylinder(m, {x, .64f, z}, .09f, .09f); }
+        if (d.slot == sm::PAINT) { cylinder(m, {0, .67f, .1f}, .2f, .4f); prism(m, {0, .45f, .62f}, {.28f, .3f, .12f}); }
+        if (d.slot == sm::LANDSCAPE) { prism(m, {0, .45f, .75f}, {.5f, .06f, .25f}); prism(m, {0, .25f, 1.0f}, {.5f, .25f, .05f}); }
+        if (d.slot == sm::DISCOVER) { cylinder(m, {0, .38f, .5f}, .13f, .14f); cylinder(m, {0, .4f, .85f}, .34f, .1f); }
+        if (d.slot == sm::COPY) for (float x : {-.26f, .26f}) prism(m, {x, .45f, .7f}, {.16f, .16f, .22f});
+    }
+    return m;
+}
+
+inline bool loadFbx(const std::string& bytes, Mesh& out, std::string& error) {
+    ufbx_load_opts o{}; o.target_axes = ufbx_axes_right_handed_y_up; o.target_unit_meters = 1; o.generate_missing_normals = true; o.ignore_animation = true;
+    ufbx_error e; ufbx_scene* s = ufbx_load_memory(bytes.data(), bytes.size(), &o, &e);
+    if (!s) { error = std::string("This FBX file couldn't be read: ") + e.description.data; return false; }
+    Mesh m; std::vector<uint32_t> idx;
+    for (ufbx_node* n : s->nodes) {
+        if (!n->mesh || !n->visible) continue;
+        ufbx_matrix nm = ufbx_matrix_for_normals(&n->geometry_to_world); idx.resize(n->mesh->max_face_triangles * 3);
+        for (ufbx_face f : n->mesh->faces) {
+            uint32_t t = ufbx_triangulate_face(idx.data(), idx.size(), n->mesh, f);
+            for (uint32_t i = 0; i < t * 3; i++) {
+                ufbx_vec3 p = ufbx_transform_position(&n->geometry_to_world, ufbx_get_vertex_vec3(&n->mesh->vertex_position, idx[i])), q = ufbx_transform_direction(&nm, ufbx_get_vertex_vec3(&n->mesh->vertex_normal, idx[i]));
+                ufbx_vec2 uv{}; if (n->mesh->vertex_uv.exists) uv = ufbx_get_vertex_vec2(&n->mesh->vertex_uv, idx[i]);
+                m.push_back({{float(p.x), float(p.y), float(p.z)}, norm({float(q.x), float(q.y), float(q.z)}), float(uv.x), 1 - float(uv.y)});
+            }
+            if (m.size() > 3000000) { ufbx_free_scene(s); error = "This model is too detailed (more than 1 million triangles)."; return false; }
+        }
+    }
+    ufbx_free_scene(s);
+    if (m.empty()) { error = "This FBX file has no visible mesh in it."; return false; }
+    // Models come in any unit and any distance from the origin: center them and make the longest side 1.
+    Vec lo, hi; bounds(m, lo, hi); Vec c = (lo + hi) * .5f, size = hi - lo; float k = 1 / std::max({size.x, size.y, size.z, 1e-9f}); for (auto& v : m) v.p = (v.p - c) * k;
+    out = std::move(m); return true;
+}
+inline tex::Image loadPng(const std::string& png) { tex::Image im; int w, h, n; if (uint8_t* p = png.empty() ? nullptr : stbi_load_from_memory((const uint8_t*)png.data(), int(png.size()), &w, &h, &n, 4)) { im.w = w; im.h = h; im.px.assign(p, p + size_t(w) * h * 4); stbi_image_free(p); } return im; }
+
+// From the mannequin to the game: relative to the place it hangs from, shared corners merged, detail reduced if there is too much.
+inline gsc::Mesh toGame(const Mesh& m, const Mat& place, Vec origin, size_t most = 30000) {
+    std::vector<Vertex> t; t.reserve(m.size()); for (auto& v : m) { Vec p = apply(place, v.p) * kUnit, n = turn(place, v.n); t.push_back({{p.x - origin.x, p.y - origin.y, -p.z - origin.z}, {n.x, n.y, -n.z}, v.u, v.v}); }
+    Vec lo, hi; bounds(t, lo, hi); Vec size = hi - lo; float longest = std::max({size.x, size.y, size.z, 1e-6f});
+    for (int grid = 0;; grid = grid ? grid * 3 / 4 : 400) {
+        gsc::Mesh g; std::map<std::array<int, 8>, uint32_t> seen; float cell = longest / float(grid ? grid : 100000);
+        auto q = [](float f, float s) { return int(std::lround(std::clamp(f / s, -1e9f, 1e9f))); };
+        for (size_t i = 0; i + 2 < t.size(); i += 3) {
+            uint32_t id[3];
+            for (size_t k = 0; k < 3; k++) {
+                const Vertex& v = t[i + k]; float ns = grid ? .7f : .02f, us = grid ? .02f : .0005f; std::array<int, 8> key{q(v.p.x - lo.x, cell), q(v.p.y - lo.y, cell), q(v.p.z - lo.z, cell), q(v.n.x, ns), q(v.n.y, ns), q(v.n.z, ns), q(v.u, us), q(v.v, us)};
+                auto it = seen.emplace(key, uint32_t(g.verts.size())); if (it.second) g.verts.push_back({{v.p.x, v.p.y, v.p.z}, {v.n.x, v.n.y, v.n.z}, v.u, v.v}); id[k] = it.first->second;
+            }
+            if (id[0] != id[1] && id[1] != id[2] && id[0] != id[2]) g.idx.insert(g.idx.end(), {id[0], id[1], id[2]});
+        }
+        if (g.verts.size() <= most || grid == 1) { if (g.idx.empty() && !g.verts.empty()) g.idx = {0, 0, 0}; return g; }
+    }
+}
+struct Hang { int piece, locator, layer; };
+inline std::vector<Hang> hangs(int slot) { switch (slot) { case sm::HEAD: return {{models::HEAD, 3, 13}}; case sm::TORSO: return {{models::TORSO, 9, 16}}; case sm::LEGS: return {{models::LEG_RIGHT, 30, 17}, {models::LEG_LEFT, 31, 17}}; } return {{models::HAND, 0, 25}}; }
+inline gsc::Mesh pieceMesh(const Mesh& m, const sm::ItemDef& d, const Hang& h) {
+    Mat place = placeAt(fitFor(d.slot).anchor, d.pos, d.rot, d.scale); if (d.slot != sm::LEGS) return toGame(m, place, locator(h.locator));
+    Mesh half; for (size_t i = 0; i + 2 < m.size(); i += 3) { float x = apply(place, (m[i].p + m[i + 1].p + m[i + 2].p) * (1 / 3.f)).x; if ((x < 0) == (h.piece == models::LEG_RIGHT)) half.insert(half.end(), m.begin() + long(i), m.begin() + long(i) + 3); }
+    if (half.empty()) half.assign(3, m.at(0));  // a one-legged model: nothing to see on the other side
+    return toGame(half, place, locator(h.locator));
+}
+
+// --- The player's folder and the game's files ----------------------------------------------------------------------------------
+struct World { content::Files files; content::Catalog catalog; };
+typedef std::function<void(const std::string&)> Progress;
+inline std::shared_ptr<World> openWorld(const fs::path& game, const Progress& say) {
+    auto w = std::make_shared<World>(); w->files.open(game, [&](const std::string& n) { say("Reading " + n); });
+    if (!w->files.has(content::Catalog::kMainXml)) throw content::Problem(w->files.skipped.empty() ? "The game's files (GAME.DAT and so on) weren't found in this folder." : "The game's files couldn't be read. " + w->files.skipped[0]);
+    w->catalog.load(w->files, [&](const std::string& n) { say("Reading " + n); }); return w;
+}
+inline fs::path modDir(const fs::path& game) { return game / "SurvivalMode"; }
+inline std::string idOf(const fs::path& p) { auto u = p.stem().u8string(); return std::string(u.begin(), u.end()); }
+inline std::vector<std::string> idsIn(const fs::path& dir) { std::vector<std::string> v; std::error_code ec; for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) if (it->path().extension() == ".txt" && sm::safeId(idOf(it->path())) == idOf(it->path())) v.push_back(idOf(it->path())); std::sort(v.begin(), v.end()); return v; }
+inline std::vector<content::NewCharacter> loadCharacters(const fs::path& game) { std::vector<content::NewCharacter> v; for (auto& id : idsIn(modDir(game) / "characters")) v.push_back(content::characterFromText(id, sm::readFile(modDir(game) / "characters" / (id + ".txt")))); return v; }
+inline std::vector<content::NewPart> loadParts(const fs::path& game) { std::vector<content::NewPart> v; for (auto& id : idsIn(modDir(game) / "parts")) v.push_back(content::partFromText(id, sm::readFile(modDir(game) / "parts" / (id + ".txt")))); return v; }
+inline std::vector<sm::ItemDef> allItems(const fs::path& game) { auto v = sm::builtinItems(); for (auto& d : sm::loadItems(modDir(game) / "items")) v.push_back(d); return v; }
+
+inline void copyOutfit(const content::Catalog& c, const std::string& from, content::NewCharacter& n) { n.parts.clear(); for (auto& p : c.outfit(from)) n.parts[p.first] = {p.second}; if (auto* q = c.find(from)) { n.moves = n.voice = q->id; n.weapon = ""; } }
+inline content::NewCharacter survivor(const content::Catalog& c) {
+    content::NewCharacter n; std::string from = c.chars.at(0).id; for (const char* k : {"Explorer_M", "Cowboy", "Builder_60076_A", "Police_M"}) if (c.find(k) && !c.outfit(k).empty()) { from = k; break; }
+    copyOutfit(c, from, n); for (auto it = n.parts.begin(); it != n.parts.end();) { const std::string& p = it->first; if (p.find("Hat") != p.npos || p.find("Hair") != p.npos || p.find("ttachment") != p.npos || p.find("ape") != p.npos) it = n.parts.erase(it); else ++it; }
+    n.id = "survivor"; n.name = "Survivor"; n.price = 0; n.armor = true; n.spawns = false; return n;
+}
+
+// The pictures of the game's own menus, so the in-game mod can tell which tool is out.
+inline void writePictures(const World& w, const fs::path& game, const Progress& say) {
+    std::string stamp = "# 1"; std::error_code ec; std::vector<std::string> sizes; for (fs::directory_iterator it(game, ec), end; !ec && it != end; it.increment(ec)) { std::string n = content::upper(content::Files::name8(it->path())); std::error_code e2; if (content::ends(n, ".DAT") && !content::Files::isOurs(it->path())) sizes.push_back(n + ":" + std::to_string(it->file_size(e2))); }
+    std::sort(sizes.begin(), sizes.end()); for (auto& s : sizes) stamp += " " + s;
+    std::string old = sm::readFile(modDir(game) / "pictures.txt"); if (old.compare(0, stamp.size() + 1, stamp + "\n") == 0) return;
+    std::string o = stamp + "\n"; int n = 0;
+    for (auto& f : w.files.names) {
+        if ((f.find("ICONS\\HUD\\") == f.npos && f.compare(0, 4, "GUI\\")) || (!content::ends(f, ".TEX") && !content::ends(f, ".TSH"))) continue;
+        if (n++ % 50 == 0) say("Learning the game's menu pictures (" + std::to_string(n) + ")");
+        try {
+            content::Bytes b = w.files.read(f); static const char dds[] = "DDS "; auto it = std::search(b.begin(), b.end(), dds, dds + 4); if (it == b.end()) continue;
+            size_t at = size_t(it - b.begin()), p = at + 128; tex::Dds d; if (!tex::describe(b.data() + at, b.size() - at, d)) continue;
+            std::string name = content::stem(f); for (char& c : name) c = c == ' ' ? '_' : char(tolower(uint8_t(c)));
+            for (int m = 0; m < std::min(3, d.mips); m++) { int mw = std::max(1, d.w >> m), mh = std::max(1, d.h >> m); size_t row = size_t(std::max(1, (mw + 3) / 4)) * (d.dxt1 ? 8 : 16), len = row * size_t(std::max(1, (mh + 3) / 4)); if (row < 64 || p + len > b.size()) break; char h[24]; snprintf(h, sizeof h, "%llx ", (unsigned long long)models::fingerprint(uint32_t(mw), uint32_t(mh), &b[p])); o += h + name + "\n"; p += len; }
+        } catch (std::exception&) {}
+    }
+    sm::writeFile(modDir(game) / "pictures.txt", o);
+}
+
+struct Report { std::vector<std::string> notes; size_t characters = 0, parts = 0; std::string file; };
+inline void removePatch(const fs::path& game) { for (auto& p : content::Files::patches(game)) if (content::Files::isOurs(p.second)) { std::error_code ec; fs::remove(p.second, ec); if (ec) throw content::Problem("Windows wouldn't let me replace the mod's files. Close LEGO Worlds and try again."); } }
+
+// Builds everything again from what's in the SurvivalMode folder.
+inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const Progress& say) {
+    Report rep; const fs::path mod = modDir(game); std::error_code ec; fs::create_directories(mod / "models", ec); fs::create_directories(mod / "characters", ec); fs::create_directories(mod / "parts", ec);
+    if (!fs::exists(mod / "characters" / "survivor.txt")) sm::writeFile(mod / "characters" / "survivor.txt", content::toText(survivor(w.catalog)));
+    auto people = loadCharacters(game); std::stable_partition(people.begin(), people.end(), [](auto& c) { return c.id == "survivor"; });
+
+    say("Preparing models"); const content::Template base = content::findTemplate(w.files); auto items = allItems(game);
+    auto shape = [&](const sm::ItemDef& d) { Mesh m; std::string err; if (d.custom) { std::string f = sm::readFile(mod / "items" / (d.id.substr(7) + ".fbx")); if (!f.empty() && !loadFbx(f, m, err)) rep.notes.push_back(d.name + ": " + err); } return m.empty() ? simpleShape(d) : m; };
+    std::set<std::string> keep; std::vector<content::ArmorModel> armor;
+    for (auto& d : items) {
+        Mesh m = shape(d);
+        for (auto& h : hangs(d.slot)) {
+            gsc::Mesh g = pieceMesh(m, d, h); base.orient(g); std::string n = d.id + "." + models::kPieceIds[h.piece] + ".mesh"; for (char& c : n) if (c == ':') c = '_';
+            keep.insert(n); if (!sm::writeFile(mod / "models" / n, models::toFile(models::pack(g, base.streams)))) throw content::Problem("Windows wouldn't let me write to the game folder.");
+            if (d.id == "helmet" || d.id == "chestplate" || d.id == "leggings" || d.id == "sword") armor.push_back({models::kPieceIds[h.piece], h.locator, h.layer, h.piece, g});
+        }
+    }
+    for (fs::directory_iterator it(mod / "models", ec), end; !ec && it != end; it.increment(ec)) if (it->path().extension() == ".mesh" && !keep.count(content::Files::name8(it->path().filename()))) { std::error_code e2; fs::remove(it->path(), e2); }
+
+    std::vector<content::Built> built;
+    for (auto& p : loadParts(game)) {
+        content::Built b; b.part = p; b.picture = loadPng(sm::readFile(mod / "parts" / (p.id + ".png")));
+        if (auto* s = content::spotFor(p.pool)) { Mesh m; std::string err; if (!loadFbx(sm::readFile(mod / "parts" / (p.id + ".fbx")), m, err)) { rep.notes.push_back(p.name + ": " + err); continue; } b.mesh = toGame(m, placeAt(fitFor(p.pool).anchor, p.pos, p.rot, p.scale), locator(s->locator)); }
+        built.push_back(b); rep.parts++;
+    }
+    std::set<std::string> held; for (auto& c : people) if (!c.weapon.compare(0, 5, "item:")) held.insert(c.weapon.substr(5));  // <item>|<material>
+    for (auto& c : people) if (!c.weapon.compare(0, 5, "item:")) c.weapon = "item:" + sm::safeId(c.weapon.substr(5));
+    for (auto& k : held) {
+        size_t bar = k.find('|'); int mat = bar == k.npos ? 2 : std::clamp(atoi(k.c_str() + bar + 1), 0, sm::kMaterialCount - 1); const sm::ItemDef* d = nullptr; for (auto& i : items) if (i.id == k.substr(0, bar)) d = &i;
+        if (!d) { rep.notes.push_back("A weapon used by one of your characters no longer exists."); continue; }
+        content::Built b; b.part.id = sm::safeId(k); b.part.name = d->name; b.part.pool = "Hand"; b.mesh = pieceMesh(shape(*d), *d, hangs(d->slot)[0]);
+        tex::Image im = d->custom ? loadPng(sm::readFile(mod / "items" / (d->id.substr(7) + ".png"))) : tex::Image(); b.picture = models::skin(im.w ? &im : nullptr, mat, d->custom ? d->materialTint : 1, 0); built.push_back(b);
+    }
+
+    writePictures(w, game, say); say("Building the new game files");
+    content::Builder b(w.files, w.catalog, built, armor); content::Result r = b.build(people, {noFlying});
+    for (auto& n : r.notes) rep.notes.push_back(n);
+    rep.characters = r.added.size(); content::Bytes data = r.files.build(" Survival Forge");
+    say("Writing the new game files"); fs::path tmp = mod / "patch.tmp"; if (!sm::writeFile(tmp, std::string(data.begin(), data.end()))) throw content::Problem("Windows wouldn't let me write to the game folder.");
+    removePatch(game); int n = 0; for (auto& p : content::Files::patches(game)) if (p.first == n) n++;  // the first free number
+    rep.file = content::Files::patchName(n); fs::rename(tmp, game / rep.file, ec); if (ec) throw content::Problem("Windows wouldn't let me write to the game folder. Close LEGO Worlds and try again.");
+    return rep;
+}
+}  // namespace studio

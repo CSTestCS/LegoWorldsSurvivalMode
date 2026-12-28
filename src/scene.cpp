@@ -82,7 +82,7 @@ static std::map<std::string, Shape> g_shapes; static std::map<std::string, std::
 
 static const Shape* shapeFor(ID3D11Device* dev, const std::string& id, int piece) {
     Shape& s = g_shapes[id + "." + models::kPieceIds[piece]]; if (s.tried) return s.ib ? &s : nullptr;
-    s.tried = true; models::Mesh m; if (!models::fromFile(sm::readFile(g_dir / L"models" / (id + "." + models::kPieceIds[piece] + ".mesh")), m)) return nullptr;
+    s.tried = true; models::Mesh m; std::string file = id + "." + models::kPieceIds[piece] + ".mesh"; for (char& c : file) if (c == ':') c = '_'; if (!models::fromFile(sm::readFile(g_dir / L"models" / file), m)) return nullptr;
     for (int i = 0; i < 2; i++) if (!m.data[i].empty()) { D3D11_BUFFER_DESC d{UINT(m.data[i].size()), D3D11_USAGE_IMMUTABLE, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0}; D3D11_SUBRESOURCE_DATA r{m.data[i].data(), 0, 0}; dev->CreateBuffer(&d, &r, &s.vb[i]); s.stride[i] = m.stride[i]; }
     D3D11_BUFFER_DESC d{UINT(m.idx.size() * 2), D3D11_USAGE_IMMUTABLE, D3D11_BIND_INDEX_BUFFER, 0, 0, 0}; D3D11_SUBRESOURCE_DATA r{m.idx.data(), 0, 0}; dev->CreateBuffer(&d, &r, &s.ib); s.count = UINT(m.idx.size());
     return s.ib && s.vb[0] ? &s : nullptr;

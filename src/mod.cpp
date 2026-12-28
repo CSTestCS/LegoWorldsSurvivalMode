@@ -313,7 +313,7 @@ static int g_teachSlot = -2; static double g_teachAt;  // -2: not teaching
 static void drawMenu() {
     ImGuiIO& io = ImGui::GetIO();
     ImGui::SetNextWindowPos({io.DisplaySize.x / 2, io.DisplaySize.y / 2}, ImGuiCond_Appearing, {.5f, .5f});
-    ImGui::SetNextWindowSize({std::min(680.f, io.DisplaySize.x * .9f), std::min(560.f, io.DisplaySize.y * .9f)}, ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize({std::min(800.f, io.DisplaySize.x * .9f), std::min(560.f, io.DisplaySize.y * .9f)}, ImGuiCond_Appearing);
     bool open = true;
     ImGui::Begin("Survival Mode", &open, ImGuiWindowFlags_NoCollapse);
     bool on = g_game.enabled;
@@ -337,14 +337,14 @@ static void drawMenu() {
                 ImGui::TextDisabled("%s", statText(d, o.material).c_str());
                 durabilityBar(o, 220);
                 ImGui::EndGroup();
-                ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 290));
+                ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 320));
                 if (ImGui::Button(worn ? "Take off" : "Equip", {80, 0})) { if (worn) g_game.unequip(d.slot); else g_game.equip(i); }
                 int cost = g_game.repairPrice(o), bricks = g_game.repairBricks(o);
                 bool withBricks = bricks && g_game.bricks[o.material] >= bricks;
                 ImGui::SameLine();
                 ImGui::BeginDisabled(!cost || (!withBricks && g_studs < cost));
-                char label[40]; if (!cost) strcpy(label, "Full"); else if (withBricks) snprintf(label, sizeof label, "Repair (%d bricks)", bricks); else snprintf(label, sizeof label, "Repair (%d)", cost);
-                if (ImGui::Button(label, {150, 0}) && (withBricks || spendStuds(cost))) { if (withBricks) g_game.bricks[o.material] -= bricks; o.durability = sm::statsFor(d, o.material).durability; g_game.dirty = true; }
+                char label[40]; if (!cost) strcpy(label, "Full"); else if (withBricks) snprintf(label, sizeof label, bricks == 1 ? "Repair (1 brick)" : "Repair (%d bricks)", bricks); else snprintf(label, sizeof label, "Repair (%d)", cost);
+                if (ImGui::Button(label, {180, 0}) && (withBricks || spendStuds(cost))) { if (withBricks) g_game.bricks[o.material] -= bricks; o.durability = sm::statsFor(d, o.material).durability; g_game.dirty = true; }
                 ImGui::EndDisabled();
                 ImGui::PopID();
                 ImGui::Separator();
@@ -364,11 +364,11 @@ static void drawMenu() {
                 ImGui::Text("%s %s", sm::kMaterials[mat].name, d.name.c_str());
                 ImGui::TextDisabled("%s", statText(d, mat).c_str());
                 ImGui::EndGroup();
-                ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 280));
+                ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 325));
                 int cost = sm::statsFor(d, mat).price, bricks = sm::statsFor(d, mat).bricks;
                 char make[40]; snprintf(make, sizeof make, "Make (%d bricks)", bricks);
                 ImGui::BeginDisabled(g_game.bricks[mat] < bricks);
-                if (ImGui::Button(make, {140, 0})) g_game.craft(d, mat);
+                if (ImGui::Button(make, {180, 0})) g_game.craft(d, mat);
                 ImGui::EndDisabled(); ImGui::SameLine();
                 ImGui::BeginDisabled(g_studs < cost);
                 char label[40]; snprintf(label, sizeof label, "Buy (%d)", cost);
