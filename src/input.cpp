@@ -9,7 +9,7 @@
 namespace input {
 std::atomic<bool> active{false};
 enum Button { LEFT, RIGHT, MIDDLE, JUMP, PAD_A, PAD_X, BUTTONS };
-struct Hold { bool down = false, blocked = false; int tool = -1; double nextCharge = 0; };
+struct Hold { bool down = false, blocked = false; int tool = -1; double nextCharge = 0, nextHit = 0; };
 static std::mutex g_gate; static Hold g_hold[BUTTONS]; static double g_lastJump = -9, g_lastRight = -9, g_ready; static double g_lastNote = -9;
 
 static void refuse(const std::string& why) { double t = seconds(); if (t - g_lastNote > 1.5) { g_lastNote = t; g_game.messages.push_back(why); } }
@@ -29,7 +29,7 @@ static bool allow(int b) {
     if (!g_game.enabled) return true;
     int tool = scene::activeTool();
     if (b == JUMP || (b == PAD_A && tool < 0)) { bool twice = now - g_lastJump < .9; g_lastJump = now; return !twice; }  // a second jump in the air is how the game takes off
-    if (tool < 0) { if (b == LEFT || b == PAD_X) scene::struck(); return true; }
+    if (tool < 0) { if (b == LEFT || b == PAD_X) { scene::struck(); h.nextHit = now + .5; } return true; }
     if (b == RIGHT) { bool twice = now - g_lastRight < .45; g_lastRight = now; if (twice) return false; }
     if (now < g_ready) return false;  // still working
     double delay = g_game.toolDelay(tool); if (!charge(tool, b)) return false;
@@ -62,7 +62,10 @@ bool windowMessage(UINT m, WPARAM w) {
 void frame(HWND window) {
     std::lock_guard<std::mutex> l(g_gate); double now = seconds();
     for (int b = 0; b < BUTTONS; b++) {
-        Hold& h = g_hold[b]; if (!h.down || h.blocked || h.tool < 0 || now < h.nextCharge) continue;
+        Hold& h = g_hold[b];
+        // A pneumatic hammer keeps hitting for as long as the button is held.
+        if (h.down && !h.blocked && h.tool < 0 && (b == LEFT || b == PAD_X) && now >= h.nextHit) { std::lock_guard<std::mutex> g(g_lock); h.nextHit = now + .5; if (g_game.enabled && !g_menuOpen && scene::activeTool() < 0) scene::struck(); }
+        if (!h.down || h.blocked || h.tool < 0 || now < h.nextCharge) continue;
         bool ok; { std::lock_guard<std::mutex> g(g_lock); ok = !g_game.enabled || scene::activeTool() != h.tool || charge(h.tool, b); h.nextCharge = now + std::max(.1, g_game.toolDelay(h.tool)); }
         if (ok) continue;
         h.blocked = true; if (b <= MIDDLE) PostMessageW(window, b == LEFT ? WM_LBUTTONUP : b == RIGHT ? WM_RBUTTONUP : WM_MBUTTONUP, 0, 0);

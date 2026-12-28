@@ -146,6 +146,11 @@ int main(int argc, char** argv) {
         auto jump = [&] { keybd_event(VK_SPACE, 0, 0, 0); frame(2); bool seen = async(VK_SPACE); keybd_event(VK_SPACE, 0, KEYEVENTF_KEYUP, 0); frame(2); return seen; };
         CHECK(jump()); CHECK(!jump()); Sleep(950); CHECK(jump());                                 // one jump, no take-off
         showPicture = false; frame(20); CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON));
+        {   // digging with the button held down, like a pneumatic hammer: bricks keep coming
+            auto water = [] { std::string t = sm::readFile("SurvivalMode/save.txt"); size_t p = t.find("brick RiverWater "); return p == t.npos ? 0 : atoi(t.c_str() + p + 17); };
+            frame(130); int had = water(); mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0); for (int i = 0; i < 150 && water() < had + 2; i++) frame(10); mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0); CHECK(water() >= had + 2);
+            frame(130); had = water(); frame(200); CHECK(water() == had);  // and stop when it's let go
+        }
         // Wear the helmet out: it disappears from the character.
         for (int i = 0; i < 40; i++) { player.hp() = 12; player.set(11); }
         frame(3); CHECK(sky(left) && sky(right)); armorPass = false; shadowPass = true; frame(1); CHECK(sky(left) && sky(right));

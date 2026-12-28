@@ -20,8 +20,8 @@ with the app, switch to another one first.
 - **Tools** wear out, work at the speed of their material, and don't fly. Without a working tool you can't use it.
 - **Materials** are the game's own: grass, mud, sand, stone, lava, ice, wood, crystal, candy, water, the LEGO colors,
   metals, see-through and glowing bricks, 160 in all. The app also adds any others it finds in your game files.
-- **Collecting:** dig with the Landscape Tool, remove bricks with the Build Tool, or hit the ground with a weapon, and you
-  get bricks of what was there. Studs bring bricks of the ground you're standing on.
+- **Collecting:** dig with the Landscape Tool, remove bricks with the Build Tool, or hit the ground with a
+  weapon, spade, pickaxe or pneumatic hammer, and you get bricks of what was there. Holding the button keeps digging. Studs bring bricks of the ground you're standing on.
 - **Spending:** building, painting and copying use up bricks of the material you picked, and raising land uses bricks of
   that land. When you run out, the tool stops.
 - **Gear in every material:** your first brick of a material unlocks gear made from it in the F8 workshop. You can also
@@ -50,6 +50,8 @@ with the app, switch to another one first.
   biome, and the material picture in the game's menu when it's visible. Look-alikes can be mixed up. Press **F7** while
   aiming, pick the right material, and it remembers that color.
 - **Water, clouds and music bricks** are in the list too. The 24 music notes count as one material.
+- **Explosions and vehicles** that destroy terrain without the attack button held don't give bricks yet, and one blast
+  counts as one hit. That needs the place in the game's code where terrain changes, which isn't known yet.
 - **Placed things** are counted, not told apart: picking up a chair lets you place one thing of any kind.
 - **Your own characters** can wear the survival helmet and chestplate from the character editor. Leg armor and held items
   show on the Survivor and on characters made with "Shows the armor and weapon I'm wearing".
