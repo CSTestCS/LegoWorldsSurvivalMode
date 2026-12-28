@@ -38,14 +38,33 @@ inline const Material kMaterials[] = {
 };
 inline constexpr int kMaterialCount = (int)(sizeof(kMaterials) / sizeof(kMaterials[0]));
 
-enum Slot { HEAD, TORSO, LEGS, WEAPON, SLOT_COUNT };
-inline const char* const kSlotIds[SLOT_COUNT] = {"head", "torso", "legs", "weapon"};
-inline const char* const kSlotNames[SLOT_COUNT] = {"Head", "Torso", "Legs", "Weapon"};
+enum Slot { HEAD, TORSO, LEGS, WEAPON, BUILD, PAINT, LANDSCAPE, DISCOVER, COPY, SLOT_COUNT };
+inline constexpr int GEAR_SLOTS = BUILD, TOOL_COUNT = SLOT_COUNT - BUILD;  // worn gear first, then the game's tools
+inline const char* const kSlotIds[SLOT_COUNT] = {"head", "torso", "legs", "weapon", "build", "paint", "landscape", "discover", "copy"};
+inline const char* const kSlotNames[SLOT_COUNT] = {"Head", "Torso", "Legs", "Weapon", "Build tool", "Paint tool", "Landscape tool", "Discovery tool", "Copy tool"};
+inline constexpr float kToolSeconds[TOOL_COUNT] = {0.25f, 0.25f, 0.6f, 0.8f, 2.0f};  // time one use takes, before material
+
+// Bricks come in the six materials plus two more, so that every color in a world belongs to something.
+enum { LEAF = 6, CLAY = 7, BRICK_KINDS = 8 };
+inline const char* const kBrickNames[BRICK_KINDS] = {"Wood", "Stone", "Iron", "Gold", "Crystal", "Obsidian", "Leaf", "Clay"};
+inline const float kBrickRgb[BRICK_KINDS][3] = {{.55f, .35f, .17f}, {.5f, .5f, .48f}, {.8f, .83f, .86f}, {1, .8f, .15f}, {.3f, .7f, .95f}, {.17f, .12f, .24f}, {.25f, .65f, .25f}, {.8f, .3f, .2f}};
+inline int brickKind(float r, float g, float b) {
+    float hi = std::max({r, g, b}), lo = std::min({r, g, b}), d = hi - lo, sat = hi > 0 ? d / hi : 0;
+    if (hi < 0.2f) return 5;
+    if (sat < 0.2f) return hi > 0.72f ? 2 : 1;
+    float hue = hi == r ? (g - b) / d : hi == g ? 2 + (b - r) / d : 4 + (r - g) / d; hue *= 60; if (hue < 0) hue += 360;
+    if (hue >= 165 && hue < 265) return 4;
+    if (hue >= 68 && hue < 165) return LEAF;
+    if (hue >= 38 && hue < 68) return hi > 0.6f ? 3 : 0;
+    if (hue >= 14 && hue < 38) return hi > 0.75f && sat > 0.75f ? CLAY : 0;
+    return CLAY;
+}
+enum Action { PLACE, REMOVE, CLONE };
 
 struct ItemDef {
     std::string id, name;
     int slot = HEAD;
-    int power = 10;        // armor: % damage removed. weapon: % extra damage. Both before material.
+    int power = 10;        // armor: % damage removed. weapon: % extra damage. tool: % speed. All before material.
     int durability = 60;   // hits before breaking, before material
     int price = 500;       // studs, before material
     float materialTint = 1.0f;              // 0 = keep the texture's own colors, 1 = fully material colored
@@ -60,16 +79,19 @@ inline std::vector<ItemDef> builtinItems() {
     };
     return {make("helmet", "Helmet", HEAD, 12, 60, 400),  make("chestplate", "Chestplate", TORSO, 20, 80, 800),
             make("leggings", "Leggings", LEGS, 14, 70, 600), make("sword", "Sword", WEAPON, 50, 80, 700),
-            make("hammer", "Hammer", WEAPON, 90, 45, 900)};
+            make("hammer", "Hammer", WEAPON, 90, 45, 900),
+            make("build_tool", "Build Tool", BUILD, 100, 120, 500), make("paint_tool", "Paint Tool", PAINT, 100, 100, 400),
+            make("landscape_tool", "Landscape Tool", LANDSCAPE, 100, 60, 700), make("discovery_tool", "Discovery Tool", DISCOVER, 100, 40, 600),
+            make("copy_tool", "Copy Tool", COPY, 100, 12, 1200)};
 }
 
-struct Stats { int power, durability, price; };
+struct Stats { int power, durability, price, bricks; };
 
 inline Stats statsFor(const ItemDef& d, int material) {
     const Material& m = kMaterials[material];
     int power = (int)std::lround(d.power * m.power);
-    return {d.slot == WEAPON ? power : std::min(power, 40), std::max(1, (int)std::lround(d.durability * m.durability)),
-            std::max(0, (int)std::lround(d.price * m.price))};
+    return {d.slot >= WEAPON ? std::max(power, d.slot > WEAPON ? 10 : 0) : std::min(power, 40), std::max(1, (int)std::lround(d.durability * m.durability)),
+            std::max(0, (int)std::lround(d.price * m.price)), std::clamp(d.price / 40, 4, 60)};
 }
 
 inline std::string safeId(const std::string& name) {
@@ -92,7 +114,7 @@ inline void sanitize(ItemDef& d) {
     for (char& c : d.name) if ((unsigned char)c < 32) c = ' ';
     if (d.name.size() > 60) d.name.resize(60);
     d.slot = std::clamp(d.slot, 0, SLOT_COUNT - 1);
-    d.power = std::clamp(d.power, 0, d.slot == WEAPON ? 500 : 40);
+    d.power = d.slot > WEAPON ? std::clamp(d.power, 10, 400) : std::clamp(d.power, 0, d.slot == WEAPON ? 500 : 40);
     d.durability = std::clamp(d.durability, 1, 10000);
     d.price = std::clamp(d.price, 0, 1000000);
     d.materialTint = finite(d.materialTint, 0, 1, 1);
@@ -174,10 +196,12 @@ inline std::vector<ItemDef> loadItems(const fs::path& dir) {
 struct Owned { std::string def; int material = 0; int durability = 1; };
 
 struct Survival {
-    bool enabled = false, starterGiven = false;
+    bool enabled = false, starterGiven = false, toolsGiven = false;
     std::vector<ItemDef> defs = builtinItems();
     std::vector<Owned> bag;
-    int equipped[SLOT_COUNT] = {-1, -1, -1, -1};
+    int equipped[SLOT_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
+    int bricks[BRICK_KINDS] = {}, carried = 0;  // carried: props and creatures picked up with the Discovery Tool
+    static constexpr int kMaxCarried = 12, kMaxBricks = 9999, kCopyBricks = 20;
     std::vector<std::string> messages;  // drained by the overlay
     bool dirty = false;
     double takenCarry = 0, dealtCarry = 0, studCarry = 0;
@@ -202,6 +226,15 @@ struct Survival {
                 equip((int)bag.size() - 1);
             }
             messages.push_back("Survival Mode: you got a Wood starter set");
+        }
+        if (on && !toolsGiven) {
+            toolsGiven = true;
+            for (const char* id : {"build_tool", "paint_tool", "landscape_tool", "discovery_tool", "copy_tool"}) {
+                add(*def(id), 0);
+                equip((int)bag.size() - 1);
+            }
+            const int start[BRICK_KINDS] = {40, 40, 0, 0, 0, 0, 20, 20};
+            for (int i = 0; i < BRICK_KINDS; i++) bricks[i] += start[i];
         }
     }
     void equip(int index) {
@@ -270,10 +303,56 @@ struct Survival {
         int64_t gain = newStuds - oldStuds;
         // From 0, or a jump bigger than the largest stud, is a save being loaded and not a pickup.
         if (!enabled || gain <= 0 || gain > 10000 || oldStuds <= 0) return newStuds;
-        double extra = gain * materialSum(&Material::studBonus, SLOT_COUNT) / 100.0 + studCarry;
+        double extra = gain * materialSum(&Material::studBonus, GEAR_SLOTS) / 100.0 + studCarry;
         int64_t whole = (int64_t)std::floor(extra + 1e-9);
         studCarry = extra - whole;
         return newStuds + whole;
+    }
+    // Studs come with loose bricks: silver ones with common bricks, bigger ones with rarer ones.
+    void findBricks(int64_t gain, int roll100) {
+        if (!enabled || gain < 10 || gain > 10000) return;
+        int kind = gain >= 10000 ? 4 : gain >= 1000 ? 3 : gain >= 100 ? 2 : roll100 < 3 ? 5 : roll100 < 35 ? 0 : roll100 < 67 ? 1 : roll100 < 84 ? (int)LEAF : (int)CLAY;
+        gainBricks(kind, gain >= 10000 ? 5 : gain >= 100 ? 3 : 1);
+    }
+    void gainBricks(int kind, int n) { bricks[kind] = std::clamp(bricks[kind] + n, 0, kMaxBricks); dirty = true; }
+
+    // A tool is about to be used. Returns false, with the reason, if it can't be; otherwise charges for it.
+    // kind is the material the tool is aimed at or building with, or -1 if that isn't known.
+    bool useTool(int slot, Action action, int kind, int roll100, std::string& why) {
+        if (!enabled) return true;
+        int i = equipped[slot];
+        if (i < 0) { why = std::string("You need a ") + kSlotNames[slot] + " (F8, Workshop)"; return false; }
+        const Material& m = kMaterials[bag[i].material];
+        int cost = 0;
+        if (action != REMOVE && kind >= 0) cost = slot == BUILD ? 1 : slot == COPY ? kCopyBricks : 0;
+        if (slot == COPY && action == CLONE) cost = 0;
+        bool free = m.studBonus > 0 && roll100 < m.studBonus;  // gold tools sometimes build for free
+        if (cost && bricks[kind] < cost) { why = "Not enough " + std::string(kBrickNames[kind]) + " bricks" + (cost > 1 ? " (" + std::to_string(cost) + " needed)" : ""); return false; }
+        if (slot == DISCOVER) {
+            if (action == CLONE) { why = "Pick things up instead of copying them"; return false; }
+            if (action == PLACE && carried < 1) { why = "You aren't carrying anything to place"; return false; }
+            if (action == REMOVE && carried >= kMaxCarried) { why = "Your hands are full"; return false; }
+            carried += action == PLACE ? -1 : 1;
+        }
+        if (cost && !free) bricks[kind] -= cost;
+        if (slot == BUILD && action == REMOVE && kind >= 0) gainBricks(kind, 1);
+        dirty = true;
+        if (roll100 >= 100 - m.blockChance) return true;       // crystal tools sometimes don't wear
+        wear(slot, 1);
+        return true;
+    }
+    double toolDelay(int slot) const {
+        int i = equipped[slot];
+        return i < 0 ? 0 : kToolSeconds[slot - BUILD] * 100.0 / statsFor(*def(bag[i].def), bag[i].material).power;
+    }
+    bool craft(const ItemDef& d, int material) {
+        int n = statsFor(d, material).bricks;
+        if (bricks[material] < n) return false;
+        bricks[material] -= n; add(d, material); return true;
+    }
+    int repairBricks(const Owned& o) const {
+        const ItemDef* d = def(o.def); if (!d) return 0;
+        Stats s = statsFor(*d, o.material); return (int)std::ceil(s.bricks * 0.5 * std::max(0, s.durability - o.durability) / s.durability);
     }
     void tickSecond() {
         if (!enabled) return;
@@ -295,7 +374,9 @@ struct Survival {
 
     std::string toText() const {
         std::ostringstream o;
-        o << "enabled " << enabled << "\nstarter " << starterGiven << "\n";
+        o << "enabled " << enabled << "\nstarter " << starterGiven << "\ntools " << toolsGiven << "\ncarried " << carried << "\nbricks";
+        for (int b : bricks) o << ' ' << b;
+        o << "\n";
         for (auto& b : bag) o << "item " << b.def << ' ' << kMaterials[b.material].id << ' ' << b.durability << "\n";
         o << "equipped";
         for (int e : equipped) o << ' ' << e;
@@ -313,6 +394,9 @@ struct Survival {
             std::string key; s >> key;
             if (key == "enabled") s >> enabled;
             else if (key == "starter") s >> starterGiven;
+            else if (key == "tools") s >> toolsGiven;
+            else if (key == "carried") { s >> carried; carried = std::clamp(carried, 0, kMaxCarried); }
+            else if (key == "bricks") { for (int& b : bricks) { if (!(s >> b)) b = 0; b = std::clamp(b, 0, kMaxBricks); } }
             else if (key == "item") {
                 Owned o; std::string mat; s >> o.def >> mat >> o.durability;
                 int m = -1;

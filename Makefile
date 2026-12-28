@@ -13,11 +13,11 @@ all: dist/SurvivalForge.exe $(B)/LEGO_Worlds_DX11.exe
 $(B): ; mkdir -p $@
 $(B)/%.o: third_party/imgui/%.cpp | $(B) ; $(CXX) -std=c++20 $(FLAGS) -c $< -o $@
 $(B)/ufbx.o: third_party/ufbx/ufbx.c | $(B) ; $(CC) $(FLAGS) -c $< -o $@
-$(B)/%.o: src/%.cpp src/rules.h | $(B) ; $(CXX) $(CXXFLAGS) -c $< -o $@
-$(B)/d3d11.dll: $(B)/mod.o $(IMGUI) src/d3d11.def ; $(CXX) -shared $(LINK) -o $@ $^ -ld3dcompiler -ldxguid -luuid -lgdi32
+$(B)/%.o: src/%.cpp $(wildcard src/*.h) | $(B) ; $(CXX) $(CXXFLAGS) -c $< -o $@
+$(B)/d3d11.dll: $(B)/mod.o $(B)/scene.o $(B)/input.o $(IMGUI) src/d3d11.def ; $(CXX) -shared $(LINK) -o $@ $^ -ld3dcompiler -ldxguid -ldinput8 -luuid -lgdi32
 $(B)/forge.res: src/forge.rc src/forge.manifest src/icon.ico $(B)/d3d11.dll ; $(WINDRES) -I$(B) -Isrc src/forge.rc -O coff -o $@
 dist/SurvivalForge.exe: $(B)/forge.o $(B)/imgui_impl_win32.o $(IMGUI) $(B)/ufbx.o $(B)/forge.res
 	mkdir -p dist && $(CXX) -mwindows -municode $(LINK) -o $@ $^ -ld3d11 -ld3dcompiler -ldxguid -luuid -ldwmapi -lgdi32 -lcomdlg32 -lshell32 -lole32 -ladvapi32
-$(B)/LEGO_Worlds_DX11.exe: tests/fake_game.cpp | $(B) ; $(CXX) $(CXXFLAGS) $(LINK) -o $@ $< -ld3d11 -ldxguid -lgdi32
+$(B)/LEGO_Worlds_DX11.exe: tests/fake_game.cpp $(wildcard src/*.h) | $(B) ; $(CXX) $(CXXFLAGS) $(LINK) -o $@ $< -ld3d11 -ld3dcompiler -ldxguid -lgdi32
 clean: ; rm -rf build
 .PHONY: all clean
