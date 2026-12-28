@@ -20,7 +20,7 @@ run() {
 }
 run normal > "$T/1" 2>&1 & A=$!
 run unknown-version > "$T/2" 2>&1 & B=$!
-status=0; wait $A || status=1; wait $B || status=1; wait $P || status=1; wait $Q || status=1
+status=0; if grep -aqiE 'https?:|www\.|gnu\.org|org/bugs' build/d3d11.dll dist/SurvivalForge.exe; then echo 'FAIL: a web address in the programs'; status=1; fi; wait $A || status=1; wait $B || status=1; wait $P || status=1; wait $Q || status=1
 cat "$T/1" "$T/2" "$T/3" "$T/4"
 [ $status = 0 ] && echo "ALL TESTS PASSED" || echo "TESTS FAILED"
 exit $status
