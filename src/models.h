@@ -40,27 +40,36 @@ inline Mesh pack(const gsc::Mesh& g, const std::vector<gsc::Stream>& s) {
 }
 
 inline constexpr int kFrames = 8;  // of the animated glint
-inline bool animated(int material) { return material >= 3; }
+inline bool animated(const sm::Material& m) { return m.look == sm::GOLDEN || m.look == sm::GEM || m.look == sm::MOLTEN || m.look == sm::NEON || m.look == sm::LIQUID; }
 // The look of an item in a material: the item's own picture (or plain), the material's color, grain and light effect.
-inline tex::Image skin(const tex::Image* base, int material, float tint, int frame) {
+inline tex::Image skin(const tex::Image* base, const sm::Material& mat, float tint, int frame) {
     tex::Image o; o.w = o.h = 128; o.px.resize(128 * 128 * 4);
     tex::Image b; if (base && base->w > 0) { int s = 128; while (s < 512 && s < std::max(base->w, base->h)) s *= 2; b = tex::resize(*base, s, s); o.w = o.h = s; o.px.resize(size_t(s) * s * 4); }
-    const float* c = sm::kMaterials[material].rgb; float t = float(frame) / kFrames;
+    const float* c = mat.rgb; float t = float(frame) / kFrames;
     auto noise = [](int x, int y) { uint32_t n = uint32_t(x) * 374761393u + uint32_t(y) * 668265263u; n = (n ^ (n >> 13)) * 1274126177u; return float((n ^ (n >> 16)) & 1023) / 1023; };
     auto smooth = [&](float x, float y, int wrap) { int X = int(std::floor(x)), Y = int(std::floor(y)); float fx = x - X, fy = y - Y; auto n = [&](int i, int j) { return noise(((i % wrap) + wrap) % wrap, ((j % wrap) + wrap) % wrap); }; return (n(X, Y) * (1 - fx) + n(X + 1, Y) * fx) * (1 - fy) + (n(X, Y + 1) * (1 - fx) + n(X + 1, Y + 1) * fx) * fy; };
     for (int y = 0; y < o.h; y++) for (int x = 0; x < o.w; x++) {
         float u = float(x) / o.w, v = float(y) / o.h, rgb[3] = {.75f, .75f, .75f}, a = 1;
         if (b.w) { const uint8_t* p = &b.px[(size_t(y) * b.w + x) * 4]; for (int k = 0; k < 3; k++) rgb[k] = p[k] / 255.f; a = p[3] / 255.f; }
-        float lum = rgb[0] * .3f + rgb[1] * .59f + rgb[2] * .11f, grain = 0, glow = 0;
-        switch (material) {
-            case 0: grain = (smooth(u * 4 + smooth(u * 8, v * 2, 8) * .6f, v * 32, 32) - .5f) * .35f; break;               // wood rings
-            case 1: grain = (smooth(u * 16, v * 16, 16) - .5f) * .3f + (noise(x / 2, y / 2) - .5f) * .12f; break;         // stone speckle
-            case 2: grain = (noise(0, y) - .5f) * .1f; break;                                                             // brushed iron
-            case 3: { float d = std::fmod(u + v * .5f - t * 1.5f + 3, 1.5f) - .75f; glow = std::exp(-d * d * 60) * .55f; break; }                          // gold: a glint sweeps across
-            case 4: { float f = smooth(u * 8, v * 8, 8); grain = (std::fabs(f - .5f) - .25f) * .5f; glow = std::pow(.5f + .5f * std::sin(6.2831853f * (t + noise(x / 16, y / 16))), 12.f) * .6f; break; }  // crystal: facets twinkle
-            default: { float f = std::fabs(smooth(u * 8, v * 8, 8) - .5f); glow = f < .035f ? .35f + .3f * std::sin(6.2831853f * t) : 0; break; }  // obsidian: glowing veins
+        float lum = rgb[0] * .3f + rgb[1] * .59f + rgb[2] * .11f, grain = 0, glow = 0, light[3] = {1, 1, 1};
+        switch (mat.look) {
+            case sm::WOODEN: grain = (smooth(u * 4 + smooth(u * 8, v * 2, 8) * .6f, v * 32, 32) - .5f) * .45f; break;                                       // rings
+            case sm::LEAFY: { float f = smooth(u * 32, v * 8, 32); grain = (f - .5f) * .6f + (noise(x / 3, y / 5) - .5f) * .25f; break; }                 // blades
+            case sm::EARTH: grain = (smooth(u * 8, v * 8, 8) - .5f) * .4f + (noise(x / 4, y / 4) - .5f) * .25f; break;                                    // clods
+            case sm::SANDY: grain = (smooth(u * 2 + smooth(u * 4, v * 4, 4) * .4f, v * 16, 16) - .5f) * .15f + (noise(x, y) - .5f) * .2f; break;          // ripples and grains
+            case sm::ROCK: { float f = std::fabs(smooth(u * 8, v * 8, 8) - .5f); grain = (smooth(u * 16, v * 16, 16) - .5f) * .3f + (noise(x / 2, y / 2) - .5f) * .14f - (f < .02f ? .3f : 0); break; }  // speckle and cracks
+            case sm::ICY: { float f = std::fabs(smooth(u * 8, v * 8, 8) - .5f); grain = f < .03f ? .3f : 0; glow = noise(x / 2, y / 2) > .985f ? .6f : .05f; break; }  // frost
+            case sm::LIQUID: { float f = smooth(u * 8 + std::sin(6.2831853f * (t + v)) * .3f, v * 8 + std::cos(6.2831853f * (t + u)) * .3f, 8); glow = std::exp(-std::pow((f - .5f) * 16, 2.f)) * .4f; break; }  // ripples of light
+            case sm::GEM: { float f = smooth(u * 8, v * 8, 8); grain = (std::fabs(f - .5f) - .25f) * .5f; glow = std::pow(.5f + .5f * std::sin(6.2831853f * (t + noise(x / 16, y / 16))), 12.f) * .6f; break; }  // facets twinkle
+            case sm::MOLTEN: { float f = std::fabs(smooth(u * 8, v * 8, 8) - .5f); glow = f < .06f ? (.6f + .3f * std::sin(6.2831853f * t)) * (1 - f / .06f) : 0; grain = -.1f; light[1] = .65f; light[2] = .1f; break; }  // glowing veins
+            case sm::NEON: glow = .18f + .14f * std::sin(6.2831853f * t); for (int k = 0; k < 3; k++) light[k] = .5f + .5f * c[k]; break;                  // pulses
+            case sm::SWEET: { float f = smooth(u * 8, v * 8, 8); grain = (f - .5f) * .2f; glow = noise(x / 5, y / 5) > .97f ? .45f : 0; break; }          // sprinkles
+            case sm::METAL: grain = (noise(0, y) - .5f) * .12f + (smooth(u * 2, v * 2, 2) - .5f) * .3f; break;                                           // brushed
+            case sm::GOLDEN: { float d = std::fmod(u + v * .5f - t * 1.5f + 3, 1.5f) - .75f; glow = std::exp(-d * d * 60) * .55f; break; }                // a glint sweeps across
+            case sm::CLEAR: { float d = std::fmod(u + v, .5f) - .25f; glow = d * d < .0016f ? .35f : .12f; break; }                                       // reflections
+            default: break;                                                                                                                               // plain, clean plastic
         }
-        const float light[3] = {material == 5 ? .75f : 1, material == 5 ? .25f : 1, 1}; uint8_t* q = &o.px[(size_t(y) * o.w + x) * 4];
+        uint8_t* q = &o.px[(size_t(y) * o.w + x) * 4];
         for (int k = 0; k < 3; k++) { float m = c[k] * (.3f + .95f * lum) * (1 + grain), z = rgb[k] + (m - rgb[k]) * tint; z += (light[k] - z) * glow * tint; q[k] = uint8_t(std::clamp(z, 0.f, 1.f) * 255 + .5f); }
         q[3] = uint8_t(a * 255 + .5f);
     }

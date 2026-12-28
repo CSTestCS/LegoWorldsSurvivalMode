@@ -46,7 +46,8 @@ int main(int argc, char** argv) {
     tex::Image grey; grey.w = grey.h = 64; grey.px.assign(64 * 64 * 4, 200); tex::Image pic = grey; for (size_t i = 0; i < pic.px.size(); i++) pic.px[i] = uint8_t(i * 7);
     uint8_t mk[16]; models::mark(models::HEAD, mk); tex::Bytes armorDds = tex::encodeDds(grey, false, mk), picDds = tex::encodeDds(pic, false);
     CreateDirectoryW(L"SurvivalMode\\models", nullptr); sm::writeFile("SurvivalMode/models/helmet.helmet.mesh", models::toFile(swapped));
-    { char line[80]; snprintf(line, sizeof line, "%llx icon_brickbybrick\n", (unsigned long long)models::fingerprint(64, 64, &picDds[128])); sm::writeFile("SurvivalMode/pictures.txt", line); }
+    tex::Image stonePic = pic; for (uint8_t& v : stonePic.px) v = uint8_t(v * 3 + 40); tex::Bytes stoneDds = tex::encodeDds(stonePic, false);
+    { char line[160]; snprintf(line, sizeof line, "%llx icon_brickbybrick\n%llx material:Stone\n", (unsigned long long)models::fingerprint(64, 64, &picDds[128]), (unsigned long long)models::fingerprint(64, 64, &stoneDds[128])); sm::writeFile("SurvivalMode/pictures.txt", line); }
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.lpszClassName = L"fake"; RegisterClassW(&wc);
     HWND w = CreateWindowW(L"fake", L"Fake game", WS_POPUP | WS_VISIBLE, 0, 0, 1280, 720, nullptr, nullptr, nullptr, nullptr);
     DXGI_SWAP_CHAIN_DESC sd{}; sd.BufferDesc.Width = 1280; sd.BufferDesc.Height = 720; sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -62,7 +63,7 @@ int main(int argc, char** argv) {
         ID3D11Texture2D* t = nullptr; ID3D11ShaderResourceView* v = nullptr; CHECK(SUCCEEDED(dev->CreateTexture2D(&d, late ? nullptr : r, &t))); CHECK(SUCCEEDED(dev->CreateShaderResourceView(t, nullptr, &v)));
         if (late) for (int i = 0; i < 7; i++) ctx->UpdateSubresource(t, UINT(i), nullptr, r[i].pSysMem, r[i].SysMemPitch, 0);
         return v; };
-    ID3D11ShaderResourceView *armorView = makeView(armorDds, false), *picView = makeView(picDds, true);
+    ID3D11ShaderResourceView *armorView = makeView(armorDds, false), *picView = makeView(picDds, true), *stoneView = makeView(stoneDds, false);
     auto buffer = [&](const void* p, size_t n, UINT bind) { D3D11_BUFFER_DESC d{UINT(n), D3D11_USAGE_DEFAULT, bind, 0, 0, 0}; D3D11_SUBRESOURCE_DATA r{p, 0, 0}; ID3D11Buffer* b = nullptr; dev->CreateBuffer(&d, &r, &b); return b; };
     ID3D11Buffer *vbs[2] = {buffer(native.data[0].data(), native.data[0].size(), D3D11_BIND_VERTEX_BUFFER), buffer(native.data[1].data(), native.data[1].size(), D3D11_BIND_VERTEX_BUFFER)}, *ibuf = buffer(native.idx.data(), native.idx.size() * 2, D3D11_BIND_INDEX_BUFFER);
     const char hlsl[] = "Texture2D t:register(t0);SamplerState s:register(s0);struct V{float4 p:SV_Position;float2 u:U;};V vs(float4 p:P,float2 u:U){V o;o.p=float4(p.xy,0.5,1);o.u=u;return o;}float4 ps(V v):SV_Target{return t.Sample(s,v.u);}";
@@ -70,13 +71,14 @@ int main(int argc, char** argv) {
     ID3D11VertexShader* vsh; ID3D11PixelShader* psh; ID3D11InputLayout* lay; ID3D11RasterizerState* rs; ID3D11SamplerState* smp; dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vsh); dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &psh);
     const D3D11_INPUT_ELEMENT_DESC el[] = {{"P", 0, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0}, {"U", 0, DXGI_FORMAT_R16G16_FLOAT, 1, 8, D3D11_INPUT_PER_VERTEX_DATA, 0}}; dev->CreateInputLayout(el, 2, vsb->GetBufferPointer(), vsb->GetBufferSize(), &lay);
     D3D11_RASTERIZER_DESC rd{}; rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; dev->CreateRasterizerState(&rd, &rs); D3D11_SAMPLER_DESC sm0{}; sm0.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sm0.AddressU = sm0.AddressV = sm0.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sm0.MaxLOD = 99; dev->CreateSamplerState(&sm0, &smp);
-    ID3D11DeviceContext* deferred = nullptr; dev->CreateDeferredContext(0, &deferred); bool useDeferred = false, showPicture = false, armorPass = true, shadowPass = false;
+    ID3D11DeviceContext* deferred = nullptr; dev->CreateDeferredContext(0, &deferred); bool useDeferred = false, showPicture = false, showStone = false, armorPass = true, shadowPass = false;
     ID3D11Texture2D* probe; { D3D11_TEXTURE2D_DESC d; bb->GetDesc(&d); d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0; dev->CreateTexture2D(&d, nullptr, &probe); }
     int left[3], right[3];  // color where the native and the swapped shape would be
     auto scene = [&] {
         ID3D11DeviceContext* c = useDeferred ? deferred : ctx; D3D11_VIEWPORT vp{0, 0, 1280, 720, 0, 1}; const UINT st[2] = {8, 12}, of[2] = {0, 0}; ID3D11ShaderResourceView* none = nullptr;
         c->OMSetRenderTargets(1, &rtv, nullptr); c->RSSetViewports(1, &vp); c->RSSetState(rs); c->IASetInputLayout(lay); c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); c->IASetVertexBuffers(0, 2, vbs, st, of); c->IASetIndexBuffer(ibuf, DXGI_FORMAT_R16_UINT, 0); c->VSSetShader(vsh, nullptr, 0); c->PSSetShader(psh, nullptr, 0); c->PSSetSamplers(0, 1, &smp);
         if (showPicture) c->PSSetShaderResources(0, 1, &picView);
+        if (showStone) c->PSSetShaderResources(0, 1, &stoneView);
         c->PSSetShaderResources(0, 1, &none);
         if (shadowPass) c->DrawIndexed(6, 0, 0);  // no texture: black where it lands
         if (armorPass) { c->PSSetShaderResources(0, 1, &armorView); c->DrawIndexed(6, 0, 0); }
@@ -130,15 +132,17 @@ int main(int argc, char** argv) {
     path(0x2B04970, {0x7C8, 0xA0, 0x98, 0x0, 0x8, 0x28, 0x930}, (char*)&studs.real);
     game_setStuds(&studs, 5000); CHECK(studs.real == 5000 && studs.shown == 5000);
     CHECK(studs.state == 2); studs.state = 7; game_setStuds(&studs, 5010); CHECK(studs.state == 7);  // flags survive the hook
-    if (!interactive) {  // tools: the sky color counts as crystal here, and there are no crystal bricks yet
+    if (!interactive) {  // tools: the whole screen is one blue here, and only studs have given a brick of it so far
         auto async = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
         auto click = [&](DWORD down, DWORD up, int vk) { mouse_event(down, 0, 0, 0, 0); frame(3); bool seen = async(vk); mouse_event(up, 0, 0, 0, 0); frame(3); CHECK(!async(vk)); return seen; };
         SetForegroundWindow(w); SetCursorPos(640, 360); frame(5); CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON));  // no tool in use: nothing is limited
         showPicture = true; frame(20);
-        CHECK(!click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON));                       // no bricks to place
+        CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); frame(60);             // the one brick that came with the studs above
+        CHECK(!click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); frame(10);            // no more to place
         CHECK(click(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, VK_RBUTTON)); frame(60);           // removing one gives a brick
         CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); CHECK(!click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); frame(60);  // place it; then too soon
         CHECK(!click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON));                       // and out again
+        showStone = true; frame(20); CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); frame(60); showStone = false; frame(20);  // the menu says stone, and there is stone
         auto jump = [&] { keybd_event(VK_SPACE, 0, 0, 0); frame(2); bool seen = async(VK_SPACE); keybd_event(VK_SPACE, 0, KEYEVENTF_KEYUP, 0); frame(2); return seen; };
         CHECK(jump()); CHECK(!jump()); Sleep(950); CHECK(jump());                                 // one jump, no take-off
         showPicture = false; frame(20); CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON));

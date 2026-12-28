@@ -76,7 +76,10 @@ extern "C" int __attribute__((used)) lwsm_onHealth(uintptr_t obj, int oldHp, int
         return g_game.onPlayerHealth(oldHp, newHp, rand() % 100);
     }
     // Until the player has been recognised once, this could be the player, and extra damage must not go to them.
-    return g_playerSeen ? g_game.onEnemyHealth(oldHp, newHp) : newHp;
+    if (!g_playerSeen) return newHp;
+    int hp = g_game.onEnemyHealth(oldHp, newHp, rand() % 100);
+    if (hp < oldHp) { scene::lastEnemyHit = seconds(); if (hp <= 0) g_game.enemyDefeated(scene::ground(), rand() % 100, rand()); }
+    return hp;
 }
 
 extern "C" int64_t __attribute__((used)) lwsm_onStuds(uintptr_t obj, int64_t oldStuds, int64_t newStuds) {
@@ -95,7 +98,7 @@ extern "C" int64_t __attribute__((used)) lwsm_onStuds(uintptr_t obj, int64_t old
         logLine("stud counter identified (%lld)", (long long)newStuds);
         g_studsObject = obj;
     }
-    g_game.findBricks(newStuds - oldStuds, rand() % 100);
+    if (oldStuds > 0) g_game.findBricks(newStuds - oldStuds, scene::ground(), rand() % 100, rand());
     g_studs = g_game.onStuds(oldStuds, newStuds);
     return g_studs;
 }
@@ -242,9 +245,9 @@ static LRESULT CALLBACK windowProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     return IsWindowUnicode(w) ? CallWindowProcW(g_oldProc, w, m, wp, lp) : CallWindowProcA(g_oldProc, w, m, wp, lp);
 }
 
-static ID3D11ShaderResourceView* icon(const sm::ItemDef& d, int material) {
+static ID3D11ShaderResourceView* icon(const sm::ItemDef& d) {
     if (!d.custom) return nullptr;
-    std::string file = sm::iconName(d.id.substr(7), material);
+    std::string file = sm::iconName(d.id.substr(7));
     auto it = g_icons.find(file);
     if (it != g_icons.end()) return it->second;
     ID3D11ShaderResourceView* view = nullptr;
@@ -263,12 +266,13 @@ static ID3D11ShaderResourceView* icon(const sm::ItemDef& d, int material) {
 static void drawIcon(const sm::ItemDef& d, int material, float size) {
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float* c = sm::kMaterials[material].rgb;
+    const float* c = sm::gMaterials[size_t(material)].rgb;
     ImU32 col = ImGui::GetColorU32(ImVec4(c[0], c[1], c[2], 1)), dark = ImGui::GetColorU32(ImVec4(c[0] * .55f, c[1] * .55f, c[2] * .55f, 1));
     auto box = [&](float x0, float y0, float x1, float y1, ImU32 k) { dl->AddRectFilled({p.x + x0 * size, p.y + y0 * size}, {p.x + x1 * size, p.y + y1 * size}, k, size * .08f); };
-    if (auto* t = icon(d, material)) {
+    if (auto* t = icon(d)) {  // drawn without color, which is added here
         dl->AddRectFilled(p, {p.x + size, p.y + size}, 0x30FFFFFF, size * .1f);
-        dl->AddImage((ImTextureID)t, p, {p.x + size, p.y + size});
+        auto tint = [&](int k) { return 1 + (std::min(1.f, c[k] * 1.1f + .05f) - 1) * d.materialTint; };
+        dl->AddImage((ImTextureID)t, p, {p.x + size, p.y + size}, {0, 0}, {1, 1}, ImGui::GetColorU32(ImVec4(tint(0), tint(1), tint(2), 1)));
     }
     else if (d.slot == sm::HEAD) { box(.15f, .2f, .85f, .75f, col); box(.3f, .45f, .7f, .75f, dark); }
     else if (d.slot == sm::TORSO) { box(.05f, .15f, .95f, .4f, dark); box(.2f, .15f, .8f, .9f, col); }
@@ -300,13 +304,36 @@ static std::string statText(const sm::ItemDef& d, int m) {
            std::to_string(s.durability) + " durability";
 }
 
-static void brickRow(float size) {
-    for (int k = 0; k < sm::BRICK_KINDS; k++) {
-        if (k) ImGui::SameLine(0, 12);
-        ImVec2 p = ImGui::GetCursorScreenPos(); const float* c = sm::kBrickRgb[k]; ImU32 col = ImGui::GetColorU32(ImVec4(c[0], c[1], c[2], 1)); auto* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled({p.x, p.y + size * .25f}, {p.x + size, p.y + size}, col, 2); dl->AddRectFilled({p.x + size * .15f, p.y}, {p.x + size * .4f, p.y + size * .25f}, col); dl->AddRectFilled({p.x + size * .6f, p.y}, {p.x + size * .85f, p.y + size * .25f}, col);
-        ImGui::Dummy({size, size}); ImGui::SetItemTooltip("%s", sm::kBrickNames[k]); ImGui::SameLine(0, 4); ImGui::Text("%d", g_game.bricks[k]);
+static void brickPicture(int material, float size) {
+    ImVec2 p = ImGui::GetCursorScreenPos(); const float* c = sm::gMaterials[size_t(material)].rgb; ImU32 col = ImGui::GetColorU32(ImVec4(c[0], c[1], c[2], 1)); auto* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled({p.x, p.y + size * .25f}, {p.x + size, p.y + size}, col, 2); for (float x : {.12f, .6f}) dl->AddRectFilled({p.x + size * x, p.y}, {p.x + size * (x + .28f), p.y + size * .25f}, col);
+    ImGui::Dummy({size, size});
+}
+static bool matches(const std::string& name, const char* want) { auto low = [](std::string s) { for (char& c : s) c = char(tolower(uint8_t(c))); return s; }; return low(name).find(low(want)) != std::string::npos; }
+static float g_aimColor[3]; static int g_aimWas = -1; static bool g_showMaterials;  // what the player aimed at when the menu opened
+static void materialsTab() {
+    static char find[40]; static int picked = -1; static bool all;
+    if (g_aimWas >= 0) {
+        ImGui::ColorButton("##aim", {g_aimColor[0], g_aimColor[1], g_aimColor[2], 1}, ImGuiColorEditFlags_NoTooltip, {22, 22}); ImGui::SameLine();
+        ImGui::Text("You were looking at %s.", sm::gMaterials[size_t(g_aimWas)].name.c_str()); ImGui::SameLine(); ImGui::TextDisabled("Something else? Press the right one:");
+        auto near_ = scene::eye.nearest(g_aimColor); int to = -1; float x = 0, w = ImGui::GetContentRegionAvail().x;
+        for (int i = 0, n = 0; i < int(near_.size()) && n < 8; i++) if (near_[size_t(i)] != g_aimWas) { const std::string& name = sm::gMaterials[size_t(near_[size_t(i)])].name; float need = ImGui::CalcTextSize(name.c_str()).x + 16; if (n && x + need < w) ImGui::SameLine(); else x = 0; x += need + 8; n++; ImGui::PushID(i); if (ImGui::SmallButton(name.c_str())) to = near_[size_t(i)]; ImGui::PopID(); }
+        if (picked >= 0 && picked != g_aimWas) { ImGui::SameLine(); if (ImGui::SmallButton(("It was " + sm::gMaterials[size_t(picked)].name).c_str())) to = picked; }
+        if (to >= 0) { scene::eye.learn(g_aimColor, to); sm::writeFile(g_dir / L"eye.txt", scene::eye.toText()); g_aimWas = to; g_game.messages.push_back("Remembered: that is " + sm::gMaterials[size_t(to)].name); }
+        ImGui::Separator();
     }
+    ImGui::SetNextItemWidth(220); ImGui::InputTextWithHint("##find", "Search", find, sizeof find); ImGui::SameLine(); ImGui::Checkbox("Show the ones I haven't found", &all);
+    int have = 0; for (char k : g_game.known) have += k; ImGui::SameLine(0, 30); ImGui::TextDisabled("%d of %d found", have, sm::materialCount());
+    ImGui::BeginChild("materials"); int columns = std::max(1, int(ImGui::GetContentRegionAvail().x / 250));
+    if (ImGui::BeginTable("m", columns)) {
+        for (int i = 0; i < sm::materialCount(); i++) {
+            const sm::Material& m = sm::gMaterials[size_t(i)]; bool known = g_game.known[size_t(i)]; if ((!known && !all) || !matches(m.name, find)) continue;
+            ImGui::TableNextColumn(); ImGui::PushID(i); ImVec2 at = ImGui::GetCursorPos(); if (ImGui::Selectable("##pick", picked == i, 0, {0, 24})) picked = i;
+            ImGui::SetItemTooltip("%s", sm::effectText(m).c_str()); ImGui::SetCursorPos(at); brickPicture(i, 20); ImGui::SameLine(); if (known) ImGui::Text("%s  %d", m.name.c_str(), g_game.bricks[size_t(i)]); else ImGui::TextDisabled("%s", m.name.c_str()); ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::EndChild();
 }
 static int g_teachSlot = -2; static double g_teachAt;  // -2: not teaching
 
@@ -321,7 +348,6 @@ static void drawMenu() {
     ImGui::SameLine(0, 30);
     if (g_studs >= 0) ImGui::Text("Studs: %lld", (long long)g_studs); else ImGui::TextDisabled("Pick up a few studs to use the workshop");
     ImGui::TextDisabled("Armor %d%% less damage   Weapon +%d%% damage   Carrying %d of %d", g_game.protection(), g_game.weaponBonus(), g_game.carried, sm::Survival::kMaxCarried);
-    brickRow(18);
     if (ImGui::BeginTabBar("tabs")) {
         if (ImGui::BeginTabItem("My gear")) {
             ImGui::BeginChild("list");
@@ -340,11 +366,11 @@ static void drawMenu() {
                 ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 320));
                 if (ImGui::Button(worn ? "Take off" : "Equip", {80, 0})) { if (worn) g_game.unequip(d.slot); else g_game.equip(i); }
                 int cost = g_game.repairPrice(o), bricks = g_game.repairBricks(o);
-                bool withBricks = bricks && g_game.bricks[o.material] >= bricks;
+                bool withBricks = bricks && g_game.bricks[size_t(o.material)] >= bricks;
                 ImGui::SameLine();
                 ImGui::BeginDisabled(!cost || (!withBricks && g_studs < cost));
                 char label[40]; if (!cost) strcpy(label, "Full"); else if (withBricks) snprintf(label, sizeof label, bricks == 1 ? "Repair (1 brick)" : "Repair (%d bricks)", bricks); else snprintf(label, sizeof label, "Repair (%d)", cost);
-                if (ImGui::Button(label, {180, 0}) && (withBricks || spendStuds(cost))) { if (withBricks) g_game.bricks[o.material] -= bricks; o.durability = sm::statsFor(d, o.material).durability; g_game.dirty = true; }
+                if (ImGui::Button(label, {180, 0}) && (withBricks || spendStuds(cost))) { if (withBricks) g_game.bricks[size_t(o.material)] -= bricks; o.durability = sm::statsFor(d, o.material).durability; g_game.dirty = true; }
                 ImGui::EndDisabled();
                 ImGui::PopID();
                 ImGui::Separator();
@@ -352,25 +378,35 @@ static void drawMenu() {
             ImGui::EndChild(); ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Workshop")) {
-            static int mat = 0;
-            for (int m = 0; m < sm::kMaterialCount; m++) { if (m) ImGui::SameLine(); if (ImGui::RadioButton(sm::kMaterials[m].name, mat == m)) mat = m; }
-            ImGui::TextDisabled("%s", sm::kMaterials[mat].effect);
+            static int mat = 0; static char find[40]; mat = std::clamp(mat, 0, sm::materialCount() - 1);
+            if (!g_game.known[size_t(mat)]) for (int m = 0; m < sm::materialCount(); m++) if (g_game.known[size_t(m)]) { mat = m; break; }
+            const sm::Material& material = sm::gMaterials[size_t(mat)];
+            ImGui::SetNextItemWidth(320); ImGui::SetNextWindowSizeConstraints({320, 0}, {600, 360});
+            if (ImGui::BeginCombo("Material", (material.name + "  (" + std::to_string(g_game.bricks[size_t(mat)]) + " bricks)").c_str(), ImGuiComboFlags_HeightLargest)) {
+                ImGui::SetNextItemWidth(-1); ImGui::InputTextWithHint("##find", "Search", find, sizeof find);
+                std::vector<int> order; for (int m = 0; m < sm::materialCount(); m++) if (g_game.known[size_t(m)] && matches(sm::gMaterials[size_t(m)].name, find)) order.push_back(m);
+                std::stable_sort(order.begin(), order.end(), [](int a, int b) { return g_game.bricks[size_t(a)] > g_game.bricks[size_t(b)]; });
+                for (int m : order) { ImGui::PushID(m); ImVec2 at = ImGui::GetCursorPos(); if (ImGui::Selectable("##m", m == mat, 0, {0, 22})) mat = m; ImGui::SetCursorPos(at); brickPicture(m, 18); ImGui::SameLine(); ImGui::Text("%s  %d", sm::gMaterials[size_t(m)].name.c_str(), g_game.bricks[size_t(m)]); ImGui::PopID(); }
+                ImGui::EndCombo();
+            }
+            ImGui::SameLine(0, 20); ImGui::TextDisabled("Break terrain to find more");
+            ImGui::TextDisabled("%s", sm::effectText(material).c_str());
             ImGui::BeginChild("shop");
             for (size_t i = 0; i < g_game.defs.size(); i++) {
                 const sm::ItemDef& d = g_game.defs[i];
                 ImGui::PushID((int)i);
                 drawIcon(d, mat, 48); ImGui::SameLine();
                 ImGui::BeginGroup();
-                ImGui::Text("%s %s", sm::kMaterials[mat].name, d.name.c_str());
+                ImGui::Text("%s %s", material.name.c_str(), d.name.c_str());
                 ImGui::TextDisabled("%s", statText(d, mat).c_str());
                 ImGui::EndGroup();
                 ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 325));
                 int cost = sm::statsFor(d, mat).price, bricks = sm::statsFor(d, mat).bricks;
                 char make[40]; snprintf(make, sizeof make, "Make (%d bricks)", bricks);
-                ImGui::BeginDisabled(g_game.bricks[mat] < bricks);
+                ImGui::BeginDisabled(!g_game.known[size_t(mat)] || g_game.bricks[size_t(mat)] < bricks);
                 if (ImGui::Button(make, {180, 0})) g_game.craft(d, mat);
                 ImGui::EndDisabled(); ImGui::SameLine();
-                ImGui::BeginDisabled(g_studs < cost);
+                ImGui::BeginDisabled(!g_game.known[size_t(mat)] || g_studs < cost);
                 char label[40]; snprintf(label, sizeof label, "Buy (%d)", cost);
                 if (ImGui::Button(label, {120, 0}) && spendStuds(cost)) g_game.add(d, mat);
                 ImGui::EndDisabled();
@@ -379,11 +415,12 @@ static void drawMenu() {
             }
             ImGui::EndChild(); ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("Materials", nullptr, g_showMaterials ? ImGuiTabItemFlags_SetSelected : 0)) { g_showMaterials = false; materialsTab(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Tools")) {
             int now = scene::activeTool();
             ImGui::Text("In your hands: %s", now < 0 ? "nothing" : sm::kSlotNames[now]);
-            if (now >= 0 && scene::aimedBrick() >= 0) { ImGui::SameLine(0, 30); ImGui::Text("Aiming at: %s", sm::kBrickNames[scene::aimedBrick()]); }
-            ImGui::TextWrapped("Building uses bricks of the material you build with, and removing bricks gives them back. The Discovery Tool only places what you picked up with it. Tools don't fly.");
+            if (g_aimWas >= 0) { ImGui::SameLine(0, 30); ImGui::Text("Looking at: %s", sm::gMaterials[size_t(g_aimWas)].name.c_str()); }
+            ImGui::TextWrapped("Building and painting use up bricks of the material you picked, and raising land uses bricks of that land. Breaking and digging give you bricks of whatever was there. The Discovery Tool only places what you picked up with it. Tools don't fly.");
             ImGui::Spacing();
             ImGui::TextWrapped("If the line above doesn't follow the tool you're using, teach it: press a button, then take out that tool and wait for the message.");
             for (int s = sm::BUILD; s <= sm::SLOT_COUNT; s++) {
@@ -396,7 +433,7 @@ static void drawMenu() {
         }
         if (ImGui::BeginTabItem("Status")) {
             auto row = [](const char* what, bool ok, const char* yes, const char* no) {
-                ImGui::TextColored(ok ? ImVec4(.4f, .9f, .4f, 1) : ImVec4(1, .7f, .2f, 1), "%s: %s", what, ok ? yes : no);
+                ImGui::PushTextWrapPos(); ImGui::TextColored(ok ? ImVec4(.4f, .9f, .4f, 1) : ImVec4(1, .7f, .2f, 1), "%s: %s", what, ok ? yes : no); ImGui::PopTextWrapPos();
             };
             row("Health code", g_hooks[0].active, "found", "not found in this game version, so armor and weapons do nothing");
             row("Stud code", g_hooks[1].active, "found", "not found in this game version, so the workshop can't charge you");
@@ -404,6 +441,7 @@ static void drawMenu() {
             row("Stud counter", g_studsObject != 0, "recognised", "not recognised yet, pick up a few studs");
             row("Armor models", scene::armorSeen(), "loaded", "not seen yet. Play as the Survivor, or put on the survival helmet and chestplate in the character editor");
             row("Menu pictures", scene::seenPictures() > 0, "recognised", scene::knownPictures() ? "none on screen yet" : "not known. Press Install in Survival Forge again");
+            row("Materials", !sm::gBiomes.empty(), "read from your game", "the built-in list is used. Press Install in Survival Forge again to read your game's own");
             row("Tool controls", input::active, "working", "no tool use seen yet");
             ImGui::TextDisabled("Health changes seen: %d   Stud changes seen: %d", g_healthEvents, g_studEvents);
             ImGui::Spacing();
@@ -437,7 +475,10 @@ static void drawHud(double now) {
     ImGui::SetNextWindowPos({16, size.y - 16}, 0, {0, 1}); ImGui::SetNextWindowBgAlpha(.45f);
     ImGui::Begin("##hud", nullptr, flags);
     int tool = scene::activeTool();
-    if (tool >= 0) brickRow(14);
+    int using_ = tool < 0 ? -1 : scene::chosen() >= 0 ? scene::chosen() : tool == sm::BUILD || tool == sm::PAINT ? scene::usual(tool) : -1, at = tool >= 0 ? scene::aimedAt() : scene::ground();
+    auto line = [](const char* what, int m) { ImGui::TextDisabled("%s", what); ImGui::SameLine(); brickPicture(m, 15); ImGui::SameLine(); ImGui::Text("%s  %d", sm::gMaterials[size_t(m)].name.c_str(), g_game.bricks[size_t(m)]); };
+    if (using_ >= 0) line("Using", using_);
+    if (at >= 0) line(tool >= 0 ? "Aiming at" : "Standing on", at);
     for (int s = 0; s < sm::GEAR_SLOTS + (tool >= 0); s++) {
         if (s) ImGui::SameLine();
         ImGui::BeginGroup();
@@ -460,8 +501,12 @@ static void readInput() {
     bool focused = GetForegroundWindow() == g_window;
     auto down = [&](int vk) { return focused && (GetAsyncKeyState(vk) & 0x8000); };
     static bool wasF8; bool f8 = down(VK_F8);
-    if (f8 && !wasF8) g_menuOpen = !g_menuOpen;
-    wasF8 = f8;
+    static bool wasF7; bool f7 = down(VK_F7);
+    if ((f8 && !wasF8) || (f7 && !wasF7 && !g_menuOpen)) {
+        g_menuOpen = !g_menuOpen; g_showMaterials = f7;
+        const float* c = scene::aimedColor(); g_aimWas = scene::activeTool() >= 0 ? scene::aimedAt() : scene::ground(); if (c) std::copy_n(c, 3, g_aimColor); else g_aimWas = -1;
+    }
+    wasF8 = f8; wasF7 = f7;
     io.MouseDrawCursor = g_menuOpen;
     if (!g_menuOpen) { io.AddMousePosEvent(-FLT_MAX, -FLT_MAX); return; }
     ClipCursor(nullptr);
@@ -471,6 +516,9 @@ static void readInput() {
     const struct { int vk; ImGuiKey key; } keys[] = {{VK_UP, ImGuiKey_UpArrow}, {VK_DOWN, ImGuiKey_DownArrow}, {VK_LEFT, ImGuiKey_LeftArrow}, {VK_RIGHT, ImGuiKey_RightArrow},
         {VK_RETURN, ImGuiKey_Enter}, {VK_SPACE, ImGuiKey_Space}, {VK_ESCAPE, ImGuiKey_Escape}, {VK_TAB, ImGuiKey_Tab}, {VK_PRIOR, ImGuiKey_PageUp}, {VK_NEXT, ImGuiKey_PageDown}};
     for (auto& k : keys) io.AddKeyEvent(k.key, down(k.vk));
+    // Typing in a search box. The game may not pass typed characters on, so the keys are read directly.
+    static bool held[256]; for (int vk : {VK_BACK, VK_DELETE}) io.AddKeyEvent(vk == VK_BACK ? ImGuiKey_Backspace : ImGuiKey_Delete, down(vk));
+    for (int vk = VK_SPACE; vk <= 'Z'; vk++) if (vk == VK_SPACE || (vk >= '0' && vk <= '9') || vk >= 'A') { bool now = down(vk); if (now && !held[vk] && io.WantTextInput) io.AddInputCharacter(unsigned(vk >= 'A' ? vk + 32 : vk)); held[vk] = now; }
 }
 
 static void drawFrame(IDXGISwapChain* chain) {

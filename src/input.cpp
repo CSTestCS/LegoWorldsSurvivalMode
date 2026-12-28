@@ -15,7 +15,11 @@ static std::mutex g_gate; static Hold g_hold[BUTTONS]; static double g_lastJump 
 static void refuse(const std::string& why) { double t = seconds(); if (t - g_lastNote > 1.5) { g_lastNote = t; g_game.messages.push_back(why); } }
 static sm::Action actionOf(int b) { return b == RIGHT || b == PAD_X ? sm::REMOVE : b == MIDDLE ? sm::CLONE : sm::PLACE; }
 static bool charge(int tool, int b) {
-    std::string why; if (g_game.useTool(tool, actionOf(b), scene::aimedBrick(), rand() % 100, why)) { active = true; return true; }
+    sm::Action a = actionOf(b); int kind = scene::aimedAt(); bool picks = a == sm::PLACE && (tool == sm::BUILD || tool == sm::PAINT), sure = scene::chosen() >= 0;
+    if (picks) { if (sure) kind = scene::chosen(); else if (scene::usual(tool) >= 0) kind = scene::usual(tool); }
+    std::string why; bool ok = g_game.useTool(tool, a, kind, rand() % 100, why);
+    if (picks && !sure) scene::used(tool, kind, ok ? g_game.charged : -1);
+    if (ok) { active = true; return true; }
     refuse(why); return false;
 }
 // Called when a button goes down. True: the game may see it.
@@ -25,7 +29,7 @@ static bool allow(int b) {
     if (!g_game.enabled) return true;
     int tool = scene::activeTool();
     if (b == JUMP || (b == PAD_A && tool < 0)) { bool twice = now - g_lastJump < .9; g_lastJump = now; return !twice; }  // a second jump in the air is how the game takes off
-    if (tool < 0) return true;
+    if (tool < 0) { if (b == LEFT || b == PAD_X) scene::struck(); return true; }
     if (b == RIGHT) { bool twice = now - g_lastRight < .45; g_lastRight = now; if (twice) return false; }
     if (now < g_ready) return false;  // still working
     double delay = g_game.toolDelay(tool); if (!charge(tool, b)) return false;

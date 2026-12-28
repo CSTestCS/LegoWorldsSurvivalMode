@@ -3,6 +3,7 @@
 #pragma once
 #include <atomic>
 #include <mutex>
+#include "body.h"
 #include "content.h"
 #include "stb_image.h"
 #include "ufbx.h"
@@ -136,12 +137,79 @@ inline gsc::Mesh pieceMesh(const Mesh& m, const sm::ItemDef& d, const Hang& h) {
 }
 
 // --- The player's folder and the game's files ----------------------------------------------------------------------------------
-struct World { content::Files files; content::Catalog catalog; };
+struct World {
+    content::Files files; content::Catalog catalog; std::vector<sm::Material> materials = sm::defaultMaterials(); std::vector<std::string> biomes;
+    std::map<std::string, int> materialPictures;                // file -> material, for the icons in the paint and build menus
+    std::vector<body::Piece> body; std::vector<std::string> notes;
+};
 typedef std::function<void(const std::string&)> Progress;
+
+// --- The game's materials: names, colors, and which biomes they are found in ------------------------------------------------
+inline bool wordChar(char c) { return isalnum(uint8_t(c)) || c == '_'; }
+// Colors are only taken over when they are plausible for a material this app already knows.
+inline void setColor(World& w, int i, const float* c) {
+    static const std::vector<sm::Material> known = sm::defaultMaterials(); sm::Material& m = w.materials[size_t(i)]; int k = sm::findMaterial(known, m.id);
+    if (k >= 0 && sm::Eye::away(c, known[size_t(k)].rgb, 0, .03f, .8f) > 16) return;
+    std::copy_n(c, 3, m.rgb);
+}
+// The average color of a picture, leaving out what is see-through.
+inline bool averageColor(const tex::Image& im, float* c) { double t[4] = {}; for (size_t i = 0; i + 3 < im.px.size(); i += 4) if (im.px[i + 3] > 128) { for (int k = 0; k < 3; k++) t[k] += im.px[i + size_t(k)]; t[3]++; } if (t[3] < 16) return false; for (int k = 0; k < 3; k++) c[k] = float(t[k] / t[3] / 255); return true; }
+inline void readMaterials(World& w, const Progress& say) {
+    using content::upper; using content::ends; say("Reading materials"); auto& ms = w.materials;
+    for (const char* n : {"STUFF\\TEXT\\TEXT.CSV", "STUFF\\TEXT\\PATCH.CSV"}) {
+        if (!w.files.has(n)) continue;
+        std::string t; try { t = w.files.readText(n); } catch (std::exception& e) { w.notes.push_back(e.what()); continue; }
+        for (size_t p = 0; (p = t.find("\"CELLTYPE_", p)) != t.npos;) {
+            size_t e = std::min(t.find('\n', p), t.size()); std::string v[4]; size_t q = p; int k = 0; for (; k < 4 && q < e && t[q] == '"'; k++) { size_t z = t.find('"', q + 1); if (z == t.npos || z > e) break; v[k] = t.substr(q + 1, z - q - 1); q = z + 2; }
+            p = e; if (k < 4 || v[3].empty() || v[3].size() > 60) continue;
+            std::string id = v[0].substr(9), u = upper(id); if (!u.compare(0, 9, "MATERIAL_")) id = id.substr(9); else if (!u.compare(0, 17, "COLOUR_LEGOBRICK_")) id = id.substr(7); else continue;
+            if (id.empty() || id.size() > 60 || !std::all_of(id.begin(), id.end(), wordChar)) continue;
+            int i = sm::findMaterial(ms, id); if (i < 0) { if (ms.size() < 600) ms.push_back(sm::unknownMaterial(id, v[3])); } else if (sm::plainId(ms[size_t(i)].id) == sm::plainId(id)) ms[size_t(i)].name = v[3];
+        }
+    }
+    std::map<std::string, int> byId; for (size_t i = 0; i < ms.size(); i++) byId[upper(ms[i].id)] = int(i);
+    auto idOfWord = [&](const std::string& x) { auto it = byId.find(upper(x)); return it != byId.end() ? it->second : upper(x).compare(0, 6, "OCTAVE") && upper(x).compare(0, 7, "MESACOL") ? -1 : sm::findMaterial(ms, x); };
+
+    // Biomes name their materials. Files that also give colors for them are used for that.
+    int read = 0;
+    for (auto& f : w.files.names) {
+        if (!ends(f, ".TXT") || f.compare(0, 6, "STUFF\\") || f.find("\\TEXT\\") != f.npos) continue;
+        bool land = f.find("TERRAFORM") != f.npos || f.find("BIOME") != f.npos, other = false; for (const char* k : {"CELL", "MATERIAL", "PAINT", "COLOUR", "COLOR", "PALETTE"}) other = other || f.find(k) != f.npos;
+        if ((!land && !other) || read > 3000) continue;
+        if (read++ % 100 == 0) say("Reading materials (" + std::to_string(read) + ")");
+        std::string t; try { t = w.files.readText(f); } catch (std::exception&) { continue; }
+        std::set<int> found; int now = -1, since = 0;
+        for (auto& raw : content::lines(t)) {
+            std::string l = content::noComment(raw); if (l.empty()) continue;
+            since++; for (size_t i = 0; i < l.size();) { if (!wordChar(l[i])) { i++; continue; } size_t j = i; while (j < l.size() && wordChar(l[j])) j++; bool marked = i && (l[i - 1] == '#' || l[i - 1] == '"'); int m = marked || other ? idOfWord(l.substr(i, j - i)) : -1; if (m >= 0) { found.insert(m); now = m; since = 0; } i = j; }
+            std::string u = upper(l); size_t c = std::min(u.find("COLOR"), std::min(u.find("COLOUR"), u.find("RGB"))); if (now < 0 || since > 12 || c == u.npos) continue;
+            float v[3]; int n = 0; bool byte = false; for (size_t i = c; i < l.size() && n < 3;) { if (!isdigit(uint8_t(l[i])) || wordChar(l[i - 1])) { i++; continue; } char* e; v[n] = std::strtof(l.c_str() + i, &e); byte = byte || v[n] > 1; n++; i = size_t(e - l.c_str()); }
+            if (n == 3) { if (byte) for (float& x : v) x /= 255; if (*std::max_element(v, v + 3) <= 1) setColor(w, now, v); now = -1; }
+        }
+        if (land && found.size() >= 2 && found.size() <= 30 && w.biomes.size() < 500) { for (int m : found) ms[size_t(m)].biomes.push_back(int(w.biomes.size())); w.biomes.push_back(content::stem(f)); }
+    }
+    // The menus have a picture of each material. They come as a family with the same start of the name.
+    std::map<std::string, std::map<int, std::string>> family;
+    for (auto& f : w.files.names) {
+        if (!ends(f, ".TEX") && !ends(f, ".TSH")) continue;
+        std::string n = content::stem(f); if (ends(n, "_DX11")) n.resize(n.size() - 5);
+        for (size_t at = 0; at < n.size(); at++) if (!at || !isalnum(uint8_t(n[at - 1]))) { int m = idOfWord(n.substr(at)); if (m >= 0) { family[content::folder(f) + n.substr(0, at)][m] = f; break; } }
+    }
+    for (auto& k : family) if (k.second.size() >= 8) for (auto& x : k.second) {
+        w.materialPictures[x.second] = x.first; float c[3]; tex::Image im;
+        try { content::Bytes b = w.files.read(x.second); static const char dds[] = "DDS "; auto it = std::search(b.begin(), b.end(), dds, dds + 4); b.erase(b.begin(), it); if (tex::decode(b, im) && averageColor(im, c)) setColor(w, x.first, c); } catch (std::exception&) {}
+    }
+}
+inline void readBody(World& w) {
+    std::string why = "it isn't in the game files";
+    for (auto& f : w.files.names) if (content::ends(f, "\\SUPER_MINIFIG_DX11.GHG")) try { w.body = body::read(w.files.read(f)); return; } catch (std::exception& e) { why = e.what(); }
+    w.notes.push_back("The previews use a simple figure, because the game's own character model couldn't be read: " + why);
+}
 inline std::shared_ptr<World> openWorld(const fs::path& game, const Progress& say) {
     auto w = std::make_shared<World>(); w->files.open(game, [&](const std::string& n) { say("Reading " + n); });
     if (!w->files.has(content::Catalog::kMainXml)) throw content::Problem(w->files.skipped.empty() ? "The game's files (GAME.DAT and so on) weren't found in this folder." : "The game's files couldn't be read. " + w->files.skipped[0]);
-    w->catalog.load(w->files, [&](const std::string& n) { say("Reading " + n); }); return w;
+    w->catalog.load(w->files, [&](const std::string& n) { say("Reading " + n); });
+    readBody(*w); readMaterials(*w, say); return w;
 }
 inline fs::path modDir(const fs::path& game) { return game / "SurvivalMode"; }
 inline std::string idOf(const fs::path& p) { auto u = p.stem().u8string(); return std::string(u.begin(), u.end()); }
@@ -159,29 +227,33 @@ inline content::NewCharacter survivor(const content::Catalog& c) {
 
 // The pictures of the game's own menus, so the in-game mod can tell which tool is out.
 inline void writePictures(const World& w, const fs::path& game, const Progress& say) {
-    std::string stamp = "# 1"; std::error_code ec; std::vector<std::string> sizes; for (fs::directory_iterator it(game, ec), end; !ec && it != end; it.increment(ec)) { std::string n = content::upper(content::Files::name8(it->path())); std::error_code e2; if (content::ends(n, ".DAT") && !content::Files::isOurs(it->path())) sizes.push_back(n + ":" + std::to_string(it->file_size(e2))); }
+    std::string stamp = "# 2"; std::error_code ec; std::vector<std::string> sizes; for (fs::directory_iterator it(game, ec), end; !ec && it != end; it.increment(ec)) { std::string n = content::upper(content::Files::name8(it->path())); std::error_code e2; if (content::ends(n, ".DAT") && !content::Files::isOurs(it->path())) sizes.push_back(n + ":" + std::to_string(it->file_size(e2))); }
     std::sort(sizes.begin(), sizes.end()); for (auto& s : sizes) stamp += " " + s;
     std::string old = sm::readFile(modDir(game) / "pictures.txt"); if (old.compare(0, stamp.size() + 1, stamp + "\n") == 0) return;
     std::string o = stamp + "\n"; int n = 0;
     for (auto& f : w.files.names) {
-        if ((f.find("ICONS\\HUD\\") == f.npos && f.compare(0, 4, "GUI\\")) || (!content::ends(f, ".TEX") && !content::ends(f, ".TSH"))) continue;
+        auto material = w.materialPictures.find(f);
+        if (material == w.materialPictures.end() && ((f.find("ICONS\\HUD\\") == f.npos && f.compare(0, 4, "GUI\\")) || (!content::ends(f, ".TEX") && !content::ends(f, ".TSH")))) continue;
         if (n++ % 50 == 0) say("Learning the game's menu pictures (" + std::to_string(n) + ")");
         try {
             content::Bytes b = w.files.read(f); static const char dds[] = "DDS "; auto it = std::search(b.begin(), b.end(), dds, dds + 4); if (it == b.end()) continue;
             size_t at = size_t(it - b.begin()), p = at + 128; tex::Dds d; if (!tex::describe(b.data() + at, b.size() - at, d)) continue;
             std::string name = content::stem(f); for (char& c : name) c = c == ' ' ? '_' : char(tolower(uint8_t(c)));
+            if (material != w.materialPictures.end()) name = "material:" + w.materials[size_t(material->second)].id;
             for (int m = 0; m < std::min(3, d.mips); m++) { int mw = std::max(1, d.w >> m), mh = std::max(1, d.h >> m); size_t row = size_t(std::max(1, (mw + 3) / 4)) * (d.dxt1 ? 8 : 16), len = row * size_t(std::max(1, (mh + 3) / 4)); if (row < 64 || p + len > b.size()) break; char h[24]; snprintf(h, sizeof h, "%llx ", (unsigned long long)models::fingerprint(uint32_t(mw), uint32_t(mh), &b[p])); o += h + name + "\n"; p += len; }
         } catch (std::exception&) {}
     }
     sm::writeFile(modDir(game) / "pictures.txt", o);
 }
 
+// A weapon in a character's hand is "item:<item>|<material>". This names the model built for it.
+inline std::string heldId(const std::string& k) { uint32_t h = 2166136261u; for (uint8_t c : k) h = (h ^ c) * 16777619u; char b[12]; snprintf(b, sizeof b, "_%08x", h); return sm::safeId(k.substr(0, k.find('|'))).substr(0, 28) + b; }
 struct Report { std::vector<std::string> notes; size_t characters = 0, parts = 0; std::string file; };
 inline void removePatch(const fs::path& game) { for (auto& p : content::Files::patches(game)) if (content::Files::isOurs(p.second)) { std::error_code ec; fs::remove(p.second, ec); if (ec) throw content::Problem("Windows wouldn't let me replace the mod's files. Close LEGO Worlds and try again."); } }
 
 // Builds everything again from what's in the SurvivalMode folder.
 inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const Progress& say) {
-    Report rep; const fs::path mod = modDir(game); std::error_code ec; fs::create_directories(mod / "models", ec); fs::create_directories(mod / "characters", ec); fs::create_directories(mod / "parts", ec);
+    Report rep; rep.notes = w.notes; const fs::path mod = modDir(game); std::error_code ec; fs::create_directories(mod / "models", ec); fs::create_directories(mod / "characters", ec); fs::create_directories(mod / "parts", ec);
     if (!fs::exists(mod / "characters" / "survivor.txt")) sm::writeFile(mod / "characters" / "survivor.txt", content::toText(survivor(w.catalog)));
     auto people = loadCharacters(game); std::stable_partition(people.begin(), people.end(), [](auto& c) { return c.id == "survivor"; });
 
@@ -205,15 +277,15 @@ inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const
         built.push_back(b); rep.parts++;
     }
     std::set<std::string> held; for (auto& c : people) if (!c.weapon.compare(0, 5, "item:")) held.insert(c.weapon.substr(5));  // <item>|<material>
-    for (auto& c : people) if (!c.weapon.compare(0, 5, "item:")) c.weapon = "item:" + sm::safeId(c.weapon.substr(5));
+    for (auto& c : people) if (!c.weapon.compare(0, 5, "item:")) c.weapon = "item:" + heldId(c.weapon.substr(5));
     for (auto& k : held) {
-        size_t bar = k.find('|'); int mat = bar == k.npos ? 2 : std::clamp(atoi(k.c_str() + bar + 1), 0, sm::kMaterialCount - 1); const sm::ItemDef* d = nullptr; for (auto& i : items) if (i.id == k.substr(0, bar)) d = &i;
+        size_t bar = k.find('|'); int mat = std::max(0, sm::findMaterial(w.materials, bar == k.npos ? "Stone" : k.substr(bar + 1))); const sm::ItemDef* d = nullptr; for (auto& i : items) if (i.id == k.substr(0, bar)) d = &i;
         if (!d) { rep.notes.push_back("A weapon used by one of your characters no longer exists."); continue; }
-        content::Built b; b.part.id = sm::safeId(k); b.part.name = d->name; b.part.pool = "Hand"; b.mesh = pieceMesh(shape(*d), *d, hangs(d->slot)[0]);
-        tex::Image im = d->custom ? loadPng(sm::readFile(mod / "items" / (d->id.substr(7) + ".png"))) : tex::Image(); b.picture = models::skin(im.w ? &im : nullptr, mat, d->custom ? d->materialTint : 1, 0); built.push_back(b);
+        content::Built b; b.part.id = heldId(k); b.part.name = d->name; b.part.pool = "Hand"; b.mesh = pieceMesh(shape(*d), *d, hangs(d->slot)[0]);
+        tex::Image im = d->custom ? loadPng(sm::readFile(mod / "items" / (d->id.substr(7) + ".png"))) : tex::Image(); b.picture = models::skin(im.w ? &im : nullptr, w.materials[size_t(mat)], d->custom ? d->materialTint : 1, 0); built.push_back(b);
     }
 
-    writePictures(w, game, say); say("Building the new game files");
+    writePictures(w, game, say); sm::writeFile(mod / "materials.txt", sm::materialsToText(w.materials, w.biomes)); say("Building the new game files");
     content::Builder b(w.files, w.catalog, built, armor); content::Result r = b.build(people, {noFlying});
     for (auto& n : r.notes) rep.notes.push_back(n);
     rep.characters = r.added.size(); content::Bytes data = r.files.build(" Survival Forge");

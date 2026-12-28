@@ -18,15 +18,22 @@ with the app, switch to another one first.
 ## In the game
 
 - **Tools** wear out, work at the speed of their material, and don't fly. Without a working tool you can't use it.
-- **Bricks:** building uses up bricks of the material you build with. Get more by removing bricks and collecting studs.
+- **Materials** are the game's own: grass, mud, sand, stone, lava, ice, wood, crystal, candy, water, the LEGO colors,
+  metals, see-through and glowing bricks, 160 in all. The app also adds any others it finds in your game files.
+- **Collecting:** dig with the Landscape Tool, remove bricks with the Build Tool, or hit the ground with a weapon, and you
+  get bricks of what was there. Studs bring bricks of the ground you're standing on.
+- **Spending:** building, painting and copying use up bricks of the material you picked, and raising land uses bricks of
+  that land. When you run out, the tool stops.
+- **Gear in every material:** your first brick of a material unlocks gear made from it in the F8 workshop. You can also
+  find finished gear made of the local material: on defeated enemies, with big studs, and now and then while digging.
+  Each material has its own strength, durability, price, bonus, color, surface and light effect.
 - **Props and creatures:** the Discovery Tool only places as many things as you picked up with it (12 at most).
 - **Armor** for head, torso and legs shows on your character and reduces damage. **Weapons** add damage. Everything
   breaks at zero durability and then disappears from your character.
-- **Six materials** (Wood, Stone, Iron, Gold, Crystal, Obsidian), each with its own strength, durability, bonus, color,
-  surface and light effect. Make and repair things with bricks, or pay with studs.
 
 ## Survival Forge
 
+- **Previews** use the game's own minifigure model, faces and prints, read from your game files.
 - **Armor, weapons and tools:** import an `.fbx` model and a `.png` texture, line them up on the character, set the
   stats, and add the item to the game's workshop.
 - **Character parts:** add hats, hair, back items, capes, beards, faces, and torso, arm, hip and leg prints to the
@@ -39,7 +46,10 @@ with the app, switch to another one first.
 
 - **Tool recognition:** the mod recognises a tool by the menu pictures on screen. If the **Tools** page in the F8 menu
   doesn't follow the tool you're using, teach it there. That takes a few seconds per tool.
-- **Brick materials** are judged by the color you're aiming at: grey counts as stone, brown as wood, and so on.
+- **Material recognition:** the mod can't ask the game what a brick is made of, so it judges by the color on screen, the
+  biome, and the material picture in the game's menu when it's visible. Look-alikes can be mixed up. Press **F7** while
+  aiming, pick the right material, and it remembers that color.
+- **Water, clouds and music bricks** are in the list too. The 24 music notes count as one material.
 - **Placed things** are counted, not told apart: picking up a chair lets you place one thing of any kind.
 - **Your own characters** can wear the survival helmet and chestplate from the character editor. Leg armor and held items
   show on the Survivor and on characters made with "Shows the armor and weapon I'm wearing".
@@ -55,7 +65,8 @@ with the app, switch to another one first.
 `make` builds everything from Linux with mingw-w64. `tests/run.sh` runs the tests (needs wine and Xvfb).
 
 - `src/rules.h`: the survival rules. `src/mod.cpp`, `scene.cpp`, `input.cpp`: the in-game part.
-- `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`: the game's file formats. `src/content.h`, `studio.h`: what gets built from them.
+- `src/materials.h`: the materials and how they are recognised.
+- `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`: the game's file formats. `src/content.h`, `studio.h`: what gets built from them.
 - `src/forge.cpp`: the app.
 
 The code locations come from Cheat Engine tables published on fearlessrevolution.com; see `src/mod.cpp`.

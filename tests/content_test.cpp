@@ -34,6 +34,23 @@ static Bytes model() {  // one triangle, facing its normals
 static tex::Image flat(int s, uint8_t r, uint8_t g, uint8_t b) { tex::Image i; i.w = i.h = s; for (int k = 0; k < s * s; k++) i.px.insert(i.px.end(), {r, g, b, 255}); return i; }
 static Bytes textures(const tex::Image& im) { Out o; o.t("\0\0\0\0.CC4TSXTROTV", 16).be(1); o.b.insert(o.b.end(), kId, kId + 16); o.zero(3).be(5, 2).t("thing", 5).zero(9); add(o.b, tex::encodeDds(im, false)); return o.zero(4).b; }
 
+// A body file with the smallest possible pieces: one square per part, the way the game lays them out.
+static Bytes bodyFile() {
+    Bytes o = bytes("junk"); auto be = [&](uint32_t v) { for (int k = 24; k >= 0; k -= 8) o.push_back(uint8_t(v >> k)); }; auto zeros = [&](size_t n) { o.insert(o.end(), n, 0); }; const std::vector<std::string> bones = {"Character", "Hips", "Spine2", "Head", "LeftArm", "RightArm", "LeftHand", "RightHand", "LeftUpLeg", "RightUpLeg"};
+    be(uint32_t(bones.size())); for (auto& b : bones) { o.push_back(0); o.push_back(uint8_t(b.size() + 1)); add(o, bytes(b)); o.push_back(0); zeros(78 - 1 + 0); o.push_back(0); }
+    struct P { int bone; float x, y, z; }; const std::vector<P> parts = {{3, 0, .35f, .03f}, {3, 0, .35f, -.03f}, {2, 0, .2f, .03f}, {2, 0, .2f, -.03f}, {4, .1f, .2f, 0}, {5, -.1f, .2f, 0}, {6, .1f, .15f, 0}, {7, -.1f, .15f, 0}, {0, 0, 0, 0}, {8, .04f, .05f, 0}, {9, -.04f, .05f, 0}, {8, .04f, .05f, 0}, {3, 9, 9, 9}};
+    add(o, bytes("HSEM")); be(0xafu); be(uint32_t(parts.size())); bool first = true;
+    for (size_t n = 0; n < parts.size(); n++) {
+        be(0u); be(1u);
+        if (first) {
+            zeros(8); be(uint32_t(parts.size() * 4)); add(o, bytes("DXTV")); be(0xa9u); be(4u); for (int a : {0, 6, 0, 1, 8, 8, 5, 5, 12, 7, 5, 16}) o.push_back(uint8_t(a));
+            zeros(6); for (auto& p : parts) for (int i = 0; i < 4; i++) { for (float f : {p.x + .01f * float(i & 1), p.y + .01f * float(i >> 1), p.z, 1.f}) { uint16_t h = gsc::toHalf(f); o.push_back(uint8_t(h)); o.push_back(uint8_t(h >> 8)); } for (int b : {128, 128, 255, 0}) o.push_back(uint8_t(b)); for (float f : {float(i & 1), float(i >> 1), 0.f, 0.f}) { uint16_t h = gsc::toHalf(f); o.push_back(uint8_t(h)); o.push_back(uint8_t(h >> 8)); } }
+        } else { be(0xC0000005u); zeros(4); }
+        zeros(8); if (first) { zeros(8); be(6u); zeros(4); for (int i : {0, 1, 2, 2, 1, 3}) { o.push_back(uint8_t(i)); o.push_back(0); } } else { be(0xC0000006u); zeros(4); }
+        first = false; size_t tail = o.size(), nb = parts[n].bone ? 2 : 0; be(0u); be(n % 2 ? 6u : 3u); be(uint32_t(n * 4)); zeros(2); be(4u); zeros(4); be(uint32_t(nb)); if (nb) { o.push_back(uint8_t(parts[n].bone)); o.push_back(255); } zeros(tail + 70 + nb - o.size());
+    }
+    zeros(100); return o;
+}
 static void writeGame(const fs::path& dir) {
     dat::Writer w; auto res = [](const char* path, const char* more, const char* owner) { return std::string("    <resource path=\"") + path + "\" " + more + " icon_path=\"\" unlocked_by_default=\"false\">\r\n        <character name=\"" + std::to_string(cd::nameHash(owner)) + "\" />\r\n    </resource>\r\n"; };
     for (const char* n : {"Cowboy", "Pirate"}) { std::string c = std::string("chars\\minifig\\") + n + "\\" + n; w.add(c + ".cd", person(n, {.9f, .7f, .2f})); w.add(c + ".txt", std::string("txt_file \"x\"\r\nname_override_tag tag_") + n + "\r\nAbility \"JetpackFlight\"\r\nSFX_Hurt ouch\r\n"); w.add(std::string("chars\\super_character_texture\\body\\") + n + "_dx11.tex", tex::encodeDds(flat(64, 40, 60, 200), false)); }
@@ -41,7 +58,9 @@ static void writeGame(const fs::path& dir) {
     w.add("chars\\templatecharacters\\minifigtemplate_standard.txt", std::string("Ability \"JetpackFlight\" // up\r\nAbility \"Walks\"\r\n")); w.add("abilities\\characters\\flying.txt", std::string("ability_start \"JetpackFlight\"\r\nability_end\r\n")); w.add("abilities\\abilities.txt", std::string("txt_file \"abilities/characters/flying.txt\"\r\n"));
     w.add(Catalog::kMainXml, "<resource_pool name=\"Body Front\">\r\n" + res("Body\\Cowboy", "", "Cowboy") + res("Body\\Pirate", "", "Pirate") + "</resource_pool>\r\n<resource_pool name=\"Hat\">\r\n" + res("Hat\\Cap", "locator_id=\"3\" layer_id=\"13\" special_name=\"cap\"", "Pirate") + "</resource_pool>\r\n");
     w.add("chars\\badger_minifig.cpj", definition({"Char Def Files"})); w.add("chars\\badger_facetex.cpj", definition({"Char Def Files"})); w.add("chars\\collection.txt", std::string("collect \"Cowboy\" locked\r\n"));
-    w.add("stuff\\text\\text.csv", std::string("\"TAG_COWBOY\",\"All\",\"Char\",\"Rancher\"\r\n")); w.add("stuff\\terraform\\themes\\index.txt", std::string("Desert.txt\r\n")); w.add("stuff\\terraform\\themes\\desert.txt", std::string("Name x\r\nCharacters\r\n{\r\n\tAddCharacter = \"Cowboy\"\r\n}\r\n"));
+    w.add("stuff\\text\\text.csv", std::string("\"TAG_COWBOY\",\"All\",\"Char\",\"Rancher\"\r\n\"CELLTYPE_MATERIAL_DirtyRust\",\"All\",\"Game\",\"Dirty Old Rust\",\"x\"\r\n\"CELLTYPE_MATERIAL_BlueSand\",\"All\",\"Game\",\"Blue Sand\",\"x\"\r\n\"CELLTYPE_MATERIAL_OCTAVE1_C\",\"All\",\"Game\",\"Note C\",\"x\"\r\n\"CELLTYPE_COLOUR_AIR\",\"All\",\"Game\",\"Air\",\"x\"\r\n\"CELLTYPE_COLOUR_LEGOBRICK_SOLID_Black\",\"All\",\"Game\",\"Very Black\",\"x\"\r\n"));
+    w.add("chars\\super_character\\super_minifig\\super_minifig_dx11.ghg", bodyFile()); w.add("stuff\\terraform\\biomes\\rusty.txt", std::string("Surface = #DirtyRust // #Lava\r\nBelow \"BlueSand\"\r\nName Sand\r\n")); w.add("stuff\\celltypes.txt", std::string("CellType BlueSand\r\n{\r\n\tcolour 20 40 200\r\n}\r\nCellType Lava\r\n{\r\n\tcolour 0 0 1\r\n}\r\n"));
+    { int k = 0; for (const char* m : {"grass", "sand", "mud", "stone", "lava", "ice", "snow", "bluesand", "dirtyrust"}) { uint8_t g = uint8_t(30 + 3 * k++); w.add(std::string("gui\\paint_") + m + "_dx11.tex", tex::encodeDds(!strcmp(m, "grass") ? flat(64, 90, 160, 50) : flat(64, g, g, g), false)); } } w.add("gui\\box_brick_dx11.tex", tex::encodeDds(flat(64, 200, 10, 10), false)); w.add("stuff\\terraform\\themes\\index.txt", std::string("Desert.txt\r\n")); w.add("stuff\\terraform\\themes\\desert.txt", std::string("Name x\r\nCharacters\r\n{\r\n\tAddCharacter = \"Cowboy\"\r\n}\r\n"));
     w.add("chars\\misc\\items\\cookie_dx11.gsc", model()); w.add("chars\\misc\\items\\cookie_dx11.nxg_textures", textures(flat(16, 9, 9, 9))); w.add("chars\\misc\\items\\cookie_dx11.pc_shaders", std::string("shaders"));
     w.add("icons\\hud\\icon brickbybrick_dx11.tex", tex::encodeDds(flat(64, 1, 200, 3), true));
     Bytes d = w.build("x"); std::fill(d.begin() + 8, d.begin() + 12, 0); sm::writeFile(dir / "GAME0.DAT", text(d));
@@ -121,7 +140,7 @@ int main() {
         tex::Image im = flat(64, 200, 30, 40), back; for (int i = 0; i < 64 * 20; i++) { im.px[size_t(i) * 4] = im.px[size_t(i) * 4 + 1] = im.px[size_t(i) * 4 + 2] = 10; }
         Bytes d = tex::encodeDds(im, false); CHECK(tex::decode(d, back) && std::abs(back.px[64 * 60 * 4] - 200) < 9 && back.px[0] < 20);
         const float green[3] = {.1f, .8f, .2f}; recolorTexture(d, green); CHECK(tex::decode(d, back)); const uint8_t* p = &back.px[64 * 60 * 4]; CHECK(p[1] > 180 && p[0] < 50); CHECK(back.px[1] < 40);  // the print stays dark
-        for (int m = 0; m < sm::kMaterialCount; m++) CHECK(models::skin(nullptr, m, 1, 3).px.size() == 128 * 128 * 4);
+        for (auto& m : sm::gMaterials) { tex::Image a = models::skin(nullptr, m, 1, 3); double sum[3] = {}; for (size_t i = 0; i < a.px.size(); i++) if (i % 4 < 3) sum[i % 4] += a.px[i]; const float c[3] = {float(sum[0] / 4177920), float(sum[1] / 4177920), float(sum[2] / 4177920)}; CHECK(a.px.size() == 128 * 128 * 4 && sm::Eye::away(c, m.rgb, 0, .1f, 1) < 9); }  // it still looks like the material
     }
     {   // shapes
         for (auto& d : sm::builtinItems()) for (auto& h : studio::hangs(d.slot)) { gsc::Mesh g = studio::pieceMesh(studio::simpleShape(d), d, h); CHECK(g.idx.size() > 30); models::Mesh m = models::pack(g, gsc::Model(model()).streams), back; CHECK(models::fromFile(models::toFile(m), back) && back.idx == m.idx); }
@@ -133,17 +152,22 @@ int main() {
     const std::string theirs = sm::readFile(dir / "PATCH.DAT"); auto quiet = [](const std::string&) {};
     try {
         auto w = studio::openWorld(dir, quiet); const Catalog& c = w->catalog; CHECK(c.chars.size() == 3 && c.parts.size() == 3 && c.flyAbilities.size() == 1 && c.themes.size() == 1); CHECK(c.find("cowboy") && c.find("cowboy")->label == "Rancher");
+        CHECK(w->notes.empty()); std::map<std::string, int> pieces; for (auto& p : w->body) pieces[p.pool]++; CHECK(w->body.size() == 11 && pieces["Head Back"] == 1 && pieces["Body Back"] == 1 && pieces["Head Front"] == 1 && pieces["Hips"] == 1 && pieces["Left Arm"] == 1); for (auto& p : w->body) if (!strcmp(p.pool, "Hips")) CHECK(std::fabs(p.mesh.verts[0].p.y - .1131f) < .001f);
+        { Bytes broken = bodyFile(); for (size_t cut = 0; cut + 100 < broken.size(); cut += 41) { bool threw = false; try { body::read(Bytes(broken.begin(), broken.begin() + long(cut))); } catch (std::exception&) { threw = true; } CHECK(threw); } for (size_t i = 0; i < broken.size(); i += 7) { Bytes x = broken; x[i] ^= 0x5F; try { body::read(x); } catch (std::exception&) {} } }  // damaged files are refused, not crashed on
+        { auto mat = [&](const char* id) { return w->materials.at(size_t(sm::findMaterial(w->materials, id))); }; CHECK(w->materials.size() == 161 && mat("DirtyRust").name == "Dirty Old Rust" && mat("BlueSand").name == "Blue Sand" && mat("BlueSand").look == sm::SANDY && mat("LegoBrick_Solid_Black").name == "Very Black" && mat("Music").name == "Music Brick");
+          CHECK(w->biomes.size() == 1 && w->biomes[0] == "RUSTY" && mat("DirtyRust").biomes.size() == 1 && mat("BlueSand").biomes.size() == 1 && mat("Lava").biomes.empty() && mat("Sand").biomes.empty()); CHECK(mat("Lava").rgb[0] == 1 && std::fabs(mat("Grass").rgb[1] - 160 / 255.f) < .03f); CHECK(w->materialPictures.size() == 9); }
         NewCharacter n; n.id = "raider"; n.name = "Rai\"der"; n.moves = "PIRATE"; n.weapon = "item:sword|4"; n.mood = HOSTILE; n.price = 1234; n.weight = 2; n.parts["Body Front"] = {c.outfit("PIRATE").at("Body Front"), true, {1, 0, 0}}; n.parts["Hat"] = {c.outfit("PIRATE").at("Hat")};
         CHECK(toText(characterFromText("raider", toText(n))) == toText(n)); sm::writeFile(dir / "SurvivalMode" / "characters" / "raider.txt", toText(n));
         sm::writeFile(dir / "SurvivalMode" / "parts" / "broken.txt", std::string("name=Broken\npool=Hat\n"));
         for (int round = 0; round < 2; round++) {  // the second build replaces the first
             auto r = studio::rebuild(dir, *w, true, quiet); CHECK(r.file == "PATCH0.DAT" && r.characters == 2); CHECK(r.notes.size() == 1 && r.notes[0].find("Broken") != std::string::npos); for (auto& x : r.notes) if (r.notes.size() != 1) printf("  note: %s\n", x.c_str());
         }
-        CHECK(sm::readFile(dir / "PATCH.DAT") == theirs); CHECK(!fs::exists(dir / "PATCH1.DAT")); CHECK(sm::readFile(dir / "SurvivalMode" / "pictures.txt").find(" icon_brickbybrick_dx11\n") != std::string::npos);
+        CHECK(sm::readFile(dir / "PATCH.DAT") == theirs); CHECK(!fs::exists(dir / "PATCH1.DAT")); CHECK(sm::readFile(dir / "SurvivalMode" / "pictures.txt").find(" icon_brickbybrick_dx11\n") != std::string::npos && sm::readFile(dir / "SurvivalMode" / "pictures.txt").find(" material:BlueSand\n") != std::string::npos && sm::readFile(dir / "SurvivalMode" / "pictures.txt").find("box_brick") != std::string::npos);
+        { auto v = sm::defaultMaterials(); std::vector<std::string> b; sm::applyMaterials(sm::readFile(dir / "SurvivalMode" / "materials.txt"), v, b); CHECK(v.size() == 161 && b.size() == 1); }
         dat::Archive p((dir / "PATCH0.DAT").string(), true); auto get = [&](const char* f) { return text(p.read(f)); };
         std::string col = get("chars\\collection.txt"); CHECK(col.find("SomeoneElse") != col.npos);  // builds on the other mod's copy
         CHECK(col.find("collect \"LWSM_raider\" locked buy_in_shop 1234") != col.npos && col.find("customiser_parts") != col.npos && col.find("collect \"LWSM_survivor\" UnlockedByDefault") != col.npos);
-        cd::File d(p.read("chars\\minifig\\lwsm\\lwsm_raider.cd")); CHECK(cd::readAnimSet(d.list("Animation Sets")->at(0)) == "Anims_Pirate"); std::set<std::string> on; for (auto& a : *d.list("Attachment")) on.insert(cd::readAttachment(a).file); CHECK(on.count("Chars\\Super_Character\\Hat\\Cap") && on.count("Chars\\Super_Character\\Items\\LWSM_sword_4") && on.size() == 2);
+        cd::File d(p.read("chars\\minifig\\lwsm\\lwsm_raider.cd")); CHECK(cd::readAnimSet(d.list("Animation Sets")->at(0)) == "Anims_Pirate"); std::set<std::string> on; for (auto& a : *d.list("Attachment")) on.insert(cd::readAttachment(a).file); CHECK(on.count("Chars\\Super_Character\\Hat\\Cap") && on.count("Chars\\Super_Character\\Items\\LWSM_" + studio::heldId("sword|4")) && on.size() == 2);
         std::string tex = cd::readTexture(d.list("Texture")->at(0)).path; tex::Image im; CHECK(tex.find("LWSM_raider") != tex.npos && tex::decode(p.read(tex + "_DX11.TEX"), im) && im.px[0] > 200 && im.px[2] < 60);
         cd::File s(p.read("chars\\minifig\\lwsm\\lwsm_survivor.cd")); CHECK(s.list("Attachment")->size() == 5); CHECK(cd::File(p.read("chars\\badger_minifig.cpj")).list("Char Def Files")->size() == 2);
         std::string x = get(Catalog::kMainXml); CHECK(x.find("Survival\\LWSM_helmet") != x.npos && x.find("name=\"" + std::to_string(cd::nameHash("LWSM_raider")) + "\"") != x.npos);
