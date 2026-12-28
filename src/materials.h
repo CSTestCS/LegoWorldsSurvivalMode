@@ -19,7 +19,6 @@ struct Material {
     std::string id, name; float rgb[3]; Look look;
     float power, durability, price;  // multiply protection / damage / speed, durability, and price
     Bonus bonus; int amount;         // seconds per point mended, or a percentage
-    float seen;                      // how often it turns up in a world, for guessing by color
     std::vector<int> biomes{};
     int has(Bonus b) const { return bonus == b ? amount : 0; }
 };
@@ -37,7 +36,7 @@ inline std::string effectText(const Material& m) {
 
 inline std::vector<Material> defaultMaterials() {
     std::vector<Material> v;
-    auto m = [&](const char* id, const char* name, uint32_t c, Look l, float power, float dur, float price, Bonus b, int amount, float seen = 1) { v.push_back({id, name, {float(c >> 16) / 255, float(c >> 8 & 255) / 255, float(c & 255) / 255}, l, power, dur, price, b, amount, seen}); };
+    auto m = [&](const char* id, const char* name, uint32_t c, Look l, float power, float dur, float price, Bonus b, int amount) { v.push_back({id, name, {float(c >> 16) / 255, float(c >> 8 & 255) / 255, float(c & 255) / 255}, l, power, dur, price, b, amount}); };
     // wood, the starter material, comes first
     m("VariedColWood", "Wood", 0x8C592B, WOODEN, .50f, .50f, .4f, MEND, 90); m("DarkWood", "Dark Wood", 0x523119, WOODEN, .58f, .62f, .5f, MEND, 90); m("LightWood", "Light Wood", 0xC29157, WOODEN, .48f, .55f, .45f, MEND, 70);
     m("Grass", "Grass", 0x5C9E33, LEAFY, .30f, .35f, .2f, MEND, 30); m("Grass_Plains", "Plains Grass", 0x7AAD3D, LEAFY, .30f, .38f, .2f, MEND, 30); m("Grass_Woodland", "Woodland Grass", 0x47802E, LEAFY, .33f, .38f, .22f, MEND, 28);
@@ -50,25 +49,25 @@ inline std::vector<Material> defaultMaterials() {
     m("Sand", "Sand", 0xE6CC8C, SANDY, .35f, .45f, .2f, GATHER, 15); m("WetSand", "Wet Sand", 0xB39461, SANDY, .40f, .55f, .25f, GATHER, 14); m("RedSand", "Red Sand", 0xCC7340, SANDY, .42f, .50f, .3f, GATHER, 15); m("DarkRedSand", "Dark Red Sand", 0xA8542E, SANDY, .46f, .55f, .35f, GATHER, 15); m("DarkerRedSand", "Darker Red Sand", 0x853D24, SANDY, .50f, .60f, .4f, GATHER, 16); m("RustySand", "Rusty Sand", 0xBD7A47, SANDY, .48f, .52f, .35f, GATHER, 15);
     m("CanyonFloor", "Canyon Floor", 0xC2804D, SANDY, .55f, .70f, .4f, GATHER, 10); m("CanyonTop", "Canyon Plateau", 0xD6995C, SANDY, .58f, .72f, .42f, GATHER, 10); m("MesaCol1", "Mesa Desert", 0xC76E3D, SANDY, .56f, .70f, .42f, GATHER, 11);
     m("Stone", "Stone", 0x8C8C8A, ROCK, .75f, 1.00f, .7f, NOTHING, 0); m("DarkStone", "Dark Stone", 0x545759, ROCK, .82f, 1.15f, .85f, NOTHING, 0); m("CaveStone01", "Cave Stone", 0x6B6661, ROCK, .80f, 1.10f, .8f, NOTHING, 0); m("Limestone", "Limestone", 0xCCC2A3, ROCK, .68f, .95f, .65f, GATHER, 6); m("Sandstone", "Sandstone", 0xD1AD70, ROCK, .65f, .85f, .6f, GATHER, 10);
-    m("Granite", "Granite", 0x9E857A, ROCK, .90f, 1.60f, 1.2f, NOTHING, 0); m("Basalt", "Basalt", 0x333338, ROCK, 1.05f, 2.00f, 2.0f, CRIT, 4); m("Bedrock", "Bedrock", 0x242426, ROCK, 1.30f, 4.00f, 8.0f, BLOCK, 4, .4f); m("Chalk", "Chalk", 0xEDEBE0, ROCK, .55f, .60f, .5f, GATHER, 12); m("Moon_Rock", "Moon Rock", 0xA8A8AD, ROCK, 1.00f, 1.50f, 2.2f, BLOCK, 3, .6f); m("Brick", "Brick", 0xA33D2E, ROCK, .85f, 1.30f, 1.0f, NOTHING, 0);
+    m("Granite", "Granite", 0x9E857A, ROCK, .90f, 1.60f, 1.2f, NOTHING, 0); m("Basalt", "Basalt", 0x333338, ROCK, 1.05f, 2.00f, 2.0f, CRIT, 4); m("Bedrock", "Bedrock", 0x242426, ROCK, 1.30f, 4.00f, 8.0f, BLOCK, 4); m("Chalk", "Chalk", 0xEDEBE0, ROCK, .55f, .60f, .5f, GATHER, 12); m("Moon_Rock", "Moon Rock", 0xA8A8AD, ROCK, 1.00f, 1.50f, 2.2f, BLOCK, 3); m("Brick", "Brick", 0xA33D2E, ROCK, .85f, 1.30f, 1.0f, NOTHING, 0);
     m("HotRock", "Hot Rock", 0x732914, MOLTEN, 1.10f, .90f, 1.8f, CRIT, 12); m("CoolingLava", "Cooling Lava", 0x591A0F, MOLTEN, 1.20f, 1.10f, 2.4f, CRIT, 14); m("Lava", "Lava", 0xFF610D, MOLTEN, 1.50f, .55f, 3.5f, CRIT, 25);
-    m("Ice", "Ice", 0xADDBF5, ICY, .80f, .45f, .8f, BLOCK, 5); m("Snow", "Snow", 0xF2F7FF, ICY, .30f, .30f, .2f, BLOCK, 3); m("Cloud", "Cloud", 0xF7F7FA, ICY, .25f, .80f, 1.0f, BLOCK, 8, .3f);
-    m("RiverWater", "River Water", 0x408CBF, LIQUID, .35f, .90f, .8f, MEND, 20, .6f); m("OceanWater", "Ocean Water", 0x1A619E, LIQUID, .45f, 1.00f, 1.0f, MEND, 20, .6f); m("DeepOceanWater", "Deep Ocean Water", 0x0D336B, LIQUID, .60f, 1.20f, 1.6f, MEND, 18, .4f); m("RainforestWater", "Rainforest Water", 0x33806B, LIQUID, .40f, .95f, .9f, MEND, 18, .5f); m("SwampWater", "Swamp Water", 0x4D5C2E, LIQUID, .50f, .80f, .9f, CRIT, 6, .5f); m("WhiteWater", "Volcanic Water", 0xCCE0E6, LIQUID, .65f, .85f, 1.4f, CRIT, 10, .3f); m("CreamSodaWater", "Soda Water", 0xF2CC9E, LIQUID, .45f, .85f, 1.2f, STUDS, 4, .4f); m("ToxicGoo", "Slime", 0x73D926, LIQUID, .85f, 1.10f, 2.0f, CRIT, 12, .7f);
+    m("Ice", "Ice", 0xADDBF5, ICY, .80f, .45f, .8f, BLOCK, 5); m("Snow", "Snow", 0xF2F7FF, ICY, .30f, .30f, .2f, BLOCK, 3); m("Cloud", "Cloud", 0xF7F7FA, ICY, .25f, .80f, 1.0f, BLOCK, 8);
+    m("RiverWater", "River Water", 0x408CBF, LIQUID, .35f, .90f, .8f, MEND, 20); m("OceanWater", "Ocean Water", 0x1A619E, LIQUID, .45f, 1.00f, 1.0f, MEND, 20); m("DeepOceanWater", "Deep Ocean Water", 0x0D336B, LIQUID, .60f, 1.20f, 1.6f, MEND, 18); m("RainforestWater", "Rainforest Water", 0x33806B, LIQUID, .40f, .95f, .9f, MEND, 18); m("SwampWater", "Swamp Water", 0x4D5C2E, LIQUID, .50f, .80f, .9f, CRIT, 6); m("WhiteWater", "Volcanic Water", 0xCCE0E6, LIQUID, .65f, .85f, 1.4f, CRIT, 10); m("CreamSodaWater", "Soda Water", 0xF2CC9E, LIQUID, .45f, .85f, 1.2f, STUDS, 4); m("ToxicGoo", "Slime", 0x73D926, LIQUID, .85f, 1.10f, 2.0f, CRIT, 12);
     m("CrystalSeamBG", "Blue Crystal", 0x338CF2, GEM, 1.30f, .80f, 4.0f, BLOCK, 6); m("CrystalSeamP", "Purple Crystal", 0x9940E6, GEM, 1.35f, .78f, 4.2f, CRIT, 10); m("CrystalSeamW", "Green Crystal", 0x4DE680, GEM, 1.20f, .85f, 4.0f, MEND, 30); m("CrystalSeamY", "Yellow Crystal", 0xFAD940, GEM, 1.25f, .80f, 4.2f, STUDS, 6);
-    m("Emerald", "Emerald", 0x0DA64D, GEM, 1.40f, 1.60f, 6.0f, STUDS, 8, .5f); m("Ruby", "Ruby", 0xCC0D26, GEM, 1.60f, 1.50f, 6.5f, CRIT, 15, .5f); m("Sapphire", "Sapphire", 0x1433BF, GEM, 1.45f, 1.70f, 6.5f, BLOCK, 9, .5f); m("Jade", "Jade", 0x59B380, GEM, 1.15f, 2.00f, 4.5f, MEND, 40, .6f);
-    m("Glow_Neon", "Neon Red", 0xFF2633, NEON, 1.10f, .70f, 3.0f, CRIT, 10, .5f); m("Glow_Neon2", "Neon Purple", 0xB333FF, NEON, 1.05f, .75f, 3.0f, BLOCK, 5, .5f); m("Glow_Neon3", "Neon Yellow", 0xFFF233, NEON, 1.00f, .70f, 3.0f, GATHER, 20, .5f);
-    m("CandyFloss", "Candy Floss", 0xFA9ECC, SWEET, .30f, .40f, .6f, MEND, 12); m("Chocolate", "Chocolate", 0x542E1A, SWEET, .60f, .65f, .8f, MEND, 25); m("RedLiquorice", "Red Liquorice", 0xBF0F1A, SWEET, .70f, .75f, .9f, CRIT, 6); m("SpongeCake", "Sponge Cake", 0xF2C773, SWEET, .35f, .70f, .6f, BLOCK, 6); m("StrawberryJam", "Strawberry Jam", 0xCC1A33, SWEET, .45f, .60f, .8f, MEND, 15); m("Moon_Cheese", "Moon Cheese", 0xF2D973, SWEET, .65f, .90f, 1.8f, STUDS, 5, .4f); m("Squeaky_Floor", "Squeaky Floor", 0xD9B880, WOODEN, .55f, .80f, .8f, GATHER, 8, .3f); m("Music", "Music Brick", 0xE6E6F2, NEON, .80f, .90f, 1.5f, STUDS, 5, 0);
+    m("Emerald", "Emerald", 0x0DA64D, GEM, 1.40f, 1.60f, 6.0f, STUDS, 8); m("Ruby", "Ruby", 0xCC0D26, GEM, 1.60f, 1.50f, 6.5f, CRIT, 15); m("Sapphire", "Sapphire", 0x1433BF, GEM, 1.45f, 1.70f, 6.5f, BLOCK, 9); m("Jade", "Jade", 0x59B380, GEM, 1.15f, 2.00f, 4.5f, MEND, 40);
+    m("Glow_Neon", "Neon Red", 0xFF2633, NEON, 1.10f, .70f, 3.0f, CRIT, 10); m("Glow_Neon2", "Neon Purple", 0xB333FF, NEON, 1.05f, .75f, 3.0f, BLOCK, 5); m("Glow_Neon3", "Neon Yellow", 0xFFF233, NEON, 1.00f, .70f, 3.0f, GATHER, 20);
+    m("CandyFloss", "Candy Floss", 0xFA9ECC, SWEET, .30f, .40f, .6f, MEND, 12); m("Chocolate", "Chocolate", 0x542E1A, SWEET, .60f, .65f, .8f, MEND, 25); m("RedLiquorice", "Red Liquorice", 0xBF0F1A, SWEET, .70f, .75f, .9f, CRIT, 6); m("SpongeCake", "Sponge Cake", 0xF2C773, SWEET, .35f, .70f, .6f, BLOCK, 6); m("StrawberryJam", "Strawberry Jam", 0xCC1A33, SWEET, .45f, .60f, .8f, MEND, 15); m("Moon_Cheese", "Moon Cheese", 0xF2D973, SWEET, .65f, .90f, 1.8f, STUDS, 5); m("Squeaky_Floor", "Squeaky Floor", 0xD9B880, WOODEN, .55f, .80f, .8f, GATHER, 8); m("Music", "Music Brick", 0xE6E6F2, NEON, .80f, .90f, 1.5f, STUDS, 5);
 
     // The LEGO colors. Metals, glowing and see-through bricks are special; the plain ones differ a little by shade.
-    auto metal = [&](const char* id, const char* name, uint32_t c, Look l, float p, float d, float price, Bonus b, int a) { m((std::string("LegoBrick_Metal_") + id).c_str(), name, c, l, p, d, price, b, a, .2f); };
+    auto metal = [&](const char* id, const char* name, uint32_t c, Look l, float p, float d, float price, Bonus b, int a) { m((std::string("LegoBrick_Metal_") + id).c_str(), name, c, l, p, d, price, b, a); };
     metal("SilverMetallic", "Silver Metallic", 0xB8BDC2, METAL, 1.00f, 1.50f, 1.5f, NOTHING, 0); metal("TitaniumMetallic", "Titanium Metallic", 0x6E7378, METAL, 1.25f, 2.80f, 5.0f, BLOCK, 5); metal("Copper", "Copper Metallic", 0xB8703D, METAL, .90f, 1.20f, 1.3f, GATHER, 12); metal("White", "Platinum Metallic", 0xE3E6E8, METAL, 1.35f, 2.20f, 6.0f, STUDS, 6); metal("WarmGold", "Warm Gold", 0xE0AD2B, GOLDEN, .80f, .60f, 3.0f, STUDS, 10); metal("MetalizedGold", "Metalized Gold", 0xF5C738, GOLDEN, .90f, .75f, 4.5f, STUDS, 14);
-    for (auto& g : std::vector<std::tuple<const char*, const char*, uint32_t>>{{"Fluores_FlBlue", "Fluorescent Blue", 0x40C7FF}, {"Fluores_FlGreen", "Fluorescent Green", 0x8CFF33}, {"Fluores_FlRedOrange", "Fluorescent Reddish Orange", 0xFF6B33}, {"Phosphor_Green", "Phosphorescent Green", 0xC2F2B8}, {"Phosphor_White", "Phosphorescent White", 0xE8F2DB}, {"White_Glow", "White Glow", 0xFFFFFF}}) m((std::string("LegoBrick_") + std::get<0>(g)).c_str(), std::get<1>(g), std::get<2>(g), NEON, .95f, .90f, 2.0f, CRIT, 6, .15f);
-    for (auto& g : std::vector<std::tuple<const char*, const char*, uint32_t>>{{"Blue", "Transparent Blue", 0x2B7ABF}, {"BrightGreen", "Transparent Bright Green", 0x57BF4D}, {"BrightOrange", "Transparent Bright Orange", 0xED8C2B}, {"BrightViolet", "Transparent Bright Bluish Violet", 0x7359BF}, {"Brown", "Transparent Brown", 0x735E4D}, {"Clear", "Transparent (Clear)", 0xE3EBEB}, {"Green", "Transparent Green", 0x2B8C54}, {"LightBlue", "Transparent Light Blue", 0xA3DBEB}, {"MediumViolet", "Transparent Medium Reddish Violet", 0xE373B8}, {"Red", "Transparent Red", 0xD1262B}, {"White", "Transparent White", 0xF2F2F2}, {"Yellow", "Transparent Yellow", 0xF5DE4D}}) m((std::string("LegoBrick_Trans_") + std::get<0>(g)).c_str(), std::get<1>(g), std::get<2>(g), CLEAR, .85f, .70f, 1.6f, BLOCK, 5, .1f);
+    for (auto& g : std::vector<std::tuple<const char*, const char*, uint32_t>>{{"Fluores_FlBlue", "Fluorescent Blue", 0x40C7FF}, {"Fluores_FlGreen", "Fluorescent Green", 0x8CFF33}, {"Fluores_FlRedOrange", "Fluorescent Reddish Orange", 0xFF6B33}, {"Phosphor_Green", "Phosphorescent Green", 0xC2F2B8}, {"Phosphor_White", "Phosphorescent White", 0xE8F2DB}, {"White_Glow", "White Glow", 0xFFFFFF}}) m((std::string("LegoBrick_") + std::get<0>(g)).c_str(), std::get<1>(g), std::get<2>(g), NEON, .95f, .90f, 2.0f, CRIT, 6);
+    for (auto& g : std::vector<std::tuple<const char*, const char*, uint32_t>>{{"Blue", "Transparent Blue", 0x2B7ABF}, {"BrightGreen", "Transparent Bright Green", 0x57BF4D}, {"BrightOrange", "Transparent Bright Orange", 0xED8C2B}, {"BrightViolet", "Transparent Bright Bluish Violet", 0x7359BF}, {"Brown", "Transparent Brown", 0x735E4D}, {"Clear", "Transparent (Clear)", 0xE3EBEB}, {"Green", "Transparent Green", 0x2B8C54}, {"LightBlue", "Transparent Light Blue", 0xA3DBEB}, {"MediumViolet", "Transparent Medium Reddish Violet", 0xE373B8}, {"Red", "Transparent Red", 0xD1262B}, {"White", "Transparent White", 0xF2F2F2}, {"Yellow", "Transparent Yellow", 0xF5DE4D}}) m((std::string("LegoBrick_Trans_") + std::get<0>(g)).c_str(), std::get<1>(g), std::get<2>(g), CLEAR, .85f, .70f, 1.6f, BLOCK, 5);
     for (auto& g : std::vector<std::tuple<const char*, const char*, uint32_t>>{{"White", "White", 0xF4F4F4}, {"Black", "Black", 0x1B1B1D}, {"Grey", "Grey", 0xA1A5A2}, {"DarkGrey", "Dark Grey", 0x6D6E6C}, {"LightStoneGrey", "Light Stone Grey", 0xE5E4DE}, {"MedStoneGrey", "Medium Stone Grey", 0xA3A2A4}, {"DarkStoneGrey", "Dark Stone Grey", 0x635F61}, {"BrightRed", "Bright Red", 0xC4281B}, {"NewDarkRed", "Dark Red", 0x7B2E2F}, {"BrightBlue", "Bright Blue", 0x0D69AB}, {"EarthBlue", "Earth Blue", 0x203A56}, {"RoyalBlue", "Royal Blue", 0x4354A3}, {"LightRoyalBlue", "Light Royal Blue", 0x9FC3E9}, {"MediumBlue", "Medium Blue", 0x6E99C9}, {"PastelBlue", "Pastel Blue", 0x80BBDB}, {"LightPastelBlue", "Light Pastel Blue", 0xB4D2E3}, {"SandBlue", "Sand Blue", 0x74869C}, {"MetallicSandBlue", "Metallic Sand Blue", 0x7988A1}, {"DarkAzur", "Dark Azure", 0x469BC3}, {"MediumAzur", "Medium Azure", 0x68C3E2}, {"Aqua", "Aqua", 0xD3F2EA}, {"BrightBlueGreen", "Bright Blue Green", 0x008F9B},
         {"BrightYellow_", "Bright Yellow", 0xF5CD2F}, {"CoolYellow", "Cool Yellow", 0xFFEC6C}, {"LightYellow", "Light Yellow", 0xF9E999}, {"LightPastelYellow", "Light Pastel Yellow", 0xFBF3C2}, {"BrickYellow", "Brick Yellow", 0xD7C59A}, {"SandYellow", "Sand Yellow", 0x958A73}, {"MetallicSandYellow", "Metallic Sand Yellow", 0x948470}, {"FlameYelOrange", "Flame Yellowish Orange", 0xE29B40}, {"BrightOrange", "Bright Orange", 0xDA8541}, {"DarkOrange", "Dark Orange", 0xA05F35}, {"EarthOrange", "Earth Orange", 0x624732}, {"Copper", "Copper", 0x8F5A3C}, {"Brown", "Brown", 0x7C5C46}, {"ReddishBrown", "Reddish Brown", 0x694028}, {"DarkBrown", "Dark Brown", 0x372111}, {"Nougat", "Nougat", 0xCC8E69}, {"LightNougat", "Light Nougat", 0xEAB892}, {"MediumNougat", "Medium Nougat", 0xAA7D55},
         {"BrightGreen", "Bright Green", 0x4B974B}, {"DarkGreen", "Dark Green", 0x287F47}, {"EarthGreen", "Earth Green", 0x27462D}, {"SandGreen", "Sand Green", 0x789082}, {"OliveGreen", "Olive Green", 0x7F8F54}, {"BrightYelGreen", "Bright Yellowish Green", 0xA4BD47}, {"SpringYelGreen", "Spring Yellowish Green", 0xD9E4A7}, {"LightPastelGreen", "Light Pastel Green", 0xCDE8C9}, {"BrightPurple", "Bright Purple", 0xCD6298}, {"LightPurple", "Light Purple", 0xE8BAC8}, {"LightPastelPink", "Light Pastel Pink", 0xF5D9DE}, {"BrightRedViolet", "Bright Red Violet", 0x923978}, {"LightRedViolet", "Light Red Violet", 0xE4ADC8}, {"SandRed", "Sand Red", 0x957976}, {"MediumLilac", "Medium Lilac", 0x342B75}, {"Lavender", "Lavender", 0xCFB0E0}, {"MediumLavender", "Medium Lavender", 0xAC78BA}, {"CoolSilver", "Cool Silver", 0xB0B5B8}, {"SilverFlipFlop", "Silver Flip Flop", 0x898788}}) {
         uint32_t c = std::get<2>(g); float r = float(c >> 16) / 255, gr = float(c >> 8 & 255) / 255, b = float(c & 255) / 255, hi = std::max({r, gr, b}), lo = std::min({r, gr, b}), sat = hi > 0 ? (hi - lo) / hi : 0;
-        m((std::string("LegoBrick_Solid_") + std::get<0>(g)).c_str(), std::get<1>(g), c, PLASTIC, .80f + .30f * sat, .90f + .45f * (1 - hi), 1.1f, sat > .6f ? CRIT : hi > .8f ? STUDS : BLOCK, sat > .6f ? 3 : 2, .25f);
+        m((std::string("LegoBrick_Solid_") + std::get<0>(g)).c_str(), std::get<1>(g), c, PLASTIC, .80f + .30f * sat, .90f + .45f * (1 - hi), 1.1f, sat > .6f ? CRIT : hi > .8f ? STUDS : BLOCK, sat > .6f ? 3 : 2);
     }
     return v;
 }
@@ -87,12 +86,19 @@ inline int findMaterial(const std::vector<Material>& v, const std::string& id) {
 }
 inline int findMaterial(const std::string& id) { return findMaterial(gMaterials, id); }
 
+// The material a name sounds like, or null.
+inline const char* soundsLike(const std::string& id) {
+    static const struct { const char *part, *like; } k[] = {{"GRASS", "Grass"}, {"LEAVES", "Foliage"}, {"FOLIAGE", "Foliage"}, {"SANDSTONE", "Sandstone"}, {"SAND", "Sand"}, {"MUD", "Mud"}, {"DIRT", "DryMud"}, {"WOOD", "VariedColWood"}, {"WATER", "RiverWater"}, {"LAVA", "Lava"}, {"ICE", "Ice"}, {"SNOW", "Snow"}, {"CRYSTAL", "CrystalSeamBG"}, {"GLOW", "Glow_Neon"}, {"NEON", "Glow_Neon"}, {"TRANS", "LegoBrick_Trans_Clear"}, {"METAL", "LegoBrick_Metal_SilverMetallic"}, {"ROCK", "Stone"}, {"STONE", "Stone"}, {"SOLID", "LegoBrick_Solid_Grey"}};
+    std::string u = plainId(id); for (auto& x : k) if (u.find(x.part) != u.npos) return x.like;
+    return nullptr;
+}
 // A material only this player's game has: the look is judged by its name.
 inline Material unknownMaterial(const std::string& id, const std::string& name) {
-    static const struct { const char* part; Look look; const char* like; } k[] = {{"GRASS", LEAFY, "Grass"}, {"LEAVES", LEAFY, "Foliage"}, {"FOLIAGE", LEAFY, "Foliage"}, {"SANDSTONE", ROCK, "Sandstone"}, {"SAND", SANDY, "Sand"}, {"MUD", EARTH, "Mud"}, {"DIRT", EARTH, "DryMud"}, {"WOOD", WOODEN, "VariedColWood"}, {"WATER", LIQUID, "RiverWater"}, {"LAVA", MOLTEN, "Lava"}, {"ICE", ICY, "Ice"}, {"SNOW", ICY, "Snow"}, {"CRYSTAL", GEM, "CrystalSeamBG"}, {"GLOW", NEON, "Glow_Neon"}, {"NEON", NEON, "Glow_Neon"}, {"TRANS", CLEAR, "LegoBrick_Trans_Clear"}, {"METAL", METAL, "LegoBrick_Metal_SilverMetallic"}, {"ROCK", ROCK, "Stone"}, {"STONE", ROCK, "Stone"}, {"SOLID", PLASTIC, "LegoBrick_Solid_Grey"}};
-    static const std::vector<Material> base = defaultMaterials(); std::string u = plainId(id); const char* like = "Stone"; for (auto& x : k) if (u.find(x.part) != u.npos) { like = x.like; break; }
-    Material m = base[size_t(findMaterial(base, like))]; m.id = id; m.name = name; return m;
+    static const std::vector<Material> base = defaultMaterials(); const char* like = soundsLike(id);
+    Material m = base[size_t(findMaterial(base, like ? like : "Stone"))]; m.id = id; m.name = name; return m;
 }
+// What a cell of the game's terrain counts as: its own material, or for variants without a name of their own the one they sound like.
+inline int materialOfCell(const std::string& type) { int i = findMaterial(type); if (i >= 0) return i; const char* like = soundsLike(type); return like ? findMaterial(like) : -1; }
 
 // materials.txt: "material <tab> id <tab> name <tab> r g b <tab> biome,biome"
 inline std::string materialsToText(const std::vector<Material>& v, const std::vector<std::string>& biomes) {
@@ -112,50 +118,4 @@ inline void applyMaterials(const std::string& text, std::vector<Material>& v, st
 }
 inline void applyMaterials(const std::string& text) { applyMaterials(text, gMaterials, gBiomes); }
 
-// Works out the material from its color on screen. Light changes how bright things are more than their hue, neighbours give
-// away the biome, and every correction the player makes is remembered.
-struct Eye {
-    struct Sample { float rgb[3]; int material; };
-    std::vector<Sample> learned; std::vector<float> belief; float exposure = 0;
-    static float luma(const float* c) { return c[0] * .3f + c[1] * .59f + c[2] * .11f; }
-    static float away(const float* a, const float* b, float exposure, float hue, float light) {
-        float sa = a[0] + a[1] + a[2] + .06f, sb = b[0] + b[1] + b[2] + .06f, x = a[0] / sa - b[0] / sb, y = a[1] / sa - b[1] / sb, l = std::log2((luma(a) + .02f) / (luma(b) + .02f)) - exposure;
-        return (x * x + y * y) / (hue * hue) + l * l / (light * light);
-    }
-    std::vector<float> scores(const float* c) const {
-        std::vector<float> s(gMaterials.size());
-        for (size_t i = 0; i < s.size(); i++) s[i] = gMaterials[i].seen * std::exp(-.5f * away(c, gMaterials[i].rgb, exposure, .03f, .55f));
-        for (auto& k : learned) if (k.material < int(s.size())) s[size_t(k.material)] = std::max(s[size_t(k.material)], 6 * std::exp(-.5f * away(c, k.rgb, 0, .015f, .3f)));
-        return s;
-    }
-    float known(size_t i) const {  // how well a material fits the biome we seem to be in
-        if (belief.empty()) return 1;
-        float p = .1f; for (int b : gMaterials[i].biomes) if (size_t(b) < belief.size()) p += belief[size_t(b)];
-        return std::min(p, 1.f);
-    }
-    std::vector<int> nearest(const float* c) const {
-        std::vector<float> s = scores(c); std::vector<int> o(s.size()); for (size_t i = 0; i < s.size(); i++) { o[i] = int(i); s[i] = (s[i] + 1e-30f / (1 + away(c, gMaterials[i].rgb, exposure, .03f, .55f))) * known(i); }
-        std::stable_sort(o.begin(), o.end(), [&](int a, int b) { return s[size_t(a)] > s[size_t(b)]; }); return o;
-    }
-    int see(const float* c) {
-        std::vector<float> s = scores(c);
-        if (belief.size() != gBiomes.size()) belief.assign(gBiomes.size(), gBiomes.empty() ? 0 : 1.f / float(gBiomes.size()));
-        if (!belief.empty()) {
-            std::vector<float> best(belief.size(), .02f); for (size_t i = 0; i < s.size(); i++) for (int b : gMaterials[i].biomes) best[size_t(b)] = std::max(best[size_t(b)], s[i]);
-            float sum = 0; for (size_t b = 0; b < belief.size(); b++) { belief[b] = std::pow(belief[b], .97f) * std::pow(best[b], .15f); sum += belief[b]; }
-            for (float& b : belief) b = std::max(b / sum, 1e-4f);
-        }
-        size_t w = 0; float top = 0; for (size_t i = 0; i < s.size(); i++) if (s[i] * known(i) > top) { top = s[i] * known(i); w = i; }
-        if (top < 1e-6f) return -1;
-        float l = std::log2((luma(c) + .02f) / (luma(gMaterials[w].rgb) + .02f)); if (top > .05f) exposure = std::clamp(exposure + .02f * (l - exposure), -1.f, 1.f);
-        return int(w);
-    }
-    void learn(const float* c, int material) {
-        learned.erase(std::remove_if(learned.begin(), learned.end(), [&](const Sample& k) { return away(c, k.rgb, 0, .015f, .3f) < 1; }), learned.end());
-        if (learned.size() >= 500) learned.erase(learned.begin());
-        learned.push_back({{c[0], c[1], c[2]}, material});
-    }
-    std::string toText() const { std::ostringstream o; for (auto& k : learned) o << gMaterials[size_t(k.material)].id << ' ' << k.rgb[0] << ' ' << k.rgb[1] << ' ' << k.rgb[2] << "\n"; return o.str(); }
-    void fromText(const std::string& t) { learned.clear(); std::istringstream in(t); for (std::string l; std::getline(in, l);) { std::istringstream s(l); std::string id; Sample k; if (s >> id >> k.rgb[0] >> k.rgb[1] >> k.rgb[2] && (k.material = findMaterial(id)) >= 0 && learned.size() < 500) learned.push_back(k); } }
-};
 }  // namespace sm

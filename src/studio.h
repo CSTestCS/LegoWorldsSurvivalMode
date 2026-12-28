@@ -146,10 +146,15 @@ typedef std::function<void(const std::string&)> Progress;
 
 // --- The game's materials: names, colors, and which biomes they are found in ------------------------------------------------
 inline bool wordChar(char c) { return isalnum(uint8_t(c)) || c == '_'; }
+// How different two colors are. Brightness counts less than hue, because pictures are lit differently.
+inline float colorsApart(const float* a, const float* b) {
+    float sa = a[0] + a[1] + a[2] + .06f, sb = b[0] + b[1] + b[2] + .06f, x = a[0] / sa - b[0] / sb, y = a[1] / sa - b[1] / sb;
+    auto light = [](const float* c) { return std::log2(c[0] * .3f + c[1] * .59f + c[2] * .11f + .02f); }; float l = light(a) - light(b); return (x * x + y * y) / .0009f + l * l / .64f;
+}
 // Colors are only taken over when they are plausible for a material this app already knows.
 inline void setColor(World& w, int i, const float* c) {
     static const std::vector<sm::Material> known = sm::defaultMaterials(); sm::Material& m = w.materials[size_t(i)]; int k = sm::findMaterial(known, m.id);
-    if (k >= 0 && sm::Eye::away(c, known[size_t(k)].rgb, 0, .03f, .8f) > 16) return;
+    if (k >= 0 && colorsApart(c, known[size_t(k)].rgb) > 16) return;
     std::copy_n(c, 3, m.rgb);
 }
 // The average color of a picture, leaving out what is see-through.
@@ -227,19 +232,17 @@ inline content::NewCharacter survivor(const content::Catalog& c) {
 
 // The pictures of the game's own menus, so the in-game mod can tell which tool is out.
 inline void writePictures(const World& w, const fs::path& game, const Progress& say) {
-    std::string stamp = "# 2"; std::error_code ec; std::vector<std::string> sizes; for (fs::directory_iterator it(game, ec), end; !ec && it != end; it.increment(ec)) { std::string n = content::upper(content::Files::name8(it->path())); std::error_code e2; if (content::ends(n, ".DAT") && !content::Files::isOurs(it->path())) sizes.push_back(n + ":" + std::to_string(it->file_size(e2))); }
+    std::string stamp = "# 3"; std::error_code ec; std::vector<std::string> sizes; for (fs::directory_iterator it(game, ec), end; !ec && it != end; it.increment(ec)) { std::string n = content::upper(content::Files::name8(it->path())); std::error_code e2; if (content::ends(n, ".DAT") && !content::Files::isOurs(it->path())) sizes.push_back(n + ":" + std::to_string(it->file_size(e2))); }
     std::sort(sizes.begin(), sizes.end()); for (auto& s : sizes) stamp += " " + s;
     std::string old = sm::readFile(modDir(game) / "pictures.txt"); if (old.compare(0, stamp.size() + 1, stamp + "\n") == 0) return;
     std::string o = stamp + "\n"; int n = 0;
     for (auto& f : w.files.names) {
-        auto material = w.materialPictures.find(f);
-        if (material == w.materialPictures.end() && ((f.find("ICONS\\HUD\\") == f.npos && f.compare(0, 4, "GUI\\")) || (!content::ends(f, ".TEX") && !content::ends(f, ".TSH")))) continue;
+        if (w.materialPictures.count(f) || (f.find("ICONS\\HUD\\") == f.npos && f.compare(0, 4, "GUI\\")) || (!content::ends(f, ".TEX") && !content::ends(f, ".TSH"))) continue;
         if (n++ % 50 == 0) say("Learning the game's menu pictures (" + std::to_string(n) + ")");
         try {
             content::Bytes b = w.files.read(f); static const char dds[] = "DDS "; auto it = std::search(b.begin(), b.end(), dds, dds + 4); if (it == b.end()) continue;
             size_t at = size_t(it - b.begin()), p = at + 128; tex::Dds d; if (!tex::describe(b.data() + at, b.size() - at, d)) continue;
             std::string name = content::stem(f); for (char& c : name) c = c == ' ' ? '_' : char(tolower(uint8_t(c)));
-            if (material != w.materialPictures.end()) name = "material:" + w.materials[size_t(material->second)].id;
             for (int m = 0; m < std::min(3, d.mips); m++) { int mw = std::max(1, d.w >> m), mh = std::max(1, d.h >> m); size_t row = size_t(std::max(1, (mw + 3) / 4)) * (d.dxt1 ? 8 : 16), len = row * size_t(std::max(1, (mh + 3) / 4)); if (row < 64 || p + len > b.size()) break; char h[24]; snprintf(h, sizeof h, "%llx ", (unsigned long long)models::fingerprint(uint32_t(mw), uint32_t(mh), &b[p])); o += h + name + "\n"; p += len; }
         } catch (std::exception&) {}
     }

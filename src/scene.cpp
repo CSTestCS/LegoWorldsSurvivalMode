@@ -28,32 +28,26 @@ static void setTag(void* p, uint32_t t) {
 static std::map<uint64_t, uint32_t> g_known; static std::vector<std::string> g_pictures;  // filled before any hook runs
 static std::vector<std::atomic<uint32_t>> g_pictureFrame; static std::atomic<uint32_t> g_frame{1000};
 static std::array<std::set<std::string>, sm::SLOT_COUNT + 1> g_taught;  // [SLOT_COUNT]: no tool
-static std::vector<int> g_pictureMaterial;  // per picture: the material it stands for, or -1
-static std::atomic<int> g_tool{-1}, g_aimed{-1}, g_ground{-1}, g_chosen{-1}; static std::atomic<bool> g_armorSeen, g_srgb; static int g_seen;
+static std::atomic<int> g_tool{-1}; static std::atomic<bool> g_armorSeen, g_srgb; static int g_seen;
 
 static void readTaught() {
     std::istringstream in(sm::readFile(g_dir / L"tools.txt")); std::string line;
     while (std::getline(in, line)) { std::istringstream s(line); int k; std::string n; if (s >> k && k >= 0 && k <= sm::SLOT_COUNT && std::getline(s >> std::ws, n)) g_taught[size_t(k)].insert(n); }
 }
-sm::Eye eye;
 void loadKnown() {
-    sm::applyMaterials(sm::readFile(g_dir / L"materials.txt")); eye.fromText(sm::readFile(g_dir / L"eye.txt"));
+    sm::applyMaterials(sm::readFile(g_dir / L"materials.txt"));
     std::istringstream in(sm::readFile(g_dir / L"pictures.txt")); std::string line; std::map<std::string, uint32_t> ids;
     while (std::getline(in, line)) { std::istringstream s(line); uint64_t f; std::string n; if (!(s >> std::hex >> f >> n)) continue; auto it = ids.find(n); if (it == ids.end()) { it = ids.emplace(n, uint32_t(g_pictures.size())).first; g_pictures.push_back(n); } g_known[f] = kPicture + it->second; }
-    for (auto& n : g_pictures) g_pictureMaterial.push_back(n.compare(0, 9, "material:") ? -1 : sm::findMaterial(n.substr(9)));
     g_pictureFrame = std::vector<std::atomic<uint32_t>>(g_pictures.size()); readTaught();
-    logLine("%zu menu pictures known, %d of them materials. %d materials, %zu biomes", g_pictures.size(), int(g_pictures.size()) - int(std::count(g_pictureMaterial.begin(), g_pictureMaterial.end(), -1)), sm::materialCount(), sm::gBiomes.size());
+    logLine("%zu menu pictures known, %d materials, %zu biomes", g_pictures.size(), sm::materialCount(), sm::gBiomes.size());
 }
 int knownPictures() { return int(g_pictures.size()); }
 int seenPictures() { return g_seen; }
 bool armorSeen() { return g_armorSeen; }
 int activeTool() { return g_tool; }
-int aimedAt() { return g_aimed; }
-int ground() { return g_ground; }
-int chosen() { return g_chosen; }
 int teachProgress(int slot) { return int(g_taught[size_t(slot < 0 ? sm::SLOT_COUNT : slot)].size()); }
 
-static std::set<std::string> onScreen() { std::set<std::string> s; uint32_t f = g_frame; for (size_t i = 0; i < g_pictures.size(); i++) if (g_pictureMaterial[i] < 0 && f - g_pictureFrame[i] < 6) s.insert(g_pictures[i]); return s; }
+static std::set<std::string> onScreen() { std::set<std::string> s; uint32_t f = g_frame; for (size_t i = 0; i < g_pictures.size(); i++) if (f - g_pictureFrame[i] < 6) s.insert(g_pictures[i]); return s; }
 void teach(int slot) {
     g_taught[size_t(slot < 0 ? sm::SLOT_COUNT : slot)] = onScreen(); std::ostringstream o;
     for (size_t k = 0; k < g_taught.size(); k++) for (auto& n : g_taught[k]) o << k << ' ' << n << "\n";
@@ -64,8 +58,6 @@ static int toolByName(const std::string& n) {
     for (auto& k : names) if (n.find(k.part) != n.npos) return k.slot;
     return -1;
 }
-// One material picture on screen is the material in use. More than one is the menu it is picked from.
-static void detectChosen() { int one = -1, n = 0; uint32_t f = g_frame; for (size_t i = 0; i < g_pictures.size(); i++) if (g_pictureMaterial[i] >= 0 && f - g_pictureFrame[i] < 6 && g_pictureMaterial[i] != one) { one = g_pictureMaterial[i]; n++; } if (n < 2) g_chosen = one; }
 static int detectTool() {
     std::set<std::string> now = onScreen(); g_seen = int(now.size());
     bool any = false; for (int s = sm::BUILD; s < sm::SLOT_COUNT; s++) any = any || !g_taught[size_t(s)].empty();
@@ -240,67 +232,9 @@ void hookDevice(ID3D11Device* dev, ID3D11DeviceContext* context) {
 }
 
 // --- Once per frame ----------------------------------------------------------------------------------------------------------
-// What color most of a square of the picture has. Studs, edges and shadows are outvoted.
-static constexpr UINT N = 40; static float g_aimedColor[3]; static std::atomic<bool> g_hasColor;
-const float* aimedColor() { return g_hasColor ? g_aimedColor : nullptr; }
-static bool mainColor(const D3D11_MAPPED_SUBRESOURCE& m, int order, UINT from, float* out) {
-    float px[400][3]; int n = 0, bins[512] = {}; auto bin = [](const float* c) { return int(c[0] * 7.99f) * 64 + int(c[1] * 7.99f) * 8 + int(c[2] * 7.99f); };
-    for (UINT y = 0; y < N; y += 2) for (UINT x = 0; x < N; x += 2) {
-        const uint8_t* p = (const uint8_t*)m.pData + y * m.RowPitch + (from + x) * 4; float* c = px[n++];
-        if (order == 1) { uint32_t v; memcpy(&v, p, 4); c[0] = float(v & 1023) / 1023; c[1] = float(v >> 10 & 1023) / 1023; c[2] = float(v >> 20 & 1023) / 1023; } else { c[0] = p[order] / 255.f; c[1] = p[1] / 255.f; c[2] = p[2 - order] / 255.f; }
-        int dx = int(x) - int(N / 2), dy = int(y) - int(N / 2); bins[bin(c)] += dx * dx + dy * dy < 144 ? 3 : 1;
-    }
-    int best = int(std::max_element(bins, bins + 512) - bins); float sum[4] = {}, mid[3] = {}; int k = 0;
-    for (int i = 0; i < n; i++) if (bin(px[i]) == best) { for (int a = 0; a < 3; a++) mid[a] += px[i][a]; k++; }
-    for (float& a : mid) a /= float(k);
-    for (int i = 0; i < n; i++) if (std::fabs(px[i][0] - mid[0]) + std::fabs(px[i][1] - mid[1]) + std::fabs(px[i][2] - mid[2]) < .15f) { for (int a = 0; a < 3; a++) sum[a] += px[i][a]; sum[3]++; }
-    for (int a = 0; a < 3; a++) out[a] = sum[a] / sum[3];
-    return true;
-}
-
-// Without a picture of the chosen material on screen, the mod looks at what the tool left behind.
-struct Use { double at = -1; int tool = -1, charged = -1, before = -1, bricks = 0; }; static Use g_use; static int g_usual[sm::SLOT_COUNT]; static double g_forget[sm::SLOT_COUNT]; static bool g_usualReady;
-std::atomic<double> lastEnemyHit{-9}; static double g_struck = -1;
-static void readyUsual() { if (!g_usualReady) { g_usualReady = true; for (int& u : g_usual) u = -1; } }
-int usual(int tool) { readyUsual(); if (g_forget[tool] > 0 && seconds() > g_forget[tool]) { g_forget[tool] = 0; g_usual[tool] = -1; } return g_usual[tool]; }
-void used(int tool, int charged, int bricks) { readyUsual(); if (bricks < 0) { if (!g_forget[tool]) g_forget[tool] = seconds() + 3; return; } g_forget[tool] = 0; if (g_use.at < 0) g_use = {seconds(), tool, charged, g_aimed, bricks}; }
-void struck() { if (g_struck < 0) g_struck = seconds(); }
-static void settle() {
-    double now = seconds();
-    if (g_use.at >= 0 && now > g_use.at + .3) {
-        Use u = g_use; g_use.at = -1; int is = g_aimed;
-        if (g_tool == u.tool && is >= 0) { if (is != u.charged && is != u.before) { g_game.correct(u.charged, is, u.bricks); g_usual[u.tool] = is; } else if (is == u.charged && is != u.before) g_usual[u.tool] = is; }
-    }
-    if (g_struck >= 0 && now > g_struck + .45) { if (lastEnemyHit < g_struck && g_tool < 0) g_game.chip(g_ground, rand() % 100, rand()); g_struck = -1; }
-}
-
-static void sampleAim(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* back, HWND window) {
-    static ID3D11Texture2D* read; static DXGI_FORMAT format; static bool pending; static int last[2] = {-1, -1};
-    D3D11_TEXTURE2D_DESC d; back->GetDesc(&d); if (d.SampleDesc.Count != 1 || d.Width < N || d.Height < N) return;
-    int order = d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS ? 2 : d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS ? 0 : d.Format == DXGI_FORMAT_R10G10B10A2_UNORM ? 1 : -1;
-    if (order < 0) return;
-    if (!read || format != d.Format) { if (read) read->Release(); read = nullptr; D3D11_TEXTURE2D_DESC s = d; s.Width = N * 3; s.Height = N; s.MipLevels = s.ArraySize = 1; s.Usage = D3D11_USAGE_STAGING; s.BindFlags = 0; s.CPUAccessFlags = D3D11_CPU_ACCESS_READ; s.MiscFlags = 0; if (FAILED(dev->CreateTexture2D(&s, nullptr, &read))) return; format = d.Format; pending = false; }
-    D3D11_MAPPED_SUBRESOURCE m;
-    if (pending) {
-        if (FAILED(ctx->Map(read, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m))) return;
-        float at[3], left[3], right[3]; mainColor(m, order, 0, at); mainColor(m, order, N, left); mainColor(m, order, N * 2, right); ctx->Unmap(read, 0); pending = false;
-        // The picture is taken again and again: a material counts once it has been seen twice in a row.
-        auto see = [&](const float* c, int k, std::atomic<int>& out) { int v = eye.see(c); if (v == last[k]) out = v; last[k] = v; };
-        if (g_tool >= 0) { std::copy_n(at, 3, g_aimedColor); g_hasColor = true; see(at, 0, g_aimed); } else g_aimed = -1;
-        // On the ground, take the side that looks more like something known.
-        bool useRight = false; { auto a = eye.scores(left), b = eye.scores(right); useRight = *std::max_element(b.begin(), b.end()) > *std::max_element(a.begin(), a.end()) * 1.5f; }
-        const float* g = useRight ? right : left; if (g_tool < 0) { std::copy_n(g, 3, g_aimedColor); g_hasColor = true; } see(g, 1, g_ground);
-    }
-    POINT p{LONG(d.Width / 2), LONG(d.Height / 2)}; CURSORINFO ci{}; ci.cbSize = sizeof ci; RECT r;
-    if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && GetClientRect(window, &r) && r.right > 0 && r.bottom > 0) { POINT q = ci.ptScreenPos; ScreenToClient(window, &q); if (PtInRect(&r, q)) p = {LONG(q.x * LONG(d.Width) / r.right), LONG(q.y * LONG(d.Height) / r.bottom)}; }
-    const POINT spots[3] = {p, {LONG(d.Width * 36 / 100), LONG(d.Height * 74 / 100)}, {LONG(d.Width * 64 / 100), LONG(d.Height * 74 / 100)}};  // the pointer, and both sides of the character's feet
-    for (UINT i = 0; i < 3; i++) { UINT x = UINT(std::clamp<LONG>(spots[i].x - LONG(N / 2), 0, LONG(d.Width - N))), y = UINT(std::clamp<LONG>(spots[i].y - LONG(N / 2), 0, LONG(d.Height - N))); D3D11_BOX b{x, y, 0, x + N, y + N, 1}; ctx->CopySubresourceRegion(read, 0, i * N, 0, 0, back, 0, &b); }
-    pending = true;
-}
-void beforeOverlay(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* back, HWND window) {
+void beforeOverlay(ID3D11Device* dev, ID3D11DeviceContext*) {
     t_ours = true; g_frame++;
-    static uint32_t next; static int candidate = -1, steady; if (g_frame >= next) { next = g_frame + 3; detectChosen(); int t = detectTool(); if (t == candidate) steady++; else { candidate = t; steady = 0; } if (steady >= 1 && g_tool != t) { g_tool = t; logLine("tool: %s", t < 0 ? "none" : sm::kSlotIds[t]); } }
-    if (!g_game.enabled) g_aimed = g_ground = -1; else { if (!g_menuOpen && g_frame % 2 == 0) sampleAim(dev, ctx, back, window); settle(); }
+    static uint32_t next; static int candidate = -1, steady; if (g_frame >= next) { next = g_frame + 3; int t = detectTool(); if (t == candidate) steady++; else { candidate = t; steady = 0; } if (steady >= 1 && g_tool != t) { g_tool = t; logLine("tool: %s", t < 0 ? "none" : sm::kSlotIds[t]); } }
     // Two sets of descriptions, so the game's threads never read one that is being written.
     static Shown sets[4][models::PIECES]; static int turn; turn = (turn + 1) & 3; int frame = int(seconds() * 8) % models::kFrames;
     for (int p = 0; p < models::PIECES; p++) {

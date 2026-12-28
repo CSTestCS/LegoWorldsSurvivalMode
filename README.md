@@ -20,12 +20,13 @@ with the app, switch to another one first.
 - **Tools** wear out, work at the speed of their material, and don't fly. Without a working tool you can't use it.
 - **Materials** are the game's own: grass, mud, sand, stone, lava, ice, wood, crystal, candy, water, the LEGO colors,
   metals, see-through and glowing bricks, 160 in all. The app also adds any others it finds in your game files.
-- **Collecting:** dig with the Landscape Tool, remove bricks with the Build Tool, or hit the ground with a
-  weapon, spade, pickaxe or pneumatic hammer, and you get bricks of what was there. Holding the button keeps digging. Studs bring bricks of the ground you're standing on.
-- **Spending:** building, painting and copying use up bricks of the material you picked, and raising land uses bricks of
-  that land. When you run out, the tool stops.
+- **Collecting:** whatever destroys terrain gives you its bricks: the Landscape and Build Tools, spades, pickaxes,
+  pneumatic hammers, explosions, things that dig where they land, and vehicles that dig, drill or flatten. The mod reads
+  this from the game's own terrain, so you get exactly what was removed, in the right material, on screen or not.
+- **Spending:** building, painting, placing copies and raising land use up exactly the bricks you put down. When a material runs
+  out, the build stops there. Undo gives the bricks back. What vehicles and paint bolts leave behind is free.
 - **Gear in every material:** your first brick of a material unlocks gear made from it in the F8 workshop. You can also
-  find finished gear made of the local material: on defeated enemies, with big studs, and now and then while digging.
+  find finished gear: on defeated enemies, with big studs, and now and then while digging, the more so with big digs.
   Each material has its own strength, durability, price, bonus, color, surface and light effect.
 - **Props and creatures:** the Discovery Tool only places as many things as you picked up with it (12 at most).
 - **Armor** for head, torso and legs shows on your character and reduces damage. **Weapons** add damage. Everything
@@ -46,12 +47,13 @@ with the app, switch to another one first.
 
 - **Tool recognition:** the mod recognises a tool by the menu pictures on screen. If the **Tools** page in the F8 menu
   doesn't follow the tool you're using, teach it there. That takes a few seconds per tool.
-- **Material recognition:** the mod can't ask the game what a brick is made of, so it judges by the color on screen, the
-  biome, and the material picture in the game's menu when it's visible. Look-alikes can be mixed up. Press **F7** while
-  aiming, pick the right material, and it remembers that color.
+- **Terrain code** belongs to the last Steam version of the game. In any other version the mod leaves it alone and the
+  Status page in the F8 menu says so. Bricks aren't collected or used up then.
+- **Playing online:** building isn't stopped when you run out, because everyone's world has to stay the same. Your count
+  goes to zero instead.
+- **Characters that dig near you**, without you, can add to your bricks too.
+- **Saves from earlier versions** keep their bricks times ten, and gear costs about ten times more. Digs give more now.
 - **Water, clouds and music bricks** are in the list too. The 24 music notes count as one material.
-- **Explosions and vehicles** that destroy terrain without the attack button held don't give bricks yet, and one blast
-  counts as one hit. That needs the place in the game's code where terrain changes, which isn't known yet.
 - **Placed things** are counted, not told apart: picking up a chair lets you place one thing of any kind.
 - **Your own characters** can wear the survival helmet and chestplate from the character editor. Leg armor and held items
   show on the Survivor and on characters made with "Shows the armor and weapon I'm wearing".
@@ -67,11 +69,12 @@ with the app, switch to another one first.
 `make` builds everything from Linux with mingw-w64. `tests/run.sh` runs the tests (needs wine and Xvfb).
 
 - `src/rules.h`: the survival rules. `src/mod.cpp`, `scene.cpp`, `input.cpp`: the in-game part.
-- `src/materials.h`: the materials and how they are recognised.
+- `src/terrain.cpp`: counts the bricks taken from and put into the world.
+- `src/materials.h`: the materials.
 - `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`: the game's file formats. `src/content.h`, `studio.h`: what gets built from them.
 - `src/forge.cpp`: the app.
 
-The code locations come from Cheat Engine tables published on fearlessrevolution.com; see `src/mod.cpp`.
+The health and stud code locations come from Cheat Engine tables published on fearlessrevolution.com; see `src/mod.cpp`.
 Third-party code: Dear ImGui (MIT), stb (public domain or MIT), ufbx (MIT or Unlicense).
 
 Not affiliated with the LEGO Group, TT Games or Warner Bros.

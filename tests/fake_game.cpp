@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <d3dcompiler.h>
 #include "../src/models.h"
+#include "fake_terrain.h"
 
 static char bigData[0x2C00000];  // makes the published pointer offsets land inside this program
 extern "C" { void game_setHealth(void* self, int value); void game_setStuds(void* self, int64_t value); int notified; }
@@ -39,6 +40,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x3B\xDF", 2)) memcpy(p + i, "\x39\xFB", 2);
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x48\x89\x7B\x30\x48\x89\x7B\x28", 8)) memcpy(p + i, "\x48\x89\x7B\x28\x48\x89\x7B\x30", 8);
     }
+    fake::build(); if (unknownVersion) fake::image[0x1161D10 + 5] ^= 1; uint8_t* before = (uint8_t*)malloc(0x1200000); memcpy(before, fake::image, 0x1200000);
     // What Forge leaves in the SurvivalMode folder: a new shape for the helmet and the menu pictures of this "game".
     std::vector<gsc::Stream> streams{{{{0, 6, 0}}, 8}, {{{1, 8, 0}, {2, 9, 4}, {5, 5, 8}}, 12}};
     auto quad = [](float x0, float x1) { gsc::Mesh m; for (int i = 0; i < 4; i++) m.verts.push_back({{i & 1 ? x1 : x0, i & 2 ? .9f : .5f, 0}, {0, 0, 1}, float(i & 1), float(i >> 1)}); m.idx = {0, 1, 2, 2, 1, 3}; return m; };
@@ -46,8 +48,7 @@ int main(int argc, char** argv) {
     tex::Image grey; grey.w = grey.h = 64; grey.px.assign(64 * 64 * 4, 200); tex::Image pic = grey; for (size_t i = 0; i < pic.px.size(); i++) pic.px[i] = uint8_t(i * 7);
     uint8_t mk[16]; models::mark(models::HEAD, mk); tex::Bytes armorDds = tex::encodeDds(grey, false, mk), picDds = tex::encodeDds(pic, false);
     CreateDirectoryW(L"SurvivalMode\\models", nullptr); sm::writeFile("SurvivalMode/models/helmet.helmet.mesh", models::toFile(swapped));
-    tex::Image stonePic = pic; for (uint8_t& v : stonePic.px) v = uint8_t(v * 3 + 40); tex::Bytes stoneDds = tex::encodeDds(stonePic, false);
-    { char line[160]; snprintf(line, sizeof line, "%llx icon_brickbybrick\n%llx material:Stone\n", (unsigned long long)models::fingerprint(64, 64, &picDds[128]), (unsigned long long)models::fingerprint(64, 64, &stoneDds[128])); sm::writeFile("SurvivalMode/pictures.txt", line); }
+    { char line[80]; snprintf(line, sizeof line, "%llx icon_brickbybrick\n", (unsigned long long)models::fingerprint(64, 64, &picDds[128])); sm::writeFile("SurvivalMode/pictures.txt", line); }
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.lpszClassName = L"fake"; RegisterClassW(&wc);
     HWND w = CreateWindowW(L"fake", L"Fake game", WS_POPUP | WS_VISIBLE, 0, 0, 1280, 720, nullptr, nullptr, nullptr, nullptr);
     DXGI_SWAP_CHAIN_DESC sd{}; sd.BufferDesc.Width = 1280; sd.BufferDesc.Height = 720; sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -63,7 +64,7 @@ int main(int argc, char** argv) {
         ID3D11Texture2D* t = nullptr; ID3D11ShaderResourceView* v = nullptr; CHECK(SUCCEEDED(dev->CreateTexture2D(&d, late ? nullptr : r, &t))); CHECK(SUCCEEDED(dev->CreateShaderResourceView(t, nullptr, &v)));
         if (late) for (int i = 0; i < 7; i++) ctx->UpdateSubresource(t, UINT(i), nullptr, r[i].pSysMem, r[i].SysMemPitch, 0);
         return v; };
-    ID3D11ShaderResourceView *armorView = makeView(armorDds, false), *picView = makeView(picDds, true), *stoneView = makeView(stoneDds, false);
+    ID3D11ShaderResourceView *armorView = makeView(armorDds, false), *picView = makeView(picDds, true);
     auto buffer = [&](const void* p, size_t n, UINT bind) { D3D11_BUFFER_DESC d{UINT(n), D3D11_USAGE_DEFAULT, bind, 0, 0, 0}; D3D11_SUBRESOURCE_DATA r{p, 0, 0}; ID3D11Buffer* b = nullptr; dev->CreateBuffer(&d, &r, &b); return b; };
     ID3D11Buffer *vbs[2] = {buffer(native.data[0].data(), native.data[0].size(), D3D11_BIND_VERTEX_BUFFER), buffer(native.data[1].data(), native.data[1].size(), D3D11_BIND_VERTEX_BUFFER)}, *ibuf = buffer(native.idx.data(), native.idx.size() * 2, D3D11_BIND_INDEX_BUFFER);
     const char hlsl[] = "Texture2D t:register(t0);SamplerState s:register(s0);struct V{float4 p:SV_Position;float2 u:U;};V vs(float4 p:P,float2 u:U){V o;o.p=float4(p.xy,0.5,1);o.u=u;return o;}float4 ps(V v):SV_Target{return t.Sample(s,v.u);}";
@@ -71,14 +72,13 @@ int main(int argc, char** argv) {
     ID3D11VertexShader* vsh; ID3D11PixelShader* psh; ID3D11InputLayout* lay; ID3D11RasterizerState* rs; ID3D11SamplerState* smp; dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vsh); dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &psh);
     const D3D11_INPUT_ELEMENT_DESC el[] = {{"P", 0, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0}, {"U", 0, DXGI_FORMAT_R16G16_FLOAT, 1, 8, D3D11_INPUT_PER_VERTEX_DATA, 0}}; dev->CreateInputLayout(el, 2, vsb->GetBufferPointer(), vsb->GetBufferSize(), &lay);
     D3D11_RASTERIZER_DESC rd{}; rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; dev->CreateRasterizerState(&rd, &rs); D3D11_SAMPLER_DESC sm0{}; sm0.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sm0.AddressU = sm0.AddressV = sm0.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sm0.MaxLOD = 99; dev->CreateSamplerState(&sm0, &smp);
-    ID3D11DeviceContext* deferred = nullptr; dev->CreateDeferredContext(0, &deferred); bool useDeferred = false, showPicture = false, showStone = false, armorPass = true, shadowPass = false;
+    ID3D11DeviceContext* deferred = nullptr; dev->CreateDeferredContext(0, &deferred); bool useDeferred = false, showPicture = false, armorPass = true, shadowPass = false;
     ID3D11Texture2D* probe; { D3D11_TEXTURE2D_DESC d; bb->GetDesc(&d); d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0; dev->CreateTexture2D(&d, nullptr, &probe); }
     int left[3], right[3];  // color where the native and the swapped shape would be
     auto scene = [&] {
         ID3D11DeviceContext* c = useDeferred ? deferred : ctx; D3D11_VIEWPORT vp{0, 0, 1280, 720, 0, 1}; const UINT st[2] = {8, 12}, of[2] = {0, 0}; ID3D11ShaderResourceView* none = nullptr;
         c->OMSetRenderTargets(1, &rtv, nullptr); c->RSSetViewports(1, &vp); c->RSSetState(rs); c->IASetInputLayout(lay); c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); c->IASetVertexBuffers(0, 2, vbs, st, of); c->IASetIndexBuffer(ibuf, DXGI_FORMAT_R16_UINT, 0); c->VSSetShader(vsh, nullptr, 0); c->PSSetShader(psh, nullptr, 0); c->PSSetSamplers(0, 1, &smp);
         if (showPicture) c->PSSetShaderResources(0, 1, &picView);
-        if (showStone) c->PSSetShaderResources(0, 1, &stoneView);
         c->PSSetShaderResources(0, 1, &none);
         if (shadowPass) c->DrawIndexed(6, 0, 0);  // no texture: black where it lands
         if (armorPass) { c->PSSetShaderResources(0, 1, &armorView); c->DrawIndexed(6, 0, 0); }
@@ -118,6 +118,7 @@ int main(int argc, char** argv) {
     path(0x2AB3750, {0x278, 0x8, 0x128, 0x78, 0x50, 0x8, 0xB18}, player.data + 0x48);
     if (unknownVersion) {
         player.set(11); CHECK(player.hp() == 11); game_setStuds(&studs, 50); CHECK(studs.real == 50 && studs.shown == 50);
+        CHECK(!memcmp(before, fake::image, 0x1200000)); fake::end();
         frame(5); printf(failed ? "%d FAILED\n" : "unknown version: game untouched, no crash\n", failed); return failed;
     }
     // The save file for this run starts with survival on and the Wood set: 23% protection, +25% damage.
@@ -132,30 +133,42 @@ int main(int argc, char** argv) {
     path(0x2B04970, {0x7C8, 0xA0, 0x98, 0x0, 0x8, 0x28, 0x930}, (char*)&studs.real);
     game_setStuds(&studs, 5000); CHECK(studs.real == 5000 && studs.shown == 5000);
     CHECK(studs.state == 2); studs.state = 7; game_setStuds(&studs, 5010); CHECK(studs.state == 7);  // flags survive the hook
-    if (!interactive) {  // tools: the whole screen is one blue here, and only studs have given a brick of it so far
+    if (!interactive) {
+        // Everything that digs, blasts, builds or paints, with the exact number of cells it changes.
+        using namespace fake; CHECK(memcmp(before, image, 0x1200000)); static Column col[8]; for (auto& c : col) { std::vector<uint8_t> v(4096, AIR); for (int y = 0; y < 100; y++) v[size_t(y)] = y < 90 ? STONE : GRASS; store(c, v); }
+        auto on = [&](int n, int base, int height, uint8_t type) { Palette p; for (int i = 0; i < n; i++) p.push_back({&col[i], base, height, type}); return p; };
+        auto have = [&](const char* id) { frame(130); std::string t = sm::readFile("SurvivalMode/save.txt"), k = std::string("cells ") + id + " "; size_t p = t.find(k); return p == t.npos ? 0 : atoi(t.c_str() + p + k.size()); };
+        int stone = 4800, grass = 0; CHECK(have("Stone") == stone && have("Grass_Plains") == grass);
+        change(0xBD5DC0, on(4, 95, 5, AIR)); grass += 20; CHECK(have("Grass_Plains") == grass);                                    // spade, pickaxe
+        change(0xBD71C0, on(4, 85, 40, AIR), 0x20, true); grass += 20; stone += 20; CHECK(have("Grass_Plains") == grass && have("Stone") == stone);  // pneumatic hammer: only what is there counts, not the air above
+        change(0x118FE10, on(8, 80, 20, AIR)); grass += 40; stone += 60; CHECK(have("Grass_Plains") == grass && have("Stone") == stone);   // explosion
+        change(0x1188C80, on(8, 78, 2, AIR)); change(0x1070290, on(8, 77, 1, AIR), 0x20, true); stone += 24;                      // things that dig where they land, a vehicle's drill
+        direct(0x1070290, on(8, 76, 1, AIR)); direct(0x142B840, on(8, 75, 1, AIR)); stone += 16; CHECK(have("Stone") == stone);    // a vehicle's blade, something big thrown
+        direct(0x1070290, on(1, 75, 5, STONE)); change(0x106F840, on(1, 70, 2, GRASS), 9); CHECK(have("Stone") == stone && have("Grass_Plains") == grass);  // what vehicles leave behind isn't paid for
+        change(0, on(2, 80, 10, STONE), SPHERE, true); stone -= 20; CHECK(have("Stone") == stone); change(0, on(2, 80, 10, AIR), UNDO); stone += 20; CHECK(have("Stone") == stone);  // building, and taking it back
+        change(0, on(1, 60, 1, LAVA), 9); CHECK(cells(col[0])[60] == STONE && have("Lava") == 0);                                  // no lava to paint with
+        { auto v = cells(col[7]); for (int y = 0; y < 3; y++) v[size_t(y)] = LAVA; v[10] = ODD; store(col[7], v); } Palette seven{{&col[7], 0, 3, AIR}, {&col[7], 10, 1, AIR}}; change(0, seven); CHECK(have("Lava") == 3);
+        change(0, on(3, 60, 3, LAVA), 9); CHECK(cells(col[0])[60] == LAVA && cells(col[0])[62] == LAVA && cells(col[1])[60] == STONE && cells(col[2])[60] == STONE); CHECK(have("Lava") == 0 && have("Stone") == stone);  // enough for one column: the others stay as they were
+        change(0, on(1, 60, 3, STONE), UNDO); CHECK(have("Lava") == 3); change(0, on(1, 60, 3, LAVA), 0x27); CHECK(have("Lava") == 0);
+        remote(on(8, 50, 5, AIR)); direct(0, on(8, 40, 5, AIR)); direct(0x10C17B0, on(8, 35, 3, AIR), true); CHECK(cells(col[3])[52] == AIR && cells(col[3])[42] == AIR && have("Stone") == stone);  // another player, the game itself, and a preview
+        session[0x5A18] = 1; change(0, on(2, 30, 2, LAVA)); CHECK(cells(col[1])[30] == LAVA && have("Lava") == 0); session[0x5A18] = 0;   // together with others the world has to stay the same for all
+
+        // Tools.
         auto async = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
         auto click = [&](DWORD down, DWORD up, int vk) { mouse_event(down, 0, 0, 0, 0); frame(3); bool seen = async(vk); mouse_event(up, 0, 0, 0, 0); frame(3); CHECK(!async(vk)); return seen; };
         SetForegroundWindow(w); SetCursorPos(640, 360); frame(5); CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON));  // no tool in use: nothing is limited
         showPicture = true; frame(20);
-        CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); frame(60);             // the one brick that came with the studs above
-        CHECK(!click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); frame(10);            // no more to place
-        CHECK(click(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, VK_RBUTTON)); frame(60);           // removing one gives a brick
-        CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); CHECK(!click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); frame(60);  // place it; then too soon
-        CHECK(!click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON));                       // and out again
-        showStone = true; frame(20); CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); frame(60); showStone = false; frame(20);  // the menu says stone, and there is stone
+        CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); CHECK(!click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); frame(60);  // the second one is too soon
+        CHECK(click(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, VK_RBUTTON)); frame(60);
         auto jump = [&] { keybd_event(VK_SPACE, 0, 0, 0); frame(2); bool seen = async(VK_SPACE); keybd_event(VK_SPACE, 0, KEYEVENTF_KEYUP, 0); frame(2); return seen; };
         CHECK(jump()); CHECK(!jump()); Sleep(950); CHECK(jump());                                 // one jump, no take-off
         showPicture = false; frame(20); CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON));
-        {   // digging with the button held down, like a pneumatic hammer: bricks keep coming
-            auto water = [] { std::string t = sm::readFile("SurvivalMode/save.txt"); size_t p = t.find("brick RiverWater "); return p == t.npos ? 0 : atoi(t.c_str() + p + 17); };
-            frame(130); int had = water(); mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0); for (int i = 0; i < 150 && water() < had + 2; i++) frame(10); mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0); CHECK(water() >= had + 2);
-            frame(130); had = water(); frame(200); CHECK(water() == had);  // and stop when it's let go
-        }
         // Wear the helmet out: it disappears from the character.
         for (int i = 0; i < 40; i++) { player.hp() = 12; player.set(11); }
         frame(3); CHECK(sky(left) && sky(right)); armorPass = false; shadowPass = true; frame(1); CHECK(sky(left) && sky(right));
     }
-    frame(interactive ? 1 : 130);  // long enough for the once-a-second save
+    fake::end(); frame(interactive ? 1 : 130);  // long enough for the once-a-second save
+    if (interactive) { static fake::Column hill; std::vector<uint8_t> v(4096, fake::AIR); std::fill(v.begin(), v.begin() + 900, uint8_t(fake::STONE)); fake::store(hill, v); fake::direct(0x1070290, {{&hill, 300, 600, fake::AIR}}); }
     if (interactive) { for (int i = 0; i < 6; i++) { player.hp() = 12; player.set(11); } printf("ready\n"); fflush(stdout); for (int i = 0; i < 2500 && !(GetAsyncKeyState(VK_F10) & 0x8000); i++) frame(1); printf("studs %lld\n", (long long)studs.real); }
     printf(failed ? "%d FAILED\n" : "fake game: all passed\n", failed);
     return failed;

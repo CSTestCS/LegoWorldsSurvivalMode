@@ -140,7 +140,7 @@ int main() {
         tex::Image im = flat(64, 200, 30, 40), back; for (int i = 0; i < 64 * 20; i++) { im.px[size_t(i) * 4] = im.px[size_t(i) * 4 + 1] = im.px[size_t(i) * 4 + 2] = 10; }
         Bytes d = tex::encodeDds(im, false); CHECK(tex::decode(d, back) && std::abs(back.px[64 * 60 * 4] - 200) < 9 && back.px[0] < 20);
         const float green[3] = {.1f, .8f, .2f}; recolorTexture(d, green); CHECK(tex::decode(d, back)); const uint8_t* p = &back.px[64 * 60 * 4]; CHECK(p[1] > 180 && p[0] < 50); CHECK(back.px[1] < 40);  // the print stays dark
-        for (auto& m : sm::gMaterials) { tex::Image a = models::skin(nullptr, m, 1, 3); double sum[3] = {}; for (size_t i = 0; i < a.px.size(); i++) if (i % 4 < 3) sum[i % 4] += a.px[i]; const float c[3] = {float(sum[0] / 4177920), float(sum[1] / 4177920), float(sum[2] / 4177920)}; CHECK(a.px.size() == 128 * 128 * 4 && sm::Eye::away(c, m.rgb, 0, .1f, 1) < 9); }  // it still looks like the material
+        for (auto& m : sm::gMaterials) { tex::Image a = models::skin(nullptr, m, 1, 3); double sum[3] = {}; for (size_t i = 0; i < a.px.size(); i++) if (i % 4 < 3) sum[i % 4] += a.px[i]; const float c[3] = {float(sum[0] / 4177920), float(sum[1] / 4177920), float(sum[2] / 4177920)}; CHECK(a.px.size() == 128 * 128 * 4 && studio::colorsApart(c, m.rgb) < 60); }  // it still looks like the material
     }
     {   // shapes
         for (auto& d : sm::builtinItems()) for (auto& h : studio::hangs(d.slot)) { gsc::Mesh g = studio::pieceMesh(studio::simpleShape(d), d, h); CHECK(g.idx.size() > 30); models::Mesh m = models::pack(g, gsc::Model(model()).streams), back; CHECK(models::fromFile(models::toFile(m), back) && back.idx == m.idx); }
@@ -162,7 +162,7 @@ int main() {
         for (int round = 0; round < 2; round++) {  // the second build replaces the first
             auto r = studio::rebuild(dir, *w, true, quiet); CHECK(r.file == "PATCH0.DAT" && r.characters == 2); CHECK(r.notes.size() == 1 && r.notes[0].find("Broken") != std::string::npos); for (auto& x : r.notes) if (r.notes.size() != 1) printf("  note: %s\n", x.c_str());
         }
-        CHECK(sm::readFile(dir / "PATCH.DAT") == theirs); CHECK(!fs::exists(dir / "PATCH1.DAT")); CHECK(sm::readFile(dir / "SurvivalMode" / "pictures.txt").find(" icon_brickbybrick_dx11\n") != std::string::npos && sm::readFile(dir / "SurvivalMode" / "pictures.txt").find(" material:BlueSand\n") != std::string::npos && sm::readFile(dir / "SurvivalMode" / "pictures.txt").find("box_brick") != std::string::npos);
+        CHECK(sm::readFile(dir / "PATCH.DAT") == theirs); CHECK(!fs::exists(dir / "PATCH1.DAT")); CHECK(sm::readFile(dir / "SurvivalMode" / "pictures.txt").find(" icon_brickbybrick_dx11\n") != std::string::npos && sm::readFile(dir / "SurvivalMode" / "pictures.txt").find("material:") == std::string::npos && sm::readFile(dir / "SurvivalMode" / "pictures.txt").find("box_brick") != std::string::npos);
         { auto v = sm::defaultMaterials(); std::vector<std::string> b; sm::applyMaterials(sm::readFile(dir / "SurvivalMode" / "materials.txt"), v, b); CHECK(v.size() == 161 && b.size() == 1); }
         dat::Archive p((dir / "PATCH0.DAT").string(), true); auto get = [&](const char* f) { return text(p.read(f)); };
         std::string col = get("chars\\collection.txt"); CHECK(col.find("SomeoneElse") != col.npos);  // builds on the other mod's copy

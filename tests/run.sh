@@ -16,7 +16,7 @@ run() {
     printf 'enabled 1\nstarter 1\nitem helmet wood 30\nitem chestplate wood 40\nitem leggings wood 35\nitem sword wood 40\nequipped 0 1 2 3\n' > "$d/SurvivalMode/save.txt"
     (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe "$mode") || return 1
     cat "$d/SurvivalMode/log.txt"
-    [ "$mode" != normal ] || { grep -Eq 'item sword VariedColWood (3[0-2]|[12][0-9])$' "$d/SurvivalMode/save.txt" && grep -q 'brick Stone 39' "$d/SurvivalMode/save.txt"; } || { echo "FAIL: save"; return 1; }
+    [ "$mode" != normal ] || { grep -Eq 'item sword VariedColWood (3[0-2]|[12][0-9])$' "$d/SurvivalMode/save.txt" && grep -q 'cells Stone 4920$' "$d/SurvivalMode/save.txt"; } || { echo "FAIL: save"; return 1; }
 }
 run normal > "$T/1" 2>&1 & A=$!
 run unknown-version > "$T/2" 2>&1 & B=$!
