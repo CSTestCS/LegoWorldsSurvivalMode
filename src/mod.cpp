@@ -1,0 +1,566 @@
+// LEGO Worlds Survival Mode: the part that runs inside the game.
+//
+// The game loads d3d11.dll from its own folder first. This DLL takes that name, passes every call on to the real
+// Direct3D 11 in System32, draws the survival menu on top of each frame, and hooks two places in the game's code:
+// where it stores health and where it stores studs. Nothing on disk in the game is modified.
+//
+// The hook locations come from byte patterns published in Cheat Engine tables for the Steam DX11 build. A pattern has to
+// match exactly once or that hook stays off, so a different game version loses features instead of crashing.
+#include <windows.h>
+#include <d3d11.h>
+#include <tlhelp32.h>
+#include <atomic>
+#include <cstdio>
+#include <map>
+#include <mutex>
+#include "imgui.h"
+#include "imgui_impl_dx11.h"
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#include "stb_image.h"
+#include "rules.h"
+
+extern "C" __declspec(dllexport) const char LWSM_MOD_MARKER[] = "LWSM_SURVIVAL_MOD";  // Forge looks for this
+
+static HMODULE g_real, g_self;
+static sm::fs::path g_dir;  // <game>\SurvivalMode
+static std::mutex g_lock;   // guards g_game and the detection state below; game threads and the render thread both use them
+static sm::Survival g_game;
+
+static void logLine(const char* fmt, ...) {
+    static std::mutex m; std::lock_guard<std::mutex> l(m);
+    static FILE* f = _wfopen((g_dir / L"log.txt").c_str(), L"w");
+    if (!f) return;
+    SYSTEMTIME t; GetLocalTime(&t);
+    fprintf(f, "%02d:%02d:%02d ", t.wHour, t.wMinute, t.wSecond);
+    va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a);
+    fputc('\n', f); fflush(f);
+}
+
+// ---------------------------------------------------------------- game memory
+
+static uint8_t* moduleBase() { return (uint8_t*)GetModuleHandleW(nullptr); }
+
+template <class T> static bool peek(uintptr_t address, T& out) {
+    SIZE_T n = 0;
+    return address > 0xFFFF && ReadProcessMemory(GetCurrentProcess(), (void*)address, &out, sizeof(T), &n) && n == sizeof(T);
+}
+static uintptr_t followPointers(uintptr_t offset, std::initializer_list<uintptr_t> steps) {
+    uintptr_t p = 0;
+    if (!peek((uintptr_t)moduleBase() + offset, p)) return 0;
+    size_t left = steps.size();
+    for (uintptr_t s : steps) { if (--left == 0) return p ? p + s : 0; if (!peek(p + s, p)) return 0; }
+    return 0;
+}
+
+static uintptr_t g_playerSeen, g_studsObject;  // last confirmed objects, 0 until identified
+static uintptr_t g_studGuess; static int g_studGuessHits;
+static int64_t g_studs = -1;
+static int g_healthEvents, g_studEvents;
+
+// Two independent published ways to recognise the player's health: a pointer path, and a marker value next to it.
+static bool isPlayer(uintptr_t obj) {
+    if (followPointers(0x2AB3750, {0x278, 0x8, 0x128, 0x78, 0x50, 0x8, 0xB18}) == obj + 0x48) return true;
+    int marker = 0;
+    return peek(obj + 0x7C, marker) && marker == 0x3C003266;
+}
+
+extern "C" int __attribute__((used)) lwsm_onHealth(uintptr_t obj, int oldHp, int newHp) {
+    std::lock_guard<std::mutex> l(g_lock);
+    g_healthEvents++;
+    if (isPlayer(obj)) {
+        if (!g_playerSeen) logLine("player health identified (%d -> %d)", oldHp, newHp);
+        g_playerSeen = obj;
+        return g_game.onPlayerHealth(oldHp, newHp, rand() % 100);
+    }
+    // Until the player has been recognised once, this could be the player, and extra damage must not go to them.
+    return g_playerSeen ? g_game.onEnemyHealth(oldHp, newHp) : newHp;
+}
+
+extern "C" int64_t __attribute__((used)) lwsm_onStuds(uintptr_t obj, int64_t oldStuds, int64_t newStuds) {
+    std::lock_guard<std::mutex> l(g_lock);
+    g_studEvents++;
+    if (obj != g_studsObject) {
+        uintptr_t known = followPointers(0x2B04970, {0x7C8, 0xA0, 0x98, 0x0, 0x8, 0x28, 0x930});
+        bool match = known && (known == obj + 0x28 || known == obj + 0x30);
+        // Without the pointer path: studs only ever go up in tens, so three such pickups on one counter identify it.
+        int64_t gain = newStuds - oldStuds;
+        if (!match && gain >= 10 && gain <= 10000 && gain % 10 == 0) {
+            if (g_studGuess != obj) { g_studGuess = obj; g_studGuessHits = 0; }
+            match = ++g_studGuessHits >= 3;
+        }
+        if (!match) return newStuds;
+        logLine("stud counter identified (%lld)", (long long)newStuds);
+        g_studsObject = obj;
+    }
+    g_studs = g_game.onStuds(oldStuds, newStuds);
+    return g_studs;
+}
+
+// Called with g_lock held. The game's own setter writes the same two fields.
+static bool spendStuds(int amount) {
+    int64_t v[2];
+    if (!g_studsObject || !peek(g_studsObject + 0x28, v) || v[0] != v[1] || v[0] != g_studs || g_studs < amount) return false;
+    v[0] = v[1] = g_studs - amount;
+    SIZE_T n = 0;
+    if (!WriteProcessMemory(GetCurrentProcess(), (void*)(g_studsObject + 0x28), v, sizeof v, &n) || n != sizeof v) return false;
+    g_studs = v[0];
+    return true;
+}
+
+// The hooked code jumps here. Every register and flag the game may still need is kept.
+extern "C" { extern void lwsm_healthStub(); extern void lwsm_studsStub(); void *lwsm_healthReturn, *lwsm_studsReturn; }
+#define SAVE_ALL                                                                                                      \
+    "pushfq\n push %rax\n push %rcx\n push %rdx\n push %r8\n push %r9\n push %r10\n push %r11\n push %rbp\n"           \
+    "mov %rsp, %rbp\n and $-16, %rsp\n sub $0x80, %rsp\n"                                                             \
+    "movups %xmm0, 0x20(%rsp)\n movups %xmm1, 0x30(%rsp)\n movups %xmm2, 0x40(%rsp)\n"                                \
+    "movups %xmm3, 0x50(%rsp)\n movups %xmm4, 0x60(%rsp)\n movups %xmm5, 0x70(%rsp)\n"
+#define RESTORE_ALL                                                                                                   \
+    "movups 0x20(%rsp), %xmm0\n movups 0x30(%rsp), %xmm1\n movups 0x40(%rsp), %xmm2\n"                                \
+    "movups 0x50(%rsp), %xmm3\n movups 0x60(%rsp), %xmm4\n movups 0x70(%rsp), %xmm5\n"                                \
+    "mov %rbp, %rsp\n pop %rbp\n pop %r11\n pop %r10\n pop %r9\n pop %r8\n pop %rdx\n pop %rcx\n"
+asm(".text\n.globl lwsm_healthStub\nlwsm_healthStub:\n" SAVE_ALL
+    // rsi = health object, edi = old value, eax = ebx = new value
+    "mov %rsi, %rcx\n mov %edi, %edx\n mov %eax, %r8d\n call lwsm_onHealth\n" RESTORE_ALL
+    "lea 8(%rsp), %rsp\n popfq\n"
+    "mov %eax, %ebx\n mov %eax, 0x48(%rsi)\n cmp %edi, %ebx\n jmp *lwsm_healthReturn(%rip)\n"
+    ".globl lwsm_studsStub\nlwsm_studsStub:\n" SAVE_ALL
+    // rbx = counter object, rdi = new value; the flags are tested right after the hook
+    "mov %rbx, %rcx\n mov 0x28(%rbx), %rdx\n mov %rdi, %r8\n call lwsm_onStuds\n mov %rax, %rdi\n" RESTORE_ALL
+    "pop %rax\n popfq\n mov %rdi, 0x30(%rbx)\n mov %rdi, 0x28(%rbx)\n jmp *lwsm_studsReturn(%rip)\n");
+
+struct Hook { const char* name; std::vector<uint8_t> pattern; int offset, length; void (*stub)(); void** back; int matches = 0; bool active = false; };
+static Hook g_hooks[] = {
+    // movsx eax,bl / mov [rsi+48],eax / cmp ebx,edi
+    {"health", {0x0F, 0xBE, 0xC3, 0x89, 0x46, 0x48, 0x3B, 0xDF}, 3, 5, lwsm_healthStub, &lwsm_healthReturn},
+    // mov [rbx+30],rdi / mov [rbx+28],rdi / jne
+    {"studs", {0x48, 0x89, 0x7B, 0x30, 0x48, 0x89, 0x7B, 0x28, 0x75}, 0, 8, lwsm_studsStub, &lwsm_studsReturn},
+};
+
+static uint8_t* allocNear(uint8_t* site) {
+    SYSTEM_INFO si; GetSystemInfo(&si);
+    uintptr_t step = si.dwAllocationGranularity, base = (uintptr_t)site & ~(step - 1);
+    for (uintptr_t d = step; d < 0x70000000; d += step)
+        for (uintptr_t at : {base - d, base + d})
+            if (void* p = VirtualAlloc((void*)at, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE)) return (uint8_t*)p;
+    return nullptr;
+}
+
+static void patchCode(uint8_t* site, const uint8_t* bytes, int n) {
+    // Stop the other threads so none of them runs a half-written instruction.
+    std::vector<HANDLE> stopped;
+    for (int attempt = 0; attempt < 50; attempt++) {
+        bool inside = false;
+        stopped.clear();
+        stopped.reserve(1024);
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        std::vector<DWORD> ids;
+        THREADENTRY32 te{}; te.dwSize = sizeof te;
+        for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+            if (te.th32OwnerProcessID == GetCurrentProcessId() && te.th32ThreadID != GetCurrentThreadId()) ids.push_back(te.th32ThreadID);
+        CloseHandle(snap);
+        if (ids.size() > stopped.capacity()) stopped.reserve(ids.size());
+        // No memory allocation between here and ResumeThread: a stopped thread may hold the heap lock.
+        for (DWORD id : ids) {
+            HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, id);
+            if (!h) continue;
+            if (SuspendThread(h) == (DWORD)-1) { CloseHandle(h); continue; }
+            stopped.push_back(h);
+            CONTEXT c; c.ContextFlags = CONTEXT_CONTROL;
+            if (GetThreadContext(h, &c) && c.Rip > (DWORD64)site && c.Rip < (DWORD64)site + n) inside = true;
+        }
+        if (!inside) {
+            DWORD old;
+            if (VirtualProtect(site, n, PAGE_EXECUTE_READWRITE, &old)) {
+                memcpy(site, bytes, n);
+                VirtualProtect(site, n, old, &old);
+                FlushInstructionCache(GetCurrentProcess(), site, n);
+            }
+        }
+        for (HANDLE h : stopped) { ResumeThread(h); CloseHandle(h); }
+        if (!inside) return;
+        Sleep(1);
+    }
+}
+
+static void installHooks() {
+    uint8_t* base = moduleBase();
+    auto* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+    wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    char name[MAX_PATH * 3] = "";  // file name only: the folder can contain the player's user name
+    WideCharToMultiByte(CP_UTF8, 0, wcsrchr(exe, L'\\') ? wcsrchr(exe, L'\\') + 1 : exe, -1, name, sizeof name, nullptr, nullptr);
+    logLine("Survival Mode loaded into %s, build stamp %08lX, image size %lX", name, nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage);
+    for (Hook& h : g_hooks) {
+        uint8_t* found = nullptr;
+        auto* sec = IMAGE_FIRST_SECTION(nt);
+        for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+            if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+            uint8_t *p = base + sec[i].VirtualAddress, *end = p + sec[i].Misc.VirtualSize;
+            while ((p = std::search(p, end, h.pattern.begin(), h.pattern.end())) != end) { found = p++; h.matches++; }
+        }
+        if (h.matches != 1) { logLine("%s: pattern matched %d times, feature is off", h.name, h.matches); continue; }
+        uint8_t* site = found + h.offset;
+        uint8_t* near_ = allocNear(site);
+        if (!near_) { logLine("%s: no memory near the game code, feature is off", h.name); continue; }
+        const uint8_t jumpAbs[6] = {0xFF, 0x25, 0, 0, 0, 0};
+        void* target = (void*)h.stub;
+        memcpy(near_, jumpAbs, 6); memcpy(near_ + 6, &target, 8);
+        *h.back = site + h.length;
+        uint8_t jump[16]; memset(jump, 0x90, sizeof jump);
+        int32_t rel = (int32_t)(near_ - (site + 5));
+        jump[0] = 0xE9; memcpy(jump + 1, &rel, 4);
+        patchCode(site, jump, h.length);
+        h.active = *site == 0xE9;
+        logLine("%s: hooked at +%llX (%s)", h.name, (unsigned long long)(site - base), h.active ? "ok" : "failed");
+    }
+}
+
+// ---------------------------------------------------------------- saving
+
+static void saveGame() {  // g_lock held
+    if (g_game.dirty && sm::writeFile(g_dir / L"save.txt", g_game.toText())) g_game.dirty = false;
+}
+
+// ---------------------------------------------------------------- overlay
+
+static ID3D11Device* g_device; static ID3D11DeviceContext* g_context; static HWND g_window;
+static WNDPROC g_oldProc; static std::atomic<bool> g_menuOpen{false};
+static std::map<std::string, ID3D11ShaderResourceView*> g_icons;
+
+static LRESULT CALLBACK windowProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    if (g_menuOpen) switch (m) {  // the menu reads input itself; the game shouldn't react underneath
+        case WM_INPUT: return DefWindowProcW(w, m, wp, lp);
+        case WM_KEYDOWN: case WM_KEYUP: case WM_CHAR: case WM_MOUSEMOVE: case WM_MOUSEWHEEL:
+        case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
+        case WM_MBUTTONDOWN: case WM_MBUTTONUP: return 0;
+    }
+    return IsWindowUnicode(w) ? CallWindowProcW(g_oldProc, w, m, wp, lp) : CallWindowProcA(g_oldProc, w, m, wp, lp);
+}
+
+static ID3D11ShaderResourceView* icon(const sm::ItemDef& d, int material) {
+    if (!d.custom) return nullptr;
+    std::string file = sm::iconName(d.id.substr(7), material);
+    auto it = g_icons.find(file);
+    if (it != g_icons.end()) return it->second;
+    ID3D11ShaderResourceView* view = nullptr;
+    std::string png = sm::readFile(g_dir / L"items" / file);
+    int w, h, n;
+    if (uint8_t* px = png.empty() ? nullptr : stbi_load_from_memory((const uint8_t*)png.data(), (int)png.size(), &w, &h, &n, 4)) {
+        D3D11_TEXTURE2D_DESC td{(UINT)w, (UINT)h, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+        D3D11_SUBRESOURCE_DATA data{px, (UINT)w * 4, 0};
+        ID3D11Texture2D* tex = nullptr;
+        if (SUCCEEDED(g_device->CreateTexture2D(&td, &data, &tex))) { g_device->CreateShaderResourceView(tex, nullptr, &view); tex->Release(); }
+        stbi_image_free(px);
+    }
+    return g_icons[file] = view;
+}
+
+static void drawIcon(const sm::ItemDef& d, int material, float size) {
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float* c = sm::kMaterials[material].rgb;
+    ImU32 col = ImGui::GetColorU32(ImVec4(c[0], c[1], c[2], 1)), dark = ImGui::GetColorU32(ImVec4(c[0] * .55f, c[1] * .55f, c[2] * .55f, 1));
+    auto box = [&](float x0, float y0, float x1, float y1, ImU32 k) { dl->AddRectFilled({p.x + x0 * size, p.y + y0 * size}, {p.x + x1 * size, p.y + y1 * size}, k, size * .08f); };
+    if (auto* t = icon(d, material)) {
+        dl->AddRectFilled(p, {p.x + size, p.y + size}, 0x30FFFFFF, size * .1f);
+        dl->AddImage((ImTextureID)t, p, {p.x + size, p.y + size});
+    }
+    else if (d.slot == sm::HEAD) { box(.15f, .2f, .85f, .75f, col); box(.3f, .45f, .7f, .75f, dark); }
+    else if (d.slot == sm::TORSO) { box(.05f, .15f, .95f, .4f, dark); box(.2f, .15f, .8f, .9f, col); }
+    else if (d.slot == sm::LEGS) { box(.2f, .1f, .8f, .35f, dark); box(.2f, .3f, .46f, .92f, col); box(.54f, .3f, .8f, .92f, col); }
+    else if (d.id == "hammer") { box(.44f, .3f, .56f, .95f, dark); box(.15f, .08f, .85f, .42f, col); }
+    else { box(.43f, .05f, .57f, .68f, col); box(.28f, .64f, .72f, .73f, dark); box(.45f, .73f, .55f, .95f, dark); }
+    ImGui::Dummy({size, size});
+}
+
+static void durabilityBar(const sm::Owned& o, float width) {
+    float f = (float)o.durability / sm::statsFor(*g_game.def(o.def), o.material).durability;
+    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, f > .5f ? ImVec4(.3f, .75f, .3f, 1) : f > .2f ? ImVec4(.9f, .7f, .15f, 1) : ImVec4(.85f, .25f, .2f, 1));
+    ImGui::ProgressBar(f, {width, 8}, "");
+    ImGui::PopStyleColor();
+}
+
+static std::string statText(const sm::ItemDef& d, int m) {
+    sm::Stats s = sm::statsFor(d, m);
+    return (d.slot == sm::WEAPON ? "+" + std::to_string(s.power) + "% damage dealt, " : "-" + std::to_string(s.power) + "% damage taken, ") +
+           std::to_string(s.durability) + " durability";
+}
+
+static void drawMenu() {
+    ImGuiIO& io = ImGui::GetIO();
+    ImGui::SetNextWindowPos({io.DisplaySize.x / 2, io.DisplaySize.y / 2}, ImGuiCond_Appearing, {.5f, .5f});
+    ImGui::SetNextWindowSize({std::min(680.f, io.DisplaySize.x * .9f), std::min(560.f, io.DisplaySize.y * .9f)}, ImGuiCond_Appearing);
+    bool open = true;
+    ImGui::Begin("Survival Mode", &open, ImGuiWindowFlags_NoCollapse);
+    bool on = g_game.enabled;
+    if (ImGui::Checkbox("Survival Mode is on", &on)) g_game.setEnabled(on);
+    ImGui::SameLine(0, 30);
+    if (g_studs >= 0) ImGui::Text("Studs: %lld", (long long)g_studs); else ImGui::TextDisabled("Pick up a few studs to use the workshop");
+    ImGui::TextDisabled("Armor %d%% less damage   Weapon +%d%% damage", g_game.protection(), g_game.weaponBonus());
+    if (ImGui::BeginTabBar("tabs")) {
+        if (ImGui::BeginTabItem("My gear")) {
+            ImGui::BeginChild("list");
+            if (g_game.bag.empty()) ImGui::TextWrapped("Nothing here yet. Buy something in the Workshop.");
+            for (int i = 0; i < (int)g_game.bag.size(); i++) {
+                sm::Owned& o = g_game.bag[i];
+                const sm::ItemDef& d = *g_game.def(o.def);
+                bool worn = g_game.equipped[d.slot] == i;
+                ImGui::PushID(i);
+                drawIcon(d, o.material, 48); ImGui::SameLine();
+                ImGui::BeginGroup();
+                ImGui::Text("%s%s", g_game.label(o).c_str(), worn ? "  (equipped)" : "");
+                ImGui::TextDisabled("%s", statText(d, o.material).c_str());
+                durabilityBar(o, 220);
+                ImGui::EndGroup();
+                ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 270));
+                if (ImGui::Button(worn ? "Take off" : "Equip", {80, 0})) { if (worn) g_game.unequip(d.slot); else g_game.equip(i); }
+                int cost = g_game.repairPrice(o);
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!cost || g_studs < cost);
+                char label[40]; snprintf(label, sizeof label, cost ? "Repair (%d)" : "Full", cost);
+                if (ImGui::Button(label, {130, 0}) && spendStuds(cost)) { o.durability = sm::statsFor(d, o.material).durability; g_game.dirty = true; }
+                ImGui::EndDisabled();
+                ImGui::PopID();
+                ImGui::Separator();
+            }
+            ImGui::EndChild(); ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Workshop")) {
+            static int mat = 0;
+            for (int m = 0; m < sm::kMaterialCount; m++) { if (m) ImGui::SameLine(); if (ImGui::RadioButton(sm::kMaterials[m].name, mat == m)) mat = m; }
+            ImGui::TextDisabled("%s", sm::kMaterials[mat].effect);
+            ImGui::BeginChild("shop");
+            for (size_t i = 0; i < g_game.defs.size(); i++) {
+                const sm::ItemDef& d = g_game.defs[i];
+                ImGui::PushID((int)i);
+                drawIcon(d, mat, 48); ImGui::SameLine();
+                ImGui::BeginGroup();
+                ImGui::Text("%s %s", sm::kMaterials[mat].name, d.name.c_str());
+                ImGui::TextDisabled("%s", statText(d, mat).c_str());
+                ImGui::EndGroup();
+                ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 150));
+                int cost = sm::statsFor(d, mat).price;
+                ImGui::BeginDisabled(g_studs < cost);
+                char label[40]; snprintf(label, sizeof label, "Buy (%d)", cost);
+                if (ImGui::Button(label, {120, 0}) && spendStuds(cost)) g_game.add(d, mat);
+                ImGui::EndDisabled();
+                ImGui::PopID();
+                ImGui::Separator();
+            }
+            ImGui::EndChild(); ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Status")) {
+            auto row = [](const char* what, bool ok, const char* yes, const char* no) {
+                ImGui::TextColored(ok ? ImVec4(.4f, .9f, .4f, 1) : ImVec4(1, .7f, .2f, 1), "%s: %s", what, ok ? yes : no);
+            };
+            row("Health code", g_hooks[0].active, "found", "not found in this game version, so armor and weapons do nothing");
+            row("Stud code", g_hooks[1].active, "found", "not found in this game version, so the workshop can't charge you");
+            row("Your character", g_playerSeen != 0, "recognised", "not recognised yet, take some damage once");
+            row("Stud counter", g_studsObject != 0, "recognised", "not recognised yet, pick up a few studs");
+            ImGui::TextDisabled("Health changes seen: %d   Stud changes seen: %d", g_healthEvents, g_studEvents);
+            ImGui::Spacing();
+            ImGui::TextWrapped("If something here stays orange, open Survival Forge and press \"Save problem report\".");
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+    ImGui::End();
+    if (!open) g_menuOpen = false;
+}
+
+static void drawHud(double now) {
+    static std::string toast; static double until = 0;
+    if (!g_game.messages.empty() && now >= until) { toast = g_game.messages.front(); g_game.messages.erase(g_game.messages.begin()); until = now + (g_game.messages.empty() ? 3 : 1.2); }
+    ImVec2 size = ImGui::GetIO().DisplaySize;
+    const int flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+    if (now < until) {
+        ImGui::SetNextWindowPos({size.x / 2, size.y * .2f}, 0, {.5f, .5f}); ImGui::SetNextWindowBgAlpha(.7f);
+        ImGui::Begin("##toast", nullptr, flags); ImGui::TextUnformatted(toast.c_str()); ImGui::End();
+    } else if (now < 15 && !g_game.enabled) {
+        ImGui::SetNextWindowPos({size.x / 2, size.y * .2f}, 0, {.5f, .5f}); ImGui::SetNextWindowBgAlpha(.7f);
+        ImGui::Begin("##hint", nullptr, flags); ImGui::TextUnformatted("Press F8 for Survival Mode"); ImGui::End();
+    }
+    if (!g_game.enabled) return;
+    ImGui::SetNextWindowPos({16, size.y - 16}, 0, {0, 1}); ImGui::SetNextWindowBgAlpha(.45f);
+    ImGui::Begin("##hud", nullptr, flags);
+    for (int s = 0; s < sm::SLOT_COUNT; s++) {
+        if (s) ImGui::SameLine();
+        ImGui::BeginGroup();
+        int i = g_game.equipped[s];
+        if (i >= 0) { drawIcon(*g_game.def(g_game.bag[i].def), g_game.bag[i].material, 40); durabilityBar(g_game.bag[i], 40); }
+        else { ImVec2 p = ImGui::GetCursorScreenPos(); ImGui::GetWindowDrawList()->AddRect(p, {p.x + 40, p.y + 40}, 0x50FFFFFF, 4); ImGui::Dummy({40, 40}); ImGui::Dummy({40, 8}); }
+        ImGui::EndGroup();
+    }
+    ImGui::End();
+}
+
+static void readInput() {
+    ImGuiIO& io = ImGui::GetIO();
+    RECT r; GetClientRect(g_window, &r);
+    io.DisplaySize = {(float)std::max<LONG>(r.right, 1), (float)std::max<LONG>(r.bottom, 1)};
+    static LARGE_INTEGER freq, last; LARGE_INTEGER t;
+    if (!freq.QuadPart) { QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&last); }
+    QueryPerformanceCounter(&t);
+    io.DeltaTime = std::clamp((float)((double)(t.QuadPart - last.QuadPart) / freq.QuadPart), 0.0001f, 0.25f); last = t;
+    bool focused = GetForegroundWindow() == g_window;
+    auto down = [&](int vk) { return focused && (GetAsyncKeyState(vk) & 0x8000); };
+    static bool wasF8; bool f8 = down(VK_F8);
+    if (f8 && !wasF8) g_menuOpen = !g_menuOpen;
+    wasF8 = f8;
+    io.MouseDrawCursor = g_menuOpen;
+    if (!g_menuOpen) { io.AddMousePosEvent(-FLT_MAX, -FLT_MAX); return; }
+    ClipCursor(nullptr);
+    POINT p; GetCursorPos(&p); ScreenToClient(g_window, &p);
+    io.AddMousePosEvent((float)p.x, (float)p.y);
+    io.AddMouseButtonEvent(0, down(VK_LBUTTON));
+    const struct { int vk; ImGuiKey key; } keys[] = {{VK_UP, ImGuiKey_UpArrow}, {VK_DOWN, ImGuiKey_DownArrow}, {VK_LEFT, ImGuiKey_LeftArrow}, {VK_RIGHT, ImGuiKey_RightArrow},
+        {VK_RETURN, ImGuiKey_Enter}, {VK_SPACE, ImGuiKey_Space}, {VK_ESCAPE, ImGuiKey_Escape}, {VK_TAB, ImGuiKey_Tab}, {VK_PRIOR, ImGuiKey_PageUp}, {VK_NEXT, ImGuiKey_PageDown}};
+    for (auto& k : keys) io.AddKeyEvent(k.key, down(k.vk));
+}
+
+static void drawFrame(IDXGISwapChain* chain) {
+    static bool first = true;
+    if (first) {
+        first = false;
+        installHooks();
+        std::lock_guard<std::mutex> l(g_lock);
+        auto custom = sm::loadItems(g_dir / L"items");
+        g_game.defs.insert(g_game.defs.end(), custom.begin(), custom.end());
+        g_game.fromText(sm::readFile(g_dir / L"save.txt"));
+        srand(GetTickCount());
+        logLine("%zu custom items, %zu items owned", custom.size(), g_game.bag.size());
+    }
+    ID3D11Device* dev = nullptr;
+    if (FAILED(chain->GetDevice(__uuidof(ID3D11Device), (void**)&dev))) return;
+    if (dev != g_device) {
+        DXGI_SWAP_CHAIN_DESC sd; chain->GetDesc(&sd);
+        if (g_device) { for (auto& i : g_icons) if (i.second) i.second->Release(); g_icons.clear(); ImGui_ImplDX11_Shutdown(); g_context->Release(); g_device->Release(); }
+        else {
+            ImGui::CreateContext();
+            ImGui::GetIO().IniFilename = nullptr;
+            ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+            ImGui::StyleColorsDark();
+            ImGui::GetStyle().WindowRounding = 8; ImGui::GetStyle().FrameRounding = 4;
+            ImFontConfig fc; fc.SizePixels = 17; ImGui::GetIO().Fonts->AddFontDefault(&fc);
+        }
+        g_device = dev; g_device->AddRef(); g_device->GetImmediateContext(&g_context);
+        ImGui_ImplDX11_Init(g_device, g_context);
+        if (sd.OutputWindow != g_window) {
+            g_window = sd.OutputWindow;
+            g_oldProc = (WNDPROC)(IsWindowUnicode(g_window) ? SetWindowLongPtrW(g_window, GWLP_WNDPROC, (LONG_PTR)windowProc) : SetWindowLongPtrA(g_window, GWLP_WNDPROC, (LONG_PTR)windowProc));
+        }
+        logLine("overlay ready");
+    }
+    dev->Release();
+    ID3D11Texture2D* back = nullptr; ID3D11RenderTargetView* view = nullptr;
+    if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&back))) return;
+    g_device->CreateRenderTargetView(back, nullptr, &view); back->Release();
+    if (!view) return;
+    readInput();
+    ImGui_ImplDX11_NewFrame();
+    ImGui::NewFrame();
+    {
+        std::lock_guard<std::mutex> l(g_lock);
+        double now = ImGui::GetTime();
+        static double nextTick = 1;
+        if (now >= nextTick) { nextTick = now + 1; g_game.tickSecond(); saveGame(); }
+        drawHud(now);
+        if (g_menuOpen) drawMenu();
+    }
+    ImGui::Render();
+    ID3D11RenderTargetView* oldViews[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {}; ID3D11DepthStencilView* oldDepth = nullptr;
+    g_context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oldViews, &oldDepth);
+    g_context->OMSetRenderTargets(1, &view, nullptr);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    g_context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oldViews, oldDepth);
+    for (auto* v : oldViews) if (v) v->Release();
+    if (oldDepth) oldDepth->Release();
+    view->Release();
+}
+
+typedef HRESULT(STDMETHODCALLTYPE* PresentFn)(IDXGISwapChain*, UINT, UINT);
+static PresentFn g_present;
+static HRESULT STDMETHODCALLTYPE hookedPresent(IDXGISwapChain* chain, UINT sync, UINT flags) {
+    static thread_local bool busy = false;
+    if (!busy && !(flags & DXGI_PRESENT_TEST)) { busy = true; drawFrame(chain); busy = false; }
+    return g_present(chain, sync, flags);
+}
+
+// ---------------------------------------------------------------- standing in for d3d11.dll
+
+static FARPROC real(const char* name) {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        wchar_t path[MAX_PATH]; GetSystemDirectoryW(path, MAX_PATH); wcscat(path, L"\\d3d11.dll");
+        g_real = LoadLibraryW(path);
+    });
+    return g_real ? GetProcAddress(g_real, name) : nullptr;
+}
+
+// Every swap chain shares one table of functions, so replacing Present on a throwaway one covers the game's too.
+static void hookPresent() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        HWND w = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 8, 8, nullptr, nullptr, nullptr, nullptr);
+        DXGI_SWAP_CHAIN_DESC sd{};
+        sd.BufferDesc.Width = sd.BufferDesc.Height = 8; sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.BufferCount = 1; sd.OutputWindow = w; sd.Windowed = TRUE;
+        IDXGISwapChain* chain = nullptr; ID3D11Device* dev = nullptr;
+        auto create = (PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)real("D3D11CreateDeviceAndSwapChain");
+        HRESULT hr = create(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd, &chain, &dev, nullptr, nullptr);
+        if (SUCCEEDED(hr)) {
+            void** table = *(void***)chain; DWORD old;
+            if (VirtualProtect(&table[8], sizeof(void*), PAGE_READWRITE, &old)) {
+                g_present = (PresentFn)table[8];
+                InterlockedExchangePointer(&table[8], (void*)hookedPresent);
+                VirtualProtect(&table[8], sizeof(void*), old, &old);
+            }
+            chain->Release(); dev->Release();
+        } else logLine("could not attach to Direct3D (%08lX)", hr);
+        DestroyWindow(w);
+    });
+}
+
+static bool inGame() {
+    wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH);
+    return wcsstr(_wcslwr(p), L"lego_worlds") != nullptr;
+}
+
+extern "C" HRESULT WINAPI Proxy_D3D11CreateDevice(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE s, UINT f, const D3D_FEATURE_LEVEL* l, UINT n, UINT v, ID3D11Device** d, D3D_FEATURE_LEVEL* o, ID3D11DeviceContext** c) {
+    auto fn = (PFN_D3D11_CREATE_DEVICE)real("D3D11CreateDevice");
+    if (!fn) return E_FAIL;
+    HRESULT hr = fn(a, t, s, f, l, n, v, d, o, c);
+    if (SUCCEEDED(hr) && d && inGame()) hookPresent();
+    return hr;
+}
+extern "C" HRESULT WINAPI Proxy_D3D11CreateDeviceAndSwapChain(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE s, UINT f, const D3D_FEATURE_LEVEL* l, UINT n, UINT v, const DXGI_SWAP_CHAIN_DESC* sd, IDXGISwapChain** sc, ID3D11Device** d, D3D_FEATURE_LEVEL* o, ID3D11DeviceContext** c) {
+    auto fn = (PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)real("D3D11CreateDeviceAndSwapChain");
+    if (!fn) return E_FAIL;
+    HRESULT hr = fn(a, t, s, f, l, n, v, sd, sc, d, o, c);
+    if (SUCCEEDED(hr) && d && inGame()) hookPresent();
+    return hr;
+}
+// The rest are passed through untouched. None takes more than ten arguments, and all are integers or pointers.
+#define FORWARD(name)                                                                                                             \
+    extern "C" UINT_PTR WINAPI Proxy_##name(UINT_PTR a, UINT_PTR b, UINT_PTR c, UINT_PTR d, UINT_PTR e, UINT_PTR f, UINT_PTR g, UINT_PTR h, UINT_PTR i, UINT_PTR j) { \
+        auto fn = (UINT_PTR(WINAPI*)(UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR))real(#name); \
+        return fn ? fn(a, b, c, d, e, f, g, h, i, j) : (UINT_PTR)(UINT)E_NOTIMPL;                                                  \
+    }
+FORWARD(D3D11On12CreateDevice)
+FORWARD(D3D11CoreCreateDevice)
+FORWARD(D3D11CoreCreateLayeredDevice)
+FORWARD(D3D11CoreGetLayeredDeviceSize)
+FORWARD(D3D11CoreRegisterLayers)
+FORWARD(CreateDirect3D11DeviceFromDXGIDevice)
+FORWARD(CreateDirect3D11SurfaceFromDXGISurface)
+
+BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_self = self;
+        DisableThreadLibraryCalls(self);
+        wchar_t p[MAX_PATH]; GetModuleFileNameW(self, p, MAX_PATH);
+        g_dir = sm::fs::path(p).parent_path() / L"SurvivalMode";
+        CreateDirectoryW(g_dir.c_str(), nullptr);
+    }
+    return TRUE;
+}
