@@ -354,27 +354,10 @@ inline content::NewCharacter survivor(const content::Catalog& c) {
     n.id = "survivor"; n.name = "Survivor"; n.price = 0; n.spawns = false; return n;
 }
 
-// The pictures of the game's own menus, so the in-game mod can tell which tool is out.
 inline std::string stampOf(const fs::path& game, const char* version) {  // changes when the game's files do
     std::string stamp = version; std::error_code ec; std::vector<std::string> sizes; for (fs::directory_iterator it(game, ec), end; !ec && it != end; it.increment(ec)) { std::string n = content::upper(content::Files::name8(it->path())); std::error_code e2; if (content::ends(n, ".DAT") && !content::Files::isOurs(it->path())) sizes.push_back(n + ":" + std::to_string(it->file_size(e2))); }
     std::sort(sizes.begin(), sizes.end()); for (auto& s : sizes) stamp += " " + s;
     return stamp;
-}
-inline void writePictures(const World& w, const fs::path& game, const Progress& say) {
-    std::string stamp = stampOf(game, "# 3");
-    std::string old = sm::readFile(modDir(game) / "pictures.txt"); if (old.compare(0, stamp.size() + 1, stamp + "\n") == 0) return;
-    std::string o = stamp + "\n"; int n = 0;
-    for (auto& f : w.files.names) {
-        if (w.materialPictures.count(f) || (f.find("ICONS\\HUD\\") == f.npos && f.compare(0, 4, "GUI\\")) || (!content::ends(f, ".TEX") && !content::ends(f, ".TSH"))) continue;
-        if (n++ % 50 == 0) say("Learning the game's menu pictures (" + std::to_string(n) + ")");
-        try {
-            content::Bytes b = w.files.read(f); static const char dds[] = "DDS "; auto it = std::search(b.begin(), b.end(), dds, dds + 4); if (it == b.end()) continue;
-            size_t at = size_t(it - b.begin()), p = at + 128; tex::Dds d; if (!tex::describe(b.data() + at, b.size() - at, d)) continue;
-            std::string name = content::stem(f); for (char& c : name) c = c == ' ' ? '_' : char(tolower(uint8_t(c)));
-            for (int m = 0; m < std::min(3, d.mips); m++) { int mw = std::max(1, d.w >> m), mh = std::max(1, d.h >> m); size_t row = size_t(std::max(1, (mw + 3) / 4)) * (d.dxt1 ? 8 : 16), len = row * size_t(std::max(1, (mh + 3) / 4)); if (row < 64 || p + len > b.size()) break; char h[24]; snprintf(h, sizeof h, "%llx ", (unsigned long long)models::fingerprint(uint32_t(mw), uint32_t(mh), &b[p])); o += h + name + "\n"; p += len; }
-        } catch (std::exception&) {}
-    }
-    sm::writeFile(modDir(game) / "pictures.txt", o);
 }
 
 // A weapon in a character's hand is "item:<item>|<material>". This names the model built for it.
@@ -412,7 +395,7 @@ inline void writeGear(const World& w, const fs::path& game, const content::Templ
 inline void removePatch(const fs::path& game) { for (auto& p : content::Files::patches(game)) if (content::Files::isOurs(p.second)) { std::error_code ec; fs::remove(p.second, ec); if (ec) throw content::Problem("Windows wouldn't let me replace the mod's files. Close LEGO Worlds and try again."); } }
 
 // Builds everything again from what's in the SurvivalMode folder.
-inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const Progress& say) {
+inline Report rebuild(const fs::path& game, const World& w, const Progress& say) {
     Report rep; rep.notes = w.notes; const fs::path mod = modDir(game); std::error_code ec; fs::create_directories(mod / "models", ec); fs::create_directories(mod / "characters", ec); fs::create_directories(mod / "parts", ec);
     if (!fs::exists(mod / "characters" / "survivor.txt")) sm::writeFile(mod / "characters" / "survivor.txt", content::toText(survivor(w.catalog)));
     auto people = loadCharacters(game); std::stable_partition(people.begin(), people.end(), [](auto& c) { return c.id == "survivor"; });
@@ -506,8 +489,9 @@ inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const
         for (auto& k : who) lookOf(k.first, s.piece, s.pool, k.second); }
     sm::writeFile(mod / "owners.txt", owners);
 
-    writePictures(w, game, say); sm::writeFile(mod / "materials.txt", sm::materialsToText(w.materials, w.biomes)); say("Building the new game files");
-    content::Builder b(w.files, w.catalog, built, fresh); content::Result r = b.build(people, {noFlying}); sm::writeFile(mod / "standins.txt", standins + r.places);
+    { std::error_code none; for (const char* old : {"pictures.txt", "tools.txt"}) fs::remove(mod / old, none); }  // from before the mod asked the game which tool is out
+    sm::writeFile(mod / "materials.txt", sm::materialsToText(w.materials, w.biomes)); say("Building the new game files");
+    content::Builder b(w.files, w.catalog, built, fresh); content::Result r = b.build(people); sm::writeFile(mod / "standins.txt", standins + r.places);
     for (auto& n : r.notes) rep.notes.push_back(n);
     rep.characters = r.added.size(); rep.items = r.items; content::Bytes data = r.files.build(content::Files::kTitle);
     say("Writing the new game files"); fs::path tmp = mod / "patch.tmp"; if (!sm::writeFile(tmp, std::string(data.begin(), data.end()))) throw content::Problem("Windows wouldn't let me write to the game folder.");

@@ -22,9 +22,8 @@ enum Slot { HEAD, TORSO, LEGS, WEAPON, BUILD, PAINT, LANDSCAPE, DISCOVER, COPY, 
 inline constexpr int GEAR_SLOTS = BUILD, TOOL_COUNT = SLOT_COUNT - BUILD;  // worn gear first, then the game's tools
 inline const char* const kSlotIds[SLOT_COUNT] = {"head", "torso", "legs", "weapon", "build", "paint", "landscape", "discover", "copy"};
 inline const char* const kSlotNames[SLOT_COUNT] = {"Head", "Torso", "Legs", "Weapon", "Build tool", "Paint tool", "Landscape tool", "Discovery tool", "Copy tool"};
-inline constexpr float kToolSeconds[TOOL_COUNT] = {0.25f, 0.25f, 0.6f, 0.8f, 2.0f};  // time one use takes, before material
+inline constexpr float kToolSeconds[TOOL_COUNT] = {0.25f, 0.25f, 0.3f, 0.8f, 2.0f};  // time between two uses while the button is held, before material
 
-enum Action { PLACE, REMOVE, CLONE };
 enum Cause { BY_TOOL, BY_HAND, BY_FORCE, BY_UNDO };  // what changed the ground: a building tool, a spade or pickaxe, a blast or vehicle, or taking a change back
 
 struct ItemDef {
@@ -227,7 +226,7 @@ struct Survival {
     int lastDug = -1, lastLaid = -1;  // the materials last collected and last built with
     std::vector<std::string> messages;  // drained by the overlay
     bool dirty = false;
-    double takenCarry = 0, dealtCarry = 0, studCarry = 0, nextWear = 0, nextRefusal = 0;
+    double takenCarry = 0, dealtCarry = 0, studCarry = 0, nextWear = 0, nextToolWear = 0, nextRefusal = 0;
     int mendClock = 0; unsigned clock = 0;
 
     const ItemDef* def(const std::string& id) const {
@@ -390,6 +389,7 @@ struct Survival {
             if (laid[i]) gain(int(i), -int64_t(laid[i]));
         }
         if (refused >= 0) { lastLaid = refused; if (now >= nextRefusal) { nextRefusal = now + 2; messages.push_back("Out of " + gMaterials[(size_t)refused].name + " bricks"); } }
+        if (cause == BY_TOOL && tool >= BUILD && (main >= 0 || std::any_of(laid.begin(), laid.end(), [](int n) { return n > 0; }))) wearTool(tool, now, roll1000 / 10);
         if (main < 0 || cause == BY_UNDO) return;
         lastDug = main;
         if (cause == BY_HAND && now >= nextWear) { nextWear = now + .5; wear(WEAPON, 1); }
@@ -430,23 +430,20 @@ struct Survival {
         messages.push_back("You found a " + label(o) + "!"); discover(kind);
     }
 
-    // A tool is about to be used. Returns false, with the reason, if it can't be. Bricks are counted when the ground changes.
-    bool useTool(int slot, Action action, int roll100, std::string& why) {
-        if (!enabled) return true;
-        int i = equipped[slot];
-        if (i < 0) { why = std::string("You need a ") + kSlotNames[slot] + " (F8, Workshop)"; return false; }
-        const Material& m = madeOf(i);
-        if (slot == DISCOVER) {
-            if (action == CLONE) { why = "Pick things up instead of copying them"; return false; }
-            if (action == PLACE && carried < 1) { why = "You aren't carrying anything to place"; return false; }
-            if (action == REMOVE && carried >= kMaxCarried) { why = "Your hands are full"; return false; }
-            carried += action == PLACE ? -1 : 1;
-        }
-        dirty = true;
-        if (roll100 >= 100 - m.has(BLOCK) - m.has(CRIT)) return true;  // some materials don't always wear
-        wear(slot, 1);
-        return true;
+    // The game's tools. Bricks are counted when the ground changes, and that is what wears out the tools that change it.
+    bool hasTool(int slot, std::string& why) const {
+        if (!enabled || equipped[slot] >= 0) return true;
+        why = std::string("You need a ") + kSlotNames[slot] + " (F8, Workshop)"; return false;
     }
+    void wearTool(int slot, double now, int roll100) {
+        if (!enabled || equipped[slot] < 0 || now < nextToolWear) return;
+        nextToolWear = now + .35; dirty = true; const Material& m = madeOf(equipped[slot]);
+        if (roll100 < 100 - m.has(BLOCK) - m.has(CRIT)) wear(slot, 1);  // some materials don't always wear
+    }
+    // Things from the Discovery Tool: only what was picked up in the world can be put down.
+    bool canPlace(std::string& why) const { if (!hasTool(DISCOVER, why)) return false; if (enabled && carried < 1) { why = "You aren't carrying anything to place. Pick something up first"; return false; } return true; }
+    bool canPickUp(std::string& why) const { if (!hasTool(DISCOVER, why)) return false; if (enabled && carried >= kMaxCarried) { why = "Your hands are full"; return false; } return true; }
+    void moved(bool up, double now, int roll100) { if (!enabled) return; carried = std::clamp(carried + (up ? 1 : -1), 0, kMaxCarried); dirty = true; wearTool(DISCOVER, now, roll100); }
     double toolDelay(int slot) const {
         int i = equipped[slot];
         return i < 0 ? 0 : kToolSeconds[slot - BUILD] * 100.0 / statsFor(*def(bag[i].def), bag[i].material).power;

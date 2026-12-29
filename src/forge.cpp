@@ -347,9 +347,9 @@ static void startJob(bool build, const std::string& done, const path& reportTo =
     if (busy()) { g_again = g_again || build; return; }
     if (g_job.worker.joinable()) g_job.worker.join();
     g_job.running = true; g_job.finished = false; g_job.error.clear(); g_job.done = done; g_job.built = build; g_job.step = "Starting";
-    g_job.worker = std::thread([build, reportTo, report, game = g_game, fly = g_noFlying] {
+    g_job.worker = std::thread([build, reportTo, report, game = g_game] {
         auto step = [](const std::string& s) { std::lock_guard<std::mutex> l(g_job.lock); g_job.step = s; };
-        try { if (!g_world) g_world = openWorld(game, step); if (build) g_job.report = rebuild(game, *g_world, fly, step); if (!reportTo.empty() && !sm::writeFile(reportTo, report + checkEverything(*g_world, step))) g_job.error = "Couldn't save the report there."; } catch (std::exception& e) { g_job.error = e.what(); }
+        try { if (!g_world) g_world = openWorld(game, step); if (build) g_job.report = rebuild(game, *g_world, step); if (!reportTo.empty() && !sm::writeFile(reportTo, report + checkEverything(*g_world, step))) g_job.error = "Couldn't save the report there."; } catch (std::exception& e) { g_job.error = e.what(); }
         g_job.finished = true;
     });
 }
@@ -577,7 +577,7 @@ static void installTab() {
         ImGui::BeginDisabled(!installed());
         if (ImGui::Button("Uninstall", {200, 44})) uninstall();
         ImGui::EndDisabled();
-        if (ImGui::Checkbox("Take flying out of the game", &g_noFlying)) { saveSettings(); if (installed()) startJob(true, g_noFlying ? "Characters no longer fly." : "Flying is back."); }
+        if (ImGui::Checkbox("Take flying out of the game", &g_noFlying)) { saveSettings(); say(g_noFlying ? "You no longer fly, from the next time the game starts." : "Flying is back, from the next time the game starts."); }
         ImGui::EndDisabled();
     }
     ImGui::Spacing(); ImGui::BeginDisabled(busy());

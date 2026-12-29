@@ -12,7 +12,7 @@
 #include "../src/models.h"
 #include "../src/rig.h"
 #include "../src/rules.h"
-#include "fake_items.h"
+#include "fake_tools.h"
 #include "fake_overlay.h"
 
 static char bigData[0x2C00000];  // makes the published pointer offsets land inside this program
@@ -37,8 +37,12 @@ static int failed;
 
 // On its own, so the import table is read again for each picture, as the game does.
 [[gnu::noinline]] static void messages() { MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m); }
+// Runs out of stack. It touches what is well below first, because wine leaves only one page to report it in. Real Windows keeps what
+// the mod asks for. Through a pointer, so that the compiler doesn't make it a loop.
+static int deeper(int n); static int (*volatile again)(int) = deeper;
+[[gnu::noinline]] static int deeper(int n) { volatile char here[8]; volatile char* below = (volatile char*)(uintptr_t(here) - 0x3000); *below = char(n); const int r = again(n + 1); return r + here[1]; }
 int main(int argc, char** argv) {
-    bool unknownVersion = argc > 1 && !strcmp(argv[1], "unknown-version"), interactive = argc > 1 && !strcmp(argv[1], "show"), stress = argc > 1 && !strcmp(argv[1], "loading"), crashes = argc > 1 && !strcmp(argv[1], "crash"), overlaid = argc > 1 && !strncmp(argv[1], "overlay", 7), endless = argc > 1 && !strcmp(argv[1], "endless");
+    bool unknownVersion = argc > 1 && !strcmp(argv[1], "unknown-version"), interactive = argc > 1 && !strcmp(argv[1], "show"), stress = argc > 1 && !strcmp(argv[1], "loading"), crashes = argc > 1 && !strcmp(argv[1], "crash"), overlaid = argc > 1 && !strncmp(argv[1], "overlay", 7), tools = argc > 1 && !strcmp(argv[1], "tools"), endless = argc > 1 && !strcmp(argv[1], "endless");
     const bool ownWay = !unknownVersion && !(argc > 1 && !strcmp(argv[1], "overlay-unknown"));  // the place where the game shows pictures is known
     char* base = (char*)GetModuleHandleW(nullptr);
     if (!(bigData < base + 0x2AB3750 && base + 0x2B04978 < bigData + sizeof bigData)) { printf("layout\n"); return 2; }
@@ -47,15 +51,15 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x3B\xDF", 2)) memcpy(p + i, "\x39\xFB", 2);
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x48\x89\x7B\x30\x48\x89\x7B\x28", 8)) memcpy(p + i, "\x48\x89\x7B\x28\x48\x89\x7B\x30", 8);
     }
-    fake::build(); fake::buildItems(); if (unknownVersion) { fake::image[0x1161D10 + 5] ^= 1; fake::image[0x1390840 + 12] ^= 1; }
+    fake::build(); fake::buildItems(); fake::buildTools(); if (unknownVersion) { fake::image[0x1161D10 + 5] ^= 1; fake::image[0x1390840 + 12] ^= 1; }
     if (!ownWay) fake::image[0xA9670 + 10] ^= 1;
     uint8_t* before = (uint8_t*)malloc(0x1200000); memcpy(before, fake::image, 0x1200000);
-    // What Forge leaves in the SurvivalMode folder: a new shape for the helmet and the menu pictures of this "game".
+    // What Forge leaves in the SurvivalMode folder: a new shape for the helmet.
     std::vector<gsc::Stream> streams{{{{0, 6, 0}}, 8}, {{{1, 8, 0}, {2, 9, 4}, {5, 5, 8}}, 12}};
     auto quad = [](float x0, float x1) { gsc::Mesh m; for (int i = 0; i < 4; i++) m.verts.push_back({{i & 1 ? x1 : x0, i & 2 ? .9f : .5f, 0}, {0, 0, 1}, float(i & 1), float(i >> 1)}); m.idx = {0, 1, 2, 2, 1, 3}; return m; };
     models::Mesh native = models::pack(quad(-.9f, -.5f), streams), swapped = models::pack(quad(.5f, .9f), streams);
-    tex::Image grey; grey.w = grey.h = 64; grey.px.assign(64 * 64 * 4, 200); tex::Image pic = grey; for (size_t i = 0; i < pic.px.size(); i++) pic.px[i] = uint8_t(i * 7);
-    uint8_t mk[16]; models::mark(7, mk); tex::Bytes armorDds = tex::encodeDds(grey, false, mk), picDds = tex::encodeDds(pic, false);
+    tex::Image grey; grey.w = grey.h = 64; grey.px.assign(64 * 64 * 4, 200);
+    uint8_t mk[16]; models::mark(7, mk); tex::Bytes armorDds = tex::encodeDds(grey, false, mk);
     CreateDirectoryW(L"SurvivalMode\\models", nullptr); CreateDirectoryW(L"SurvivalMode\\items", nullptr);
     for (const char* f : {"custom_helmet.helmet", "custom_helmet.item", "custom_sword.weapon"}) sm::writeFile(std::string("SurvivalMode/models/") + f + ".mesh", models::toFile(swapped));
     { struct { const char *id, *name; int slot, power, lasts; } made[] = {{"helmet", "Helmet", sm::HEAD, 12, 120}, {"chest", "Chestplate", sm::TORSO, 20, 320}, {"legs", "Leggings", sm::LEGS, 14, 280}, {"sword", "Sword", sm::WEAPON, 50, 80}, {"secret", "Secret", sm::WEAPON, 60, 80}};
@@ -67,7 +71,6 @@ int main(int argc, char** argv) {
         rig::Skeleton k; k.bones = {{"Root", -1, {}}, {"Head", 0, {}}, {"Tip", 1, {.7, .7, 0}}}; k.draws = {{3, 3, 0, {1, 2}, -1, {}}}; sm::writeFile("SurvivalMode/models/body.rig", rig::toText(k));
         rig::Rigged r; r.anchor = 1; r.pos = {0, 0, 6}; r.normal = {1, 0, 8}; for (auto& v : quad(.5f, .9f).verts) { r.rest.push_back({v.p.x, v.p.y, v.p.z, 0, 0, 1}); rig::Weight w; w.bone[0] = 2; w.w[0] = 1; r.weights.push_back(w); } sm::writeFile("SurvivalMode/models/custom_helmet.helmet.bend", rig::toFile(r));
     }
-    { char line[80]; snprintf(line, sizeof line, "%llx icon_brickbybrick\n", (unsigned long long)models::fingerprint(64, 64, &picDds[128])); sm::writeFile("SurvivalMode/pictures.txt", line); }
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.lpszClassName = L"fake"; RegisterClassW(&wc);
     HWND w = CreateWindowW(L"fake", L"Fake game", WS_POPUP | WS_VISIBLE, 0, 0, 1280, 720, nullptr, nullptr, nullptr, nullptr);
     DXGI_SWAP_CHAIN_DESC sd{}; sd.BufferDesc.Width = 1280; sd.BufferDesc.Height = 720; sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -88,7 +91,7 @@ int main(int argc, char** argv) {
         ID3D11Texture2D* t = nullptr; ID3D11ShaderResourceView* v = nullptr; CHECK(SUCCEEDED(dev->CreateTexture2D(&d, late ? nullptr : r, &t))); CHECK(SUCCEEDED(dev->CreateShaderResourceView(t, nullptr, &v)));
         if (late) for (int i = 0; i < 7; i++) ctx->UpdateSubresource(t, UINT(i), nullptr, r[i].pSysMem, r[i].SysMemPitch, 0);
         return v; };
-    ID3D11ShaderResourceView *armorView = makeView(armorDds, false), *picView = makeView(picDds, true);
+    ID3D11ShaderResourceView *armorView = makeView(armorDds, false);
     auto buffer = [&](const void* p, size_t n, UINT bind) { D3D11_BUFFER_DESC d{UINT(n), D3D11_USAGE_DEFAULT, bind, 0, 0, 0}; D3D11_SUBRESOURCE_DATA r{p, 0, 0}; ID3D11Buffer* b = nullptr; dev->CreateBuffer(&d, &r, &b); return b; };
     ID3D11Buffer *vbs[2] = {buffer(native.data[0].data(), native.data[0].size(), D3D11_BIND_VERTEX_BUFFER), buffer(native.data[1].data(), native.data[1].size(), D3D11_BIND_VERTEX_BUFFER)}, *ibuf = buffer(native.idx.data(), native.idx.size() * 2, D3D11_BIND_INDEX_BUFFER);
     const char hlsl[] = "Texture2D t:register(t0);SamplerState s:register(s0);struct V{float4 p:SV_Position;float2 u:U;};V vs(float4 p:P,float2 u:U){V o;o.p=float4(p.xy,0.5,1);o.u=u;return o;}float4 ps(V v):SV_Target{return t.Sample(s,v.u);}";
@@ -96,7 +99,7 @@ int main(int argc, char** argv) {
     ID3D11VertexShader* vsh; ID3D11PixelShader* psh; ID3D11InputLayout* lay; ID3D11RasterizerState* rs; ID3D11SamplerState* smp; dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &vsh); dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &psh);
     const D3D11_INPUT_ELEMENT_DESC el[] = {{"P", 0, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0}, {"U", 0, DXGI_FORMAT_R16G16_FLOAT, 1, 8, D3D11_INPUT_PER_VERTEX_DATA, 0}}; dev->CreateInputLayout(el, 2, vsb->GetBufferPointer(), vsb->GetBufferSize(), &lay);
     D3D11_RASTERIZER_DESC rd{}; rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; dev->CreateRasterizerState(&rd, &rs); D3D11_SAMPLER_DESC sm0{}; sm0.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sm0.AddressU = sm0.AddressV = sm0.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sm0.MaxLOD = 99; dev->CreateSamplerState(&sm0, &smp);
-    ID3D11DeviceContext* deferred = nullptr; dev->CreateDeferredContext(0, &deferred); bool useDeferred = false, showPicture = false, armorPass = true, shadowPass = false;
+    ID3D11DeviceContext* deferred = nullptr; dev->CreateDeferredContext(0, &deferred); bool useDeferred = false, armorPass = true, shadowPass = false;
     ID3D11Texture2D* probe; { D3D11_TEXTURE2D_DESC d; bb->GetDesc(&d); d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0; dev->CreateTexture2D(&d, nullptr, &probe); }
     // The same with the game's named constant buffers: one places a thing, the other holds the bones of a body.
     const char moving[] = "cbuffer g_InstanceVS_CB:register(b3){row_major float4x4 w;};cbuffer g_SkinningVS_CB:register(b5){float4 b[156];};struct V{float4 p:SV_Position;float2 u:U;};V placed(float4 p:P,float2 u:U){V o;float4 q=mul(float4(p.xyz,1),w);o.p=float4(q.xy,0.5,1);o.u=u;return o;}V skinned(float4 p:P,float2 u:U){V o;float4 a=float4(p.xyz,1);float4 q=mul(float4(dot(a,b[0]),dot(a,b[1]),dot(a,b[2]),1),w);o.p=float4(q.xy+9,0.5,1);o.u=u;return o;}";
@@ -107,7 +110,6 @@ int main(int argc, char** argv) {
     auto scene = [&] {
         ID3D11DeviceContext* c = useDeferred ? deferred : ctx; D3D11_VIEWPORT vp{0, 0, 1280, 720, 0, 1}; const UINT st[2] = {8, 12}, of[2] = {0, 0}; ID3D11ShaderResourceView* none = nullptr;
         c->OMSetRenderTargets(1, &rtv, nullptr); c->RSSetViewports(1, &vp); c->RSSetState(rs); c->IASetInputLayout(lay); c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); c->IASetVertexBuffers(0, 2, vbs, st, of); c->IASetIndexBuffer(ibuf, DXGI_FORMAT_R16_UINT, 0); c->VSSetShader(vsh, nullptr, 0); c->PSSetShader(psh, nullptr, 0); c->PSSetSamplers(0, 1, &smp);
-        if (showPicture) c->PSSetShaderResources(0, 1, &picView);
         c->PSSetShaderResources(0, 1, &none);
         if (bending) {
             float place[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, shift, 0, 0, 1}, bones[624] = {}; for (int b = 0; b < 52; b++) for (int i = 0; i < 3; i++) bones[b * 12 + i * 5] = 1; bones[12 + 7] = -tipDown;  // the draw's second bone
@@ -153,7 +155,7 @@ int main(int argc, char** argv) {
         fake::end(); printf(failed ? "%d FAILED\n" : "overlay: all passed\n", failed); fflush(stdout); return failed;
     }
     if (endless) {  // out of stack: a thread that calls itself forever
-        SetUnhandledExceptionFilter([](EXCEPTION_POINTERS*) -> LONG { TerminateProcess(GetCurrentProcess(), 3); return 0; }); struct Deep { static int go(volatile char* p) { volatile char room[600]; room[0] = p[0]; return go(room) + room[1]; } }; volatile char c = 0; Deep::go(&c);
+        SetUnhandledExceptionFilter([](EXCEPTION_POINTERS*) -> LONG { TerminateProcess(GetCurrentProcess(), 3); return 0; }); deeper(0);
     }
     if (crashes) { SetUnhandledExceptionFilter([](EXCEPTION_POINTERS*) -> LONG { TerminateProcess(GetCurrentProcess(), 3); return 0; }); volatile uintptr_t nowhere = 0x30; *(volatile int*)nowhere = 1; }
 
@@ -213,7 +215,8 @@ int main(int argc, char** argv) {
         int left = 0; for (int i = 0; i < 4; i++) { marked.hp() = 6; marked.set(5); left += marked.hp(); }
         CHECK(left == 20 || left == 21);
     }
-    *(int*)(player.data + 0x7C) = 0x3C003266;
+    if (unknownVersion) *(int*)(player.data + 0x7C) = 0x3C003266;
+    else { player.handle[12] = &fake::mine; enemy.handle[12] = &fake::theirs; }  // the game knows whose health it is
     if (unknownVersion) {
         player.set(11); CHECK(player.hp() == 11); game_setStuds(&studs, 50); CHECK(studs.real == 50 && studs.shown == 50);
         fake::loadItems(9999); CHECK(fake::records == 3 && fake::savedOnes == 3); CHECK(sm::readFile("SurvivalMode/log.txt").find("backpack isn't used") != std::string::npos);
@@ -252,7 +255,7 @@ int main(int argc, char** argv) {
     fake::pick("LWSM_place_004"); CHECK(fake::inHand() == "LWSM_place_004"); wait(60, [] { return false; });
     fake::pick("LWSM_place_001"); player.hp() = 12; { int lost = 0; for (int i = 0; i < 12; i++) { player.hp() = 12; player.set(11); lost += 12 - player.hp(); } CHECK(lost == 9 || lost == 10); if (failed) printf("lost %d\n", lost); }  // off: 17% less instead of 23%
     fake::pick("LWSM_place_001"); CHECK(fake::inHand() == "LWSM_place_004" && log().find("backpack is in use: 60 of 60 places there, 0 of 1 characters") != std::string::npos);
-    if (!interactive) worn(wait);
+    if (!interactive && !tools) worn(wait);
     // The save file for this run starts with survival on and the Wood set: 23% protection, +25% damage.
     int lost = 0; notified = 0;
     for (int i = 0; i < 36; i++) { player.hp() = 12; player.set(11); lost += 12 - player.hp(); }
@@ -267,7 +270,7 @@ int main(int argc, char** argv) {
     game_setStuds(&studs, 5000); CHECK(studs.real == 5000 && studs.shown == 5000);
     CHECK(studs.state == 2); studs.state = 7; game_setStuds(&studs, 5010); CHECK(studs.state == 7);  // flags survive the hook
     const bool chests = argc > 1 && !strcmp(argv[1], "chests");
-    if (!interactive && !chests) {
+    if (!interactive && !chests && !tools) {
         // Everything that digs, blasts, builds or paints, with the exact number of cells it changes.
         using namespace fake; CHECK(memcmp(before, image, 0x1200000)); static Column col[8]; for (auto& c : col) { std::vector<uint8_t> v(4096, AIR); for (int y = 0; y < 100; y++) v[size_t(y)] = y < 90 ? STONE : GRASS; store(c, v); }
         auto on = [&](int n, int base, int height, uint8_t type) { Palette p; for (int i = 0; i < n; i++) p.push_back({&col[i], base, height, type}); return p; };
@@ -287,19 +290,29 @@ int main(int argc, char** argv) {
         remote(on(8, 50, 5, AIR)); direct(0, on(8, 40, 5, AIR)); direct(0x10C17B0, on(8, 35, 3, AIR), true); CHECK(cells(col[3])[52] == AIR && cells(col[3])[42] == AIR && have("Stone") == stone);  // another player, the game itself, and a preview
         session[0x5A18] = 1; change(0, on(2, 30, 2, LAVA)); CHECK(cells(col[1])[30] == LAVA && have("Lava") == 0); session[0x5A18] = 0;   // together with others the world has to stay the same for all
 
-        // Tools.
-        auto async = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
-        auto click = [&](DWORD down, DWORD up, int vk) { mouse_event(down, 0, 0, 0, 0); frame(3); bool seen = async(vk); mouse_event(up, 0, 0, 0, 0); frame(3); CHECK(!async(vk)); return seen; };
-        SetForegroundWindow(w); SetCursorPos(640, 360); frame(5); CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON));  // no tool in use: nothing is limited
-        showPicture = true; frame(20);
-        CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); CHECK(!click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON)); frame(60);  // the second one is too soon
-        CHECK(click(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, VK_RBUTTON)); frame(60);
-        auto jump = [&] { keybd_event(VK_SPACE, 0, 0, 0); frame(2); bool seen = async(VK_SPACE); keybd_event(VK_SPACE, 0, KEYEVENTF_KEYUP, 0); frame(2); return seen; };
-        CHECK(jump()); CHECK(!jump()); Sleep(950); CHECK(jump());                                 // one jump, no take-off
-        showPicture = false; frame(20); CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON));
         // What a character always has on doesn't wear out. The player's helmet does, and is gone from the backpack.
         for (int i = 0; i < 40; i++) { player.hp() = 12; player.set(11); }
         frame(3); CHECK(sky(left) && brown(right)); CHECK(wait(60, [] { return !fake::have("LWSM_place_001"); }) && !fake::visible("LWSM_place_001"));
+    }
+    if (tools) {  // Every click reaches the game, whatever is on the screen or in hand.
+        using namespace fake;
+        auto click = [&](DWORD down, DWORD up, int vk) { mouse_event(down, 0, 0, 0, 0); frame(2); const bool seen = GetAsyncKeyState(vk) & 0x8000; mouse_event(up, 0, 0, 0, 0); frame(1); CHECK(!(GetAsyncKeyState(vk) & 0x8000)); return seen; };
+        auto clicks = [&] { for (int i = 0; i < 5; i++) CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON) && click(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, VK_RBUTTON)); for (int i = 0; i < 3; i++) { keybd_event(VK_SPACE, 0, 0, 0); frame(1); CHECK(GetAsyncKeyState(VK_SPACE) & 0x8000); keybd_event(VK_SPACE, 0, KEYEVENTF_KEYUP, 0); frame(1); } };
+        auto out = [&](int kind) { takeOutTool(kind); CHECK(step()); }; auto carrying = [&] { frame(130); const std::string t = sm::readFile("SurvivalMode/save.txt"); return atoi(t.c_str() + t.find("\ncarried ") + 9); }; auto toolLeft = [&](const char* id) { frame(130); const std::string t = sm::readFile("SurvivalMode/save.txt"); const size_t p = t.find(std::string("item ") + id + " "); return p == t.npos ? 0 : atoi(t.c_str() + t.find(' ', p + 5 + strlen(id) + 1)); };
+        SetForegroundWindow(w); SetCursorPos(640, 360); frame(5); clicks(); for (int kind : {7, 8, 0}) { out(kind); clicks(); }
+        CHECK(log().find("tool: build (7)") != std::string::npos && log().find("tool: discover (8)") != std::string::npos);
+        out(7); acts = 0; for (int i = 0; i < 4; i++) { CHECK(use(builder)); Sleep(140); } CHECK(acts == 4);                         // clicks are never too fast
+        acts = 0; for (int i = 0; i < 24; i++) { use(builder, 0, true); Sleep(25); } printf("held: %d of 24\n", acts); CHECK(acts >= 2 && acts <= 4);   // held down it goes at the speed of its material
+        CHECK(use(builder, 2)); Tool strange; acts = 0; for (int i = 0; i < 5; i++) CHECK(use(strange)); CHECK(acts == 5);             // letting go always works, and what others do isn't the player's
+        { static Column ground; std::vector<uint8_t> v(4096, AIR); std::fill(v.begin(), v.begin() + 90, uint8_t(STONE)); store(ground, v); const int had = toolLeft("build_tool"); change(0, Palette{{&ground, 20, 5, AIR}}); const int now = toolLeft("build_tool"); printf("build tool: %d, then %d\n", had, now); CHECK(had > 1 && now == had - 1); }
+        out(10); acts = 0; CHECK(!use(copier) && !acts && use(copier, 2) && acts == 1);                                             // without a copy tool nothing is copied
+        out(8); things.doing() = 0; CHECK(!putDown(things) && !putDowns && carrying() == 0);                                         // nothing in hand yet
+        for (int i = 2; i < 5; i++) { things.doing() = i; out(8); CHECK(use(things) && putDown(things)); } CHECK(putDowns == 3 && carrying() == 0 && log().rfind("tool: none (8)") > log().rfind("tool: discover (8)"));  // what comes out of the backpack is the player's own
+        things.doing() = 1; CHECK(use(things) && putDown(things) && putDowns == 4); CHECK(pickUp(things) && pickUps == 1 && carrying() == 1);  // moving something is free, taking it away puts it in hand
+        things.doing() = 0; room = false; CHECK(!putDown(things) && carrying() == 1); room = true; CHECK(putDown(things) && putDowns == 5 && carrying() == 0 && !putDown(things) && putDowns == 5);
+        for (int i = 0; i < 14; i++) pickUp(things);
+        CHECK(pickUps == 13 && carrying() == 12); out(-1);
+        CHECK(!flies(who) && !flights && flies(fake::other) && flights == 1);                                                             // the player stays on the ground, everyone else flies
     }
     if (chests) {
         // Chests: gear among other things, never what belongs to someone who hasn't been unlocked.

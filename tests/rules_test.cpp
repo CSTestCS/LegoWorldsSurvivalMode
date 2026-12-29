@@ -69,10 +69,11 @@ int main() {
       ItemDef h = itemFromText("x", "power=99999\ndurability=-5\nscale=nan\nposition=1e30 a\nslot=zzz\r\n");
       CHECK(h.power == 40 && h.durability == 1 && h.scale > 0 && std::isfinite(h.pos[0])); }
     // Tools: they wear out and work at the speed of their material, and the Discovery Tool only places what it picked up.
-    { Player t; std::string why; CHECK(t.useTool(BUILD, PLACE, 50, why)); t.setEnabled(true); int d0 = t.bag[size_t(t.equipped[BUILD])].durability;
-      CHECK(t.useTool(BUILD, PLACE, 50, why) && t.useTool(BUILD, REMOVE, 50, why)); CHECK(t.bag[size_t(t.equipped[BUILD])].durability == d0 - 2);
-      CHECK(!t.useTool(DISCOVER, PLACE, 50, why)); CHECK(t.useTool(DISCOVER, REMOVE, 50, why) && t.carried == 1); CHECK(t.useTool(DISCOVER, PLACE, 50, why) && t.carried == 0); CHECK(!t.useTool(DISCOVER, CLONE, 50, why));
-      t.bag[size_t(t.equipped[PAINT])].durability = 1; CHECK(t.useTool(PAINT, PLACE, 50, why)); CHECK(t.equipped[PAINT] < 0 && !t.useTool(PAINT, PLACE, 50, why));
+    { Player t; std::string why; CHECK(t.hasTool(BUILD, why) && t.canPlace(why) && t.canPickUp(why)); t.setEnabled(true); auto left = [&](int s) { return t.bag[size_t(t.equipped[s])].durability; }; int d0 = left(BUILD);
+      CHECK(t.hasTool(BUILD, why)); t.wearTool(BUILD, 10, 50); t.wearTool(BUILD, 10.1, 50); CHECK(left(BUILD) == d0 - 1); t.wearTool(BUILD, 11, 50); CHECK(left(BUILD) == d0 - 2);  // not more than a few times a second
+      d0 = left(DISCOVER); CHECK(!t.canPlace(why) && why.find("carrying") != why.npos && t.canPickUp(why)); t.moved(true, 20, 50); CHECK(t.carried == 1 && t.canPlace(why) && left(DISCOVER) == d0 - 1); t.moved(false, 21, 50); CHECK(t.carried == 0 && !t.canPlace(why)); t.carried = Survival::kMaxCarried; CHECK(!t.canPickUp(why) && t.canPlace(why)); t.carried = 0;
+      t.bag[size_t(t.equipped[PAINT])].durability = 1; t.wearTool(PAINT, 30, 50); CHECK(t.equipped[PAINT] < 0 && !t.hasTool(PAINT, why) && why == "You need a Paint tool (F8, Workshop)");
+      std::vector<int> none(gMaterials.size()), dug = none; dug[0] = 12; d0 = left(LANDSCAPE); t.terrainChanged(BY_TOOL, dug, none, -1, LANDSCAPE, 40, 999, 0); CHECK(left(LANDSCAPE) == d0 - 1); t.terrainChanged(BY_FORCE, dug, none, -1, LANDSCAPE, 50, 999, 0); t.terrainChanged(BY_TOOL, none, none, -1, LANDSCAPE, 60, 999, 0); CHECK(left(LANDSCAPE) == d0 - 1);
       CHECK(t.toolDelay(BUILD) > .49 && t.toolDelay(BUILD) < .51); }
     // The ground changing: every cell taken out is kept, every cell put in is paid for, and the first of a material unlocks gear made from it.
     { Player t; const size_t n = gMaterials.size(), ice = size_t(M("Ice")), stone = size_t(M("Stone")); std::vector<int> none(n), dug(n), laid(n); double now = 1; dug[ice] = 30;

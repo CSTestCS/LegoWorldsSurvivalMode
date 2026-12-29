@@ -39,7 +39,8 @@ with the app, switch to another one first.
   find finished gear: in chests, on defeated enemies, with big studs, and now and then while digging, the more so with big digs.
   Each material has its own strength, durability, price and bonus. Gear is drawn as the material itself: lava flows and gives off
   light, metals mirror the surroundings, neon glows.
-- **Props and creatures:** the Discovery Tool only places as many things as you picked up with it (12 at most).
+- **Props and creatures:** the Discovery Tool only places as many things as you picked up with it (12 at most). What you take out of your backpack is
+  always yours to place.
 - **Armor** for head, torso and legs shows on your character and reduces damage. A helmet hides hair and hats, chest armor hides
   capes and things on the back or neck, until you take it off. **Weapons** add damage. Everything
   breaks at zero durability and then disappears from your character.
@@ -63,8 +64,8 @@ with the app, switch to another one first.
 
 ## Good to know
 
-- **Tool recognition:** the mod recognises a tool by the menu pictures on screen. If the **Tools** page in the F8 menu
-  doesn't follow the tool you're using, teach it there. That takes a few seconds per tool.
+- **Tools:** the mod asks the game itself which building tool is out and decides there what it may do. Every click still
+  reaches the game. The **Tools** page in the F8 menu shows what you have and how much use is left in it.
 - **Terrain code** belongs to the last Steam version of the game. In any other version the mod leaves it alone and the
   Status page in the F8 menu says so. Bricks aren't collected or used up then.
 - **Playing online:** building isn't stopped when you run out, because everyone's world has to stay the same. Your count
@@ -105,9 +106,10 @@ with the app, switch to another one first.
 
 `make` builds everything from Linux with mingw-w64. `tests/run.sh` runs the tests (needs wine and Xvfb).
 
-- `src/rules.h`: the survival rules. `src/mod.cpp`, `scene.cpp`, `input.cpp`: the in-game part.
+- `src/rules.h`: the survival rules. `src/mod.cpp`, `scene.cpp`, `terrain.cpp`,
+  `native.cpp`, `input.cpp`: the in-game part.
 - `src/terrain.cpp`: counts the bricks taken from and put into the world.
-- `src/native.cpp`: the backpack, chests, characters and what they wear. `src/look.h`: how materials are drawn.
+- `src/native.cpp`: the backpack, chests, building tools, characters and what they wear. `src/look.h`: how materials are drawn.
 - `src/materials.h`: the materials. `src/loader.cpp`: makes sure the game loads the mod.
 - `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`, `rig.h`, `shape.h`, `gameitems.h`: the game's file formats. `src/content.h`, `studio.h`, `wardrobe.h`: what gets built from them.
 - `src/forge.cpp`: the app.

@@ -103,11 +103,11 @@ static uintptr_t hkPerform(void* palette, uint8_t* params, void* locks) {
         std::lock_guard<std::mutex> l(g_lock); if (!g_game.enabled) return g_perform(palette, params, locks);
         readTypes(); size_t n = sm::gMaterials.size(); c.dug.resize(n); c.laid.resize(n); c.left = g_game.cells;
         // With other people in the world, everyone's copy has to stay the same, so there a change is never cut short.
-        uint8_t* session = read<uint8_t*>(g_base, kSession); free = g_game.worksForFree(scene::activeTool(), rand() % 100); c.strict = cause == sm::BY_TOOL && !free && !(session && session[0x5A18]);
+        uint8_t* session = read<uint8_t*>(g_base, kSession); free = g_game.worksForFree(native::usedTool(), rand() % 100); c.strict = cause == sm::BY_TOOL && !free && !(session && session[0x5A18]);
     }
     t_change = &c; uintptr_t r = g_perform(palette, params, locks); t_change = nullptr;
     std::lock_guard<std::mutex> l(g_lock); if (free && cause == sm::BY_TOOL) std::fill(c.laid.begin(), c.laid.end(), 0);
-    g_game.terrainChanged(cause, c.dug, c.laid, c.refused, scene::activeTool(), seconds(), rand() % 1000, rand()); return r;
+    g_game.terrainChanged(cause, c.dug, c.laid, c.refused, native::usedTool(), seconds(), rand() % 1000, rand()); return r;
 }
 
 // --- Who asked ---------------------------------------------------------------------------------------------------------------

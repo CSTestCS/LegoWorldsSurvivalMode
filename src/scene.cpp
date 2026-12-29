@@ -1,8 +1,8 @@
-// Drawing hooks: draws gear in its own shape and material, puts armor on the player, and works out which tool is in use.
+// Drawing hooks: draws gear in its own shape and material, and puts armor on the player.
 //
 // Forge adds items to the game whose textures start with a marker and a number. When the game draws one of them, the mod draws
 // what that number stands for right now, with the look its material has in the game (look.h). Worn armor has no item in the
-// scene: it is drawn on the player's body right after the body itself. Tools are recognised by the menu pictures on screen.
+// scene: it is drawn on the player's body right after the body itself.
 #include "ingame.h"
 #include "crash.h"
 #include "look.h"
@@ -19,8 +19,8 @@
 namespace scene {
 // --- A small lock-free table from Direct3D objects to what they are ----------------------------------------------------
 static std::map<int, sm::FixedLook> g_looks;  // what the player's own characters carry and wear, by number
-// 1..65535: a texture of ours with that number. kPicture + n: known menu picture n.
-static constexpr uint32_t kPicture = 1 << 16; static constexpr size_t kTable = 1 << 15;
+// 1..65535: a texture of ours with that number.
+static constexpr size_t kTable = 1 << 15;
 struct Tag { std::atomic<void*> object; std::atomic<uint32_t> tag; };
 static Tag g_tags[kTable]; static std::atomic<size_t> g_tagCount;
 static uint32_t tagOf(void* p) { if (!p) return 0; for (size_t i = (uintptr_t(p) >> 4) * 0x9E3779B1u & (kTable - 1);; i = (i + 1) & (kTable - 1)) { void* o = g_tags[i].object.load(std::memory_order_acquire); if (o == p) return g_tags[i].tag.load(std::memory_order_relaxed); if (!o) return 0; } }
@@ -32,55 +32,12 @@ static void setTag(void* p, uint32_t t) {
     }
 }
 
-// --- Menu pictures -------------------------------------------------------------------------------------------------------
-static std::map<uint64_t, uint32_t> g_known; static std::vector<std::string> g_pictures;  // filled before any hook runs
-static std::vector<std::atomic<uint32_t>> g_pictureFrame; static std::atomic<uint32_t> g_frame{1000};
-static std::array<std::set<std::string>, sm::SLOT_COUNT + 1> g_taught;  // [SLOT_COUNT]: no tool
-static std::atomic<int> g_tool{-1}; static std::atomic<bool> g_armorSeen, g_srgb; static int g_seen;
-
-static void readTaught() {
-    std::istringstream in(sm::readFile(g_dir / L"tools.txt")); std::string line;
-    while (std::getline(in, line)) { std::istringstream s(line); int k; std::string n; if (s >> k && k >= 0 && k <= sm::SLOT_COUNT && std::getline(s >> std::ws, n)) g_taught[size_t(k)].insert(n); }
-}
-void loadKnown() {
+static std::atomic<uint32_t> g_frame{1000}; static std::atomic<bool> g_armorSeen, g_srgb;
+static void loadKnown() {  // before the game creates its first texture
     sm::applyMaterials(sm::readFile(g_dir / L"materials.txt")); g_looks = sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")).looks;
-    std::istringstream in(sm::readFile(g_dir / L"pictures.txt")); std::string line; std::map<std::string, uint32_t> ids;
-    while (std::getline(in, line)) { std::istringstream s(line); uint64_t f; std::string n; if (!(s >> std::hex >> f >> n)) continue; auto it = ids.find(n); if (it == ids.end()) { it = ids.emplace(n, uint32_t(g_pictures.size())).first; g_pictures.push_back(n); } g_known[f] = kPicture + it->second; }
-    g_pictureFrame = std::vector<std::atomic<uint32_t>>(g_pictures.size()); readTaught();
-    logLine("%zu menu pictures known, %d materials, %zu biomes", g_pictures.size(), sm::materialCount(), sm::gBiomes.size());
+    logLine("%d materials, %zu biomes", sm::materialCount(), sm::gBiomes.size());
 }
-int knownPictures() { return int(g_pictures.size()); }
-int seenPictures() { return g_seen; }
 bool armorSeen() { return g_armorSeen; }
-int activeTool() { return g_tool; }
-int teachProgress(int slot) { return int(g_taught[size_t(slot < 0 ? sm::SLOT_COUNT : slot)].size()); }
-
-static std::set<std::string> onScreen() { std::set<std::string> s; uint32_t f = g_frame; for (size_t i = 0; i < g_pictures.size(); i++) if (f - g_pictureFrame[i] < 6) s.insert(g_pictures[i]); return s; }
-void teach(int slot) {
-    g_taught[size_t(slot < 0 ? sm::SLOT_COUNT : slot)] = onScreen(); std::ostringstream o;
-    for (size_t k = 0; k < g_taught.size(); k++) for (auto& n : g_taught[k]) o << k << ' ' << n << "\n";
-    sm::writeFile(g_dir / L"tools.txt", o.str());
-}
-static int toolByName(const std::string& n) {
-    static const struct { const char* part; int slot; } names[] = {{"brickbybrick", sm::BUILD}, {"buildtool", sm::BUILD}, {"copytool", sm::COPY}, {"icon_copy", sm::COPY}, {"spawner", sm::DISCOVER}, {"discovery", sm::DISCOVER}, {"landscape", sm::LANDSCAPE}, {"flatten", sm::LANDSCAPE}, {"brush", sm::PAINT}, {"painttool", sm::PAINT}, {"icon_paint", sm::PAINT}};
-    for (auto& k : names) if (n.find(k.part) != n.npos) return k.slot;
-    return -1;
-}
-static int detectTool() {
-    std::set<std::string> now = onScreen(); g_seen = int(now.size());
-    bool any = false; for (int s = sm::BUILD; s < sm::SLOT_COUNT; s++) any = any || !g_taught[size_t(s)].empty();
-    if (any) {  // the taught screen that looks most like this one
-        double best = 0; int who = -1;
-        for (int s = sm::BUILD; s <= sm::SLOT_COUNT; s++) {
-            auto& t = g_taught[size_t(s)]; if (t.empty() && s != sm::SLOT_COUNT) continue;
-            size_t both = 0; for (auto& n : t) both += now.count(n); size_t all = t.size() + now.size() - both; double like = all ? double(both) / double(all) : 1;
-            if (like > best) { best = like; who = s; }
-        }
-        return best >= .6 && who < sm::SLOT_COUNT ? who : -1;
-    }
-    std::set<int> tools; for (auto& n : now) { int t = toolByName(n); if (t >= 0) tools.insert(t); }
-    return tools.size() == 1 ? *tools.begin() : -1;  // several at once is the tool wheel
-}
 
 // --- The gear being shown -------------------------------------------------------------------------------------------------
 // Armor follows the bones: the model at rest, and how it looks for the few characters it was drawn on last.
@@ -209,10 +166,8 @@ static thread_local bool t_ours;  // set while the mod itself draws
 static std::mutex g_viewLock; static std::unordered_map<void*, std::vector<void*>> g_viewsOf; static std::unordered_map<void*, void*> g_textureOf;
 static void tagTexture(void* r, uint32_t t) { setTag(r, t); std::lock_guard<std::mutex> l(g_viewLock); auto it = g_viewsOf.find(r); if (it != g_viewsOf.end()) for (void* v : it->second) if (g_textureOf[v] == r) setTag(v, t); }
 
-static void look(ID3D11Resource* r, const D3D11_TEXTURE2D_DESC& d, UINT mip, const uint8_t* p, bool readable64) {
-    const int mark = models::findMark(p); uint32_t t = uint32_t(mark); UINT w = std::max(1u, d.Width >> mip), h = std::max(1u, d.Height >> mip);
-    if (!mark && readable64 && !g_known.empty()) { auto it = g_known.find(models::fingerprint(w, h, p)); if (it != g_known.end()) t = it->second; }
-    if (t) { tagTexture(r, t); if (mark && !g_armorSeen.exchange(true)) logLine("the game has loaded the first of the new items"); }
+static void look(ID3D11Resource* r, const uint8_t* p) {
+    if (const uint32_t t = uint32_t(models::findMark(p))) { tagTexture(r, t); if (!g_armorSeen.exchange(true)) logLine("the game has loaded the first of the new items"); }
 }
 static bool interesting(const D3D11_TEXTURE2D_DESC& d) { return d.Format >= DXGI_FORMAT_BC1_TYPELESS && d.Format <= DXGI_FORMAT_BC3_UNORM_SRGB; }
 static size_t firstRow(const D3D11_TEXTURE2D_DESC& d, UINT mip) { return size_t(std::max(1u, (std::max(1u, d.Width >> mip) + 3) / 4)) * (d.Format <= DXGI_FORMAT_BC1_UNORM_SRGB ? 8 : 16); }
@@ -220,14 +175,14 @@ static size_t firstRow(const D3D11_TEXTURE2D_DESC& d, UINT mip) { return size_t(
 static HRESULT STDMETHODCALLTYPE hkCreateTexture2D(ID3D11Device* dev, const D3D11_TEXTURE2D_DESC* d, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** out) {
     HRESULT hr = g_createTexture(dev, d, data, out); if (FAILED(hr) || !out || !*out || !d) return hr;
     setTag(*out, 0); if (interesting(*d)) { std::lock_guard<std::mutex> l(g_viewLock); g_viewsOf.erase(*out); }
-    if (data && data->pSysMem && interesting(*d)) look(*out, *d, 0, (const uint8_t*)data->pSysMem, firstRow(*d, 0) >= 64);
+    if (data && data->pSysMem && interesting(*d)) look(*out, (const uint8_t*)data->pSysMem);
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE hkCreateSrv(ID3D11Device* dev, ID3D11Resource* r, const D3D11_SHADER_RESOURCE_VIEW_DESC* d, ID3D11ShaderResourceView** out) {
     HRESULT hr = g_createSrv(dev, r, d, out); if (FAILED(hr) || !out || !*out) return hr;
     uint32_t t = tagOf(r); setTag(*out, t); D3D11_SHADER_RESOURCE_VIEW_DESC v; (*out)->GetDesc(&v);
     if (v.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || v.Format < DXGI_FORMAT_BC1_TYPELESS || v.Format > DXGI_FORMAT_BC3_UNORM_SRGB) return hr;
-    if (t && t < kPicture) g_srgb = v.Format == DXGI_FORMAT_BC1_UNORM_SRGB || v.Format == DXGI_FORMAT_BC3_UNORM_SRGB;
+    if (t) g_srgb = v.Format == DXGI_FORMAT_BC1_UNORM_SRGB || v.Format == DXGI_FORMAT_BC3_UNORM_SRGB;
     std::lock_guard<std::mutex> l(g_viewLock); g_textureOf[*out] = r; if (!t) g_viewsOf[r].push_back(*out);
     return hr;
 }
@@ -312,9 +267,8 @@ static void STDMETHODCALLTYPE hkPSSetShaderResources(Ctx* c, UINT start, UINT n,
     if (t_ours || !views || start >= 16) return g_orig.PSSetShaderResources(c, start, n, views);
     State& s = stateOf(c);
     for (UINT i = 0; i < n && start + i < 16; i++) {
-        uint32_t t = tagOf(views[i]); s.mark[start + i] = t < kPicture ? uint16_t(t) : 0;
-        if (t >= kPicture) { if (t - kPicture < g_pictureFrame.size()) g_pictureFrame[t - kPicture].store(g_frame, std::memory_order_relaxed); }
-        else if (t) g_want[t] = 1;
+        uint32_t t = tagOf(views[i]); s.mark[start + i] = uint16_t(t);
+        if (t) g_want[t] = 1;
     }
     g_orig.PSSetShaderResources(c, start, n, views);
 }
@@ -411,12 +365,12 @@ static HRESULT STDMETHODCALLTYPE hkMap(Ctx* c, ID3D11Resource* r, UINT sub, D3D1
     if (g_watching && SUCCEEDED(hr) && r && m && m->pData && type == D3D11_MAP_WRITE_DISCARD && !t_ours) if (UINT size = numbersIn(r)) if (Numbers* n = numbersFor(stateOf(c), r, size)) { n->real = m->pData; n->watch = g_watching; m->pData = n->data; }
     return hr;
 }
-static void STDMETHODCALLTYPE hkUnmap(Ctx* c, ID3D11Resource* r, UINT sub) { for (auto& x : t_mapped) if (x.r && x.r == r && x.mip == sub) { if (firstRow(x.d, sub) >= 16) look(r, x.d, sub, x.p, firstRow(x.d, sub) >= 64); x.r = nullptr; }
+static void STDMETHODCALLTYPE hkUnmap(Ctx* c, ID3D11Resource* r, UINT sub) { for (auto& x : t_mapped) if (x.r && x.r == r && x.mip == sub) { if (firstRow(x.d, sub) >= 16) look(r, x.p); x.r = nullptr; }
     if (State& s = stateOf(c); s.numbers) if (auto it = s.numbers->find(r); it != s.numbers->end() && it->second.real) { memcpy(it->second.real, it->second.data, it->second.size); it->second.real = nullptr; }
     g_orig.Unmap(c, r, sub);
 }
 static void STDMETHODCALLTYPE hkUpdateSubresource(Ctx* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const void* p, UINT row, UINT depth) {
-    D3D11_TEXTURE2D_DESC d; if (r && p && !t_ours && (!box || (!box->left && !box->top)) && textureDesc(r, d) && sub < std::max(1u, d.MipLevels) && firstRow(d, sub) >= 16 && (!box || (box->right - box->left) >= std::min(32u, d.Width >> sub))) look(r, d, sub, (const uint8_t*)p, firstRow(d, sub) >= 64);
+    D3D11_TEXTURE2D_DESC d; if (r && p && !t_ours && (!box || (!box->left && !box->top)) && textureDesc(r, d) && sub < std::max(1u, d.MipLevels) && firstRow(d, sub) >= 16 && (!box || (box->right - box->left) >= std::min(32u, d.Width >> sub))) look(r, (const uint8_t*)p);
     if (g_watching && r && p && !box && !t_ours) if (UINT size = numbersIn(r)) if (Numbers* n = numbersFor(stateOf(c), r, size)) { memcpy(n->data, p, size); n->watch = g_watching; }
     g_orig.UpdateSubresource(c, r, sub, box, p, row, depth);
 }
@@ -475,7 +429,6 @@ void hookDevice(ID3D11Device* dev, ID3D11DeviceContext** context) {
 // --- Once per frame ----------------------------------------------------------------------------------------------------------
 void beforeOverlay(ID3D11Device* dev, ID3D11DeviceContext*) {
     t_ours = true; g_frame++;
-    static uint32_t next; static int candidate = -1, steady; if (g_frame >= next) { next = g_frame + 3; int t = detectTool(); if (t == candidate) steady++; else { candidate = t; steady = 0; } if (steady >= 1 && g_tool != t) { g_tool = t; logLine("tool: %s", t < 0 ? "none" : sm::kSlotIds[t]); } }
     g_time = float(std::fmod(seconds(), 3600));
     int left = 3; bool bends = false;  // new looks are made a few at a time, so the game doesn't stutter
     auto make = [&](const std::string& id, int material, int piece) -> const Shown* {

@@ -16,8 +16,6 @@ inline constexpr int kSkin = 256;     // and the pictures on the models
 inline void mark(int number, uint8_t out[16]) { for (int i = 0; i < 16; i += 8) { const uint8_t m[8] = {'L', 'W', 'S', 'M', uint8_t(number), uint8_t(number >> 8), uint8_t(0x5A + i / 8), 0xC3}; memcpy(out + i, m, 8); } }
 inline int findMark(const uint8_t* p) { return !memcmp(p, "LWSM", 4) && p[6] == 0x5A && p[7] == 0xC3 ? p[4] | p[5] << 8 : 0; }
 
-// A fingerprint of a texture: its size plus the first 64 bytes of the image.
-inline uint64_t fingerprint(uint32_t w, uint32_t h, const uint8_t* p) { uint64_t f = 0xcbf29ce484222325ull ^ (uint64_t(w) << 32 | h); for (int i = 0; i < 64; i++) f = (f ^ p[i]) * 0x100000001b3ull; return f ? f : 1; }
 
 struct Place { uint8_t stream = 0, offset = 0, type = 0; };  // where a corner's position, direction or picture coordinates are; type as in the game's files
 struct Mesh { uint32_t verts = 0, stride[2] = {}; std::vector<uint8_t> data[2]; std::vector<uint16_t> idx; Place pos, normal, uv; };

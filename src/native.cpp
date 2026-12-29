@@ -4,6 +4,7 @@
 // which. This file passes that on: it turns a place into the item it holds, with the function the game itself has for making one
 // kind of item from another, and shows it in the backpack under its name. Empty places are out of sight.
 // Taking an item out of the backpack arms the player or puts armor on, and chests give items like these.
+// The game's building tools are here too: which one is out, whether it may be used, and what is picked up and put down with them.
 //
 // The places below belong to the last Steam version of the game. If the code there is different, nothing is touched. Should one
 // of the game's functions fail when it is used from here, this part switches itself off and the game goes on.
@@ -25,8 +26,9 @@ static constexpr struct { uint32_t at; uint8_t start[5]; } kUsed[] = {
     {0x696870, {0x89, 0x54, 0x24, 0x10, 0x48}}, {0x6A1BD0, {0x48, 0x85, 0xD2, 0x74, 0x49}}, {0x6E68D0, {0x40, 0x55, 0x56, 0x48, 0x83}}, {0xD34350, {0x48, 0x8B, 0x81, 0xE8, 0x00}},
     {0xA08DC0, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0xD22950, {0x40, 0x57, 0x48, 0x83, 0xEC}}, {0xD24F70, {0x4C, 0x8B, 0xDC, 0x57, 0x48}}, {0xD2F1E0, {0x48, 0x89, 0x5C, 0x24, 0x10}},
     {0x75D350, {0x48, 0x8B, 0xC4, 0x57, 0x41}}, {0x789070, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x1153D0, {0x48, 0x83, 0xEC, 0x38, 0x48}}, {0x109230, {0x40, 0x57, 0x48, 0x83, 0xEC}},
-    {0x12C390, {0x48, 0x89, 0x5C, 0x24, 0x08}}, {0x0F79E0, {0x48, 0x85, 0xD2, 0x0F, 0x84}},
+    {0x12C390, {0x48, 0x89, 0x5C, 0x24, 0x08}}, {0x5A81A0, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x0F79E0, {0x48, 0x85, 0xD2, 0x0F, 0x84}},
 };
+static constexpr uint32_t kThing = 0x5A81A0;  // what a part belongs to, if that is a thing in the world
 static constexpr uint32_t kItems = 0x2AA0880, kOwned = 0x2AA1B48, kPeople = 0x2AADE80, kTags = 0x2AAF1D4, kRoom = 0x2107A84, kRecords = 0x2AA8F84, kPlayers = 0x2A98D38, kCharacters = 0x2ACF3B8;  // global variables
 static constexpr int kNotForSale = 0x7FFFFF00;                                          // an extra the player doesn't have: the game leaves it out of the backpack
 
@@ -180,6 +182,70 @@ static void tick(uint8_t* who) {
     g_game.held(held);
 }
 
+// --- The game's building tools --------------------------------------------------------------------------------------------------
+// Every character that can build has a manager with one tool of each kind, and the number of the kind that is out. All tools do their
+// work through one function, which may answer that nothing happened. That is where the rules say no: the game hears every click.
+static constexpr uint32_t kManager = 0xFFFE10;
+static std::atomic<uint8_t*> g_manager; static std::atomic<bool> g_tools, g_flying; static std::atomic<int> g_tool{-1}, g_used{-1}; static std::atomic<double> g_usedAt{-99};
+static constexpr struct { uint32_t at; int slot; } kTools[] = {  // where the manager has it, by kind
+    {0x8348, sm::LANDSCAPE}, {0x8348, sm::LANDSCAPE}, {0x8348, sm::LANDSCAPE}, {0x8360, sm::LANDSCAPE}, {0x8360, sm::LANDSCAPE}, {0x8378, sm::LANDSCAPE}, {0x8378, sm::LANDSCAPE},
+    {0x8390, sm::BUILD}, {0x83A8, sm::DISCOVER}, {0x83C0, sm::BUILD}, {0x83D8, sm::COPY}, {0x83F0, sm::PAINT}, {0x8408, sm::BUILD}};
+static int kindOut(uint8_t* manager) { const int k = manager ? look<int>(manager, 0x120) : -1; return k >= 0 && k < int(std::size(kTools)) ? k : -1; }
+static uint8_t* toolOut(uint8_t* manager, int kind) { return kind < 0 ? nullptr : look(manager, kTools[kind].at); }
+// What the tool for things is doing: 0 puts down something new from the discoveries, 1 moves what is there. The rest is for what
+// the player takes out of the backpack, which isn't the Discovery Tool as far as the player is concerned.
+static int doing(uint8_t* tool) { return look<int>(tool, 0x838); }
+static void followTools(uint8_t* who) {
+    uint8_t *m = nullptr, *part = who + 0x378, *table = look(part, 0); if (table > g_base && table < g_base + 0x4000000) safely("The tools", [&] { m = call<uint8_t*>(kManager, part); });
+    const int kind = kindOut(m); int slot = kind < 0 ? -1 : kTools[kind].slot; if (slot == sm::DISCOVER && doing(toolOut(m, kind)) > 1) slot = -1;
+    g_manager = m; if (g_tool.exchange(slot) != slot) { static int told; if (told < 40) { told++; logLine("tool: %s (%d)", slot < 0 ? "none" : sm::kSlotIds[slot], kind); } }
+}
+// The slot of a tool, if it is the one in the player's hands. Other people in the world have tools too.
+static int slotOf(uint8_t* tool) { if (!g_on || !g_tools) return -1; uint8_t* m = g_manager; const int kind = kindOut(m); return kind >= 0 && tool && toolOut(m, kind) == tool ? kTools[kind].slot : -1; }
+static void refuse(const std::string& why) { static double next; const double now = seconds(); if (now >= next) { next = now + 2; g_game.messages.push_back(why); } }  // g_lock held
+typedef uint8_t (*UseFn)(uint8_t*, int, uint8_t); static UseFn g_use;
+static uint8_t hkUse(uint8_t* tool, int what, uint8_t hold) {  // what: 0 does the work, 2 ends it. Asked again every frame while the button is held
+    const int slot = slotOf(tool); if (slot < 0 || slot == sm::DISCOVER) return g_use(tool, what, hold);
+    static double asked = -9, ready; const double now = seconds();
+    {
+        std::lock_guard<std::mutex> l(g_lock); if (!g_game.enabled) return g_use(tool, what, hold);
+        std::string why; if (what != 2 && !g_game.hasTool(slot, why)) { refuse(why); return 0; }
+        if (what == 0) { const bool held = now - asked < .12; asked = now; if (held && now < ready) return 0; }  // a new click always counts
+    }
+    g_used = slot; g_usedAt = now; const uint8_t done = g_use(tool, what, hold);
+    if (done && what == 0) { std::lock_guard<std::mutex> l(g_lock); ready = now + g_game.toolDelay(slot); if (slot == sm::COPY) g_game.wearTool(slot, now, rand() % 100); }
+    return done;
+}
+typedef uintptr_t (*PlaceFn)(uint8_t*, uint8_t*, uintptr_t, uintptr_t); static PlaceFn g_place;
+static uintptr_t hkPlace(uint8_t* tool, uint8_t* answer, uintptr_t c, uintptr_t d) {
+    if (slotOf(tool) != sm::DISCOVER || doing(tool) != 0) return g_place(tool, answer, c, d);
+    { std::lock_guard<std::mutex> l(g_lock); std::string why; if (!g_game.canPlace(why)) { refuse(why); answer[2] = 0; return 0; } }
+    const uintptr_t r = g_place(tool, answer, c, d); if (answer[0]) { std::lock_guard<std::mutex> l(g_lock); g_game.moved(false, seconds(), rand() % 100); }
+    return r;
+}
+typedef uint8_t (*RemoveFn)(uint8_t*, uintptr_t, uintptr_t, uintptr_t); static RemoveFn g_remove;
+static uint8_t hkRemove(uint8_t* tool, uintptr_t b, uintptr_t thing, uintptr_t d) {
+    if (slotOf(tool) != sm::DISCOVER) return g_remove(tool, b, thing, d);
+    { std::lock_guard<std::mutex> l(g_lock); std::string why; if (!g_game.canPickUp(why)) { refuse(why); return 0; } }
+    const uint8_t done = g_remove(tool, b, thing, d); if (done) { std::lock_guard<std::mutex> l(g_lock); g_game.moved(true, seconds(), rand() % 100); }
+    return done;
+}
+// The game asks whether a character takes off. Mounts and everyone else still do.
+typedef uintptr_t (*FlyFn)(void*, uint8_t*); static FlyFn g_fly;
+static uintptr_t hkFly(void* system, uint8_t* who) { if (g_on && who && who == player()) { std::lock_guard<std::mutex> l(g_lock); if (g_game.enabled) return 0; } return g_fly(system, who); }
+static void installTools(bool test) {
+    const uint8_t manager[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0xFF, 0x90, 0xE8, 0, 0, 0};
+    if (!test && !patch::same(g_base + kManager, manager, sizeof manager)) logLine("tools: the game's code at %x is different, so this is off", kManager);
+    else g_tools = patch::put(g_base, {{0x10DD120, {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xB8}, (void*)hkUse, (void**)&g_use}, {0x10B8730, {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xA8, 0xD8, 0xFE, 0xFF, 0xFF}, (void*)hkPlace, (void**)&g_place},
+        {0x10B6270, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18}, (void*)hkRemove, (void**)&g_remove}}, "tools");
+    if (sm::readFile(g_dir / L"forge.txt").find("flying=1") != std::string::npos) logLine("flying stays, as chosen in Survival Forge");
+    else g_flying = patch::put(g_base, {{0x139B2B0, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0xDA, 0xFF, 0x90, 0x70, 0x01, 0x00, 0x00}, (void*)hkFly, (void**)&g_fly}}, "flying");
+}
+int tool() { return g_on && g_tools ? int(g_tool) : -1; }
+int usedTool() { const int now = tool(); return now >= 0 && now != sm::DISCOVER ? now : seconds() - g_usedAt < 5 ? int(g_used) : -1; }
+bool toolsActive() { return g_on && g_tools; }
+bool flyingActive() { return g_on && g_flying; }
+
 // --- What the mod is in front of --------------------------------------------------------------------------------------------------
 // The game does this once each time the world moves on, before its characters do.
 typedef void (*FrameFn)(float); static FrameFn g_frame;
@@ -190,9 +256,18 @@ static void hkFrame(float step) {
         if (!who && !told && !missed && now - first > 60) { missed = true; uint8_t* all = look(g_base, kPlayers); logLine("the player's character isn't found yet (players %d, first %d, controls %d, characters %d)", !!all, !!look(all, 0xA8), !!look(look(all, 0xA8), 0xD0), !!look(g_base, kCharacters)); }
         if (who != last) { last = who; since = now; if (!who) scene::playerAt(nullptr); }
         if (who) { const float p[3] = {look<float>(who, 0x180), look<float>(who, 0x184), look<float>(who, 0x188)}; scene::playerAt(p); }
+        if (who && g_tools) followTools(who); else { g_manager = nullptr; g_tool = -1; }
         if (g_on && who && now - since > 5 && now >= next) { next = now + .25; safely("The backpack", [&] { tick(who); }); }
     }
     g_frame(step);
+}
+// The health of anything is kept by a part that knows whose it is, and that can be asked for its character.
+bool hasPlayer() { return g_on && g_who; }
+int isPlayers(const void* health) {
+    if (!g_on || !g_who) return -1;
+    uint8_t *owner = look(health, 0x30), *table = look(owner, 0), *who = nullptr; if (!table || table < g_base || table > g_base + 0x4000000) return -1;
+    if (!safely("Finding whose health it is", [&] { uint8_t* thing = call<uint8_t*>(kThing, owner); if (thing) who = at<uint8_t* (*)(void*)>(at<uint8_t*>(thing, 0), 0x590)(thing); })) return -1;
+    return who && who == player();
 }
 // The player picked an item in the backpack.
 typedef uintptr_t (*TakeFn)(uint8_t*, uint8_t*, uintptr_t); static TakeFn g_take;
@@ -288,5 +363,6 @@ void install(bool backpack) {
     AddVectoredExceptionHandler(0, onError);
     g_on = patch::put(g_base, {{0xA22FE0, {0x48, 0x8B, 0xC4, 0x55, 0x48, 0x8D, 0x68, 0xA1, 0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00}, (void*)hkFrame, (void**)&g_frame}, {0xB7EF49, frame, (void*)hkTake, (void**)&g_take}, {0x1390840, frame, (void*)hkLoot, (void**)&g_loot},
         {0x1A2940, {0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x53, 0x55, 0x56, 0x41, 0x54}, (void*)hkFind, (void**)&g_find}, {0x1AE900, {0x40, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x28, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkRead, (void**)&g_read}}, "backpack");
+    if (g_on) installTools(test);
 }
 }  // namespace native

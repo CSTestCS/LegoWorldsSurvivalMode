@@ -2,8 +2,8 @@
 //
 // The game loads d3d11.dll from its own folder first. This DLL takes that name, passes every call on to the real
 // Direct3D 11 in System32, draws the survival menu on top of each frame, and hooks two places in the game's code: where
-// it stores health and where it stores studs. scene.cpp shows the gear and recognises the tools, input.cpp
-// limits them, and native.cpp puts the gear in the game's own backpack and chests. Nothing on disk in the game is modified.
+// it stores health and where it stores studs. scene.cpp shows the gear, terrain.cpp counts bricks, and native.cpp connects the
+// game's own backpack, chests and building tools. Nothing on disk in the game is modified.
 //
 // The hook locations come from byte patterns published in Cheat Engine tables for the Steam DX11 build. A pattern has to
 // match exactly once or that hook stays off, so a different game version loses features instead of crashing.
@@ -55,22 +55,22 @@ static uintptr_t g_playerSeen, g_studsObject;  // last confirmed objects, 0 unti
 static int64_t g_studs = -1;
 static int g_healthEvents, g_studEvents;
 
-// The player's health has a marker next to it.
+// Whose health it is, the game knows (native.cpp). Where that isn't connected, the player's has a marker next to it.
 static bool isPlayer(uintptr_t obj) {
     int marker = 0;
     return peek(obj + 0x7C, marker) && marker == 0x3C003266;
 }
 
-extern "C" int __attribute__((used)) lwsm_onHealth(uintptr_t obj, int oldHp, int newHp) {
-    std::lock_guard<std::mutex> l(g_lock);
+extern "C" int __attribute__((used)) lwsm_onHealth(uintptr_t obj, int oldHp, int newHp, const void* part) {
+    const int mine = native::isPlayers(part); std::lock_guard<std::mutex> l(g_lock);
     g_healthEvents++;
-    if (isPlayer(obj)) {
+    if (mine > 0 || (mine < 0 && isPlayer(obj))) {
         if (!g_playerSeen) logLine("player health identified (%d -> %d)", oldHp, newHp);
         g_playerSeen = obj;
         return g_game.onPlayerHealth(oldHp, newHp, rand() % 100);
     }
     // Until the player has been recognised once, this could be the player, and extra damage must not go to them.
-    if (!g_playerSeen) return newHp;
+    if (mine < 0 && !g_playerSeen) return newHp;
     int hp = g_game.onEnemyHealth(oldHp, newHp, rand() % 100);
     if (hp < oldHp && hp <= 0) g_game.enemyDefeated(rand() % 100, rand());
     return hp;
@@ -113,8 +113,8 @@ extern "C" { extern void lwsm_healthStub(); extern void lwsm_studsStub(); void *
     "movups 0x50(%rsp), %xmm3\n movups 0x60(%rsp), %xmm4\n movups 0x70(%rsp), %xmm5\n"                                \
     "mov %rbp, %rsp\n pop %rbp\n pop %r11\n pop %r10\n pop %r9\n pop %r8\n pop %rdx\n pop %rcx\n"
 asm(".text\n.globl lwsm_healthStub\nlwsm_healthStub:\n" SAVE_ALL
-    // rsi = health object, edi = old value, eax = ebx = new value
-    "mov %rsi, %rcx\n mov %edi, %edx\n mov %eax, %r8d\n call lwsm_onHealth\n" RESTORE_ALL
+    // rsi = health object, edi = old value, eax = ebx = new value, r14 = the part of its owner that holds it
+    "mov %rsi, %rcx\n mov %edi, %edx\n mov %eax, %r8d\n mov %r14, %r9\n call lwsm_onHealth\n" RESTORE_ALL
     "lea 8(%rsp), %rsp\n popfq\n"
     "mov %eax, %ebx\n mov %eax, 0x48(%rsi)\n cmp %edi, %ebx\n jmp *lwsm_healthReturn(%rip)\n"
     ".globl lwsm_studsStub\nlwsm_studsStub:\n" SAVE_ALL
@@ -197,7 +197,7 @@ bool filterMessage(const MSG& g, LRESULT& r) {
         case WM_MBUTTONDOWN: case WM_MBUTTONUP: return true;
     }
     if (m == WM_CLOSE || (m == WM_SYSCOMMAND && (wp & 0xFFF0) == SC_CLOSE)) crash::closed();
-    return input::windowMessage(m, wp);
+    return false;
 }
 
 static ID3D11ShaderResourceView* icon(const sm::ItemDef& d, int material) {
@@ -263,7 +263,6 @@ static void materialsTab() {
     }
     ImGui::EndChild();
 }
-static int g_teachSlot = -2; static double g_teachAt;  // -2: not teaching
 
 static void drawMenu() {
     ImGuiIO& io = ImGui::GetIO();
@@ -354,17 +353,14 @@ static void drawMenu() {
         }
         if (ImGui::BeginTabItem("Materials")) { materialsTab(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Tools")) {
-            int now = scene::activeTool();
-            ImGui::Text("In your hands: %s", now < 0 ? "nothing" : sm::kSlotNames[now]);
-            ImGui::TextWrapped("Building, painting and raising land use up bricks of the material you put down. Whatever breaks terrain gives you its bricks: tools, spades, pickaxes, pneumatic hammers, explosions and vehicles. The Discovery Tool only places what you picked up with it. Tools don't fly.");
-            ImGui::Spacing();
-            ImGui::TextWrapped("If the line above doesn't follow the tool you're using, teach it: press a button, then take out that tool and wait for the message.");
-            for (int s = sm::BUILD; s <= sm::SLOT_COUNT; s++) {
-                int slot = s == sm::SLOT_COUNT ? -1 : s; ImGui::PushID(s);
-                if (ImGui::Button(slot < 0 ? "No tool" : sm::kSlotNames[slot], {170, 0})) { g_teachSlot = slot; g_teachAt = ImGui::GetTime() + 6; g_menuOpen = false; }
-                if (int n = scene::teachProgress(slot)) { ImGui::SameLine(); ImGui::TextDisabled("taught (%d pictures)", n); }
-                ImGui::PopID();
+            const int now = native::tool();
+            ImGui::Text("In your hands: %s", now < 0 ? "no building tool" : sm::kSlotNames[now]); ImGui::Spacing();
+            for (int slot = sm::BUILD; slot < sm::SLOT_COUNT; slot++) {
+                const int i = g_game.equipped[slot]; ImGui::TextDisabled("%s", sm::kSlotNames[slot]); ImGui::SameLine(170);
+                if (i < 0) ImGui::TextUnformatted("none. Make or buy one in the Workshop"); else ImGui::Text("%s, %d uses left", g_game.label(g_game.bag[size_t(i)]).c_str(), g_game.bag[size_t(i)].durability);
             }
+            ImGui::Spacing();
+            ImGui::TextWrapped("Building, painting and raising land use up bricks of the material you put down. Whatever breaks terrain gives you its bricks: tools, spades, pickaxes, pneumatic hammers, explosions and vehicles. The Discovery Tool only places what you picked up with it, %d things at most. What you take out of your backpack is always yours to use.", sm::Survival::kMaxCarried);
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Status")) {
@@ -374,15 +370,15 @@ static void drawMenu() {
             row("Health code", g_hooks[0].active, "found", "not found in this game version, so armor and weapons do nothing");
             row("Stud code", g_hooks[1].active, "found", "not found in this game version, so the workshop can't charge you");
             row("Terrain code", terrain::active(), "found", "not found in this game version, so bricks can't be collected or used up");
-            row("Your character", g_playerSeen != 0, "recognised", "not recognised yet, take some damage once");
+            row("Your character", native::hasPlayer() || g_playerSeen, "found", "not in a world yet");
             row("Stud counter", g_studsObject != 0, "recognised", "not recognised yet, pick up a few studs");
             row("Backpack code", native::active(), "found", "not found in this game version, so weapons and armor only work from this menu");
             char places[64]; snprintf(places, sizeof places, "room for %zu in the backpack, %zu in use", g_game.stands.size(), size_t(std::count_if(g_game.bag.begin(), g_game.bag.end(), [](const sm::Owned& o) { return o.stand >= 0; }))); row("Items", !g_game.stands.empty(), places, "not added yet. Press Install in Survival Forge again");
             row("Item models", scene::armorSeen(), "loaded", "none seen yet. Take something out of your backpack");
             if (g_care) ImGui::TextWrapped("The game crashed while starting, so %s. \"Install again\" in Survival Forge turns everything on again.", crash::kCare[g_care]);
-            row("Menu pictures", scene::seenPictures() > 0, "recognised", scene::knownPictures() ? "none on screen yet" : "not known. Press Install in Survival Forge again");
             row("Materials", !sm::gBiomes.empty(), "read from your game", "the built-in list is used. Press Install in Survival Forge again to read your game's own");
-            row("Tool controls", input::active, "working", "no tool use seen yet");
+            row("Building tools", native::toolsActive(), "connected to the game's own", "not found in this game version, so they aren't limited");
+            row("Flying", native::flyingActive(), "off", "on. Either you chose that in Survival Forge, or this game version is different");
             ImGui::TextDisabled("Health changes seen: %d   Stud changes seen: %d", g_healthEvents, g_studEvents);
             ImGui::Spacing();
             ImGui::TextWrapped("If something here stays orange, open Survival Forge and press \"Save problem report\".");
@@ -407,15 +403,10 @@ static void drawHud(double now) {
         ImGui::SetNextWindowPos({size.x / 2, 12}, 0, {.5f, 0}); ImGui::SetNextWindowBgAlpha(.7f);
         ImGui::Begin("##hint", nullptr, flags); ImGui::TextUnformatted("Press F8 or Insert for Survival Mode (on many laptops: Fn + F8)"); ImGui::End();
     }
-    if (g_teachSlot != -2) {
-        double left = g_teachAt - now; ImGui::SetNextWindowPos({size.x / 2, size.y * .3f}, 0, {.5f, .5f}); ImGui::SetNextWindowBgAlpha(.7f);
-        ImGui::Begin("##teach", nullptr, flags); if (g_teachSlot < 0) ImGui::Text("Put your tools away (%.0f)", std::max(0., left)); else ImGui::Text("Take out the %s (%.0f)", sm::kSlotNames[g_teachSlot], std::max(0., left)); ImGui::End();
-        if (left <= 0) { scene::teach(g_teachSlot); g_game.messages.push_back("Got it"); g_teachSlot = -2; }
-    }
     if (!g_game.enabled) return;
     ImGui::SetNextWindowPos({16, size.y - 16}, 0, {0, 1}); ImGui::SetNextWindowBgAlpha(.45f);
     ImGui::Begin("##hud", nullptr, flags);
-    int tool = scene::activeTool();
+    const int tool = native::tool();
     auto line = [](const char* what, int m) { ImGui::TextDisabled("%s", what); ImGui::SameLine(); brickPicture(m, 15); ImGui::SameLine(); ImGui::Text("%s  %d", sm::gMaterials[size_t(m)].name.c_str(), g_game.bricks(m)); };
     if (tool >= 0 && g_game.lastLaid >= 0) line("Building with", g_game.lastLaid);
     if (g_game.lastDug >= 0) line("Collected", g_game.lastDug);
@@ -500,7 +491,7 @@ static void drawFrame(IDXGISwapChain* chain) {
     back->Release();
     if (!view) return;
     { static const double shown = seconds(); crash::alive(seconds() - shown); }
-    input::hook(); input::frame(g_window);
+    input::hook();
     readInput();
     ImGui_ImplDX11_NewFrame();
     ImGui::NewFrame();
