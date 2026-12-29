@@ -87,6 +87,12 @@ static void writeGame(const fs::path& dir) {
     w.add("chars\\weapons.txt", std::string("ITEM_TYPE SWORD_KNIGHT\r\n{\r\n\tobj Sword\r\n\tscn Sword_Knight\r\n\tdamage 4\r\n\tsword\r\n\tname ITEM_SWORD\r\n\tprice 500\r\n}\r\nitem_type SWORD_GOLD\r\n{\r\n\treference SWORD_KNIGHT\r\n\tprice 900\r\n}\r\nitem_type PickaxeA\r\n{\r\n\tobj Pick\r\n\tscn Tools\\\r\n}\r\nitem_type RAYGUN\r\n{\r\n\tobj nowhere\r\n\tactualgun\r\n}\r\nitem_type SWORD_KNIGHT\r\n{\r\n\tdamage 9\r\n}\r\n"));
     for (const char* m : {"sword_knight", "tools\\pick"}) { w.add(std::string("chars\\misc\\items\\") + m + "_dx11.gsc", model()); w.add(std::string("chars\\misc\\items\\") + m + "_dx11.nxg_textures", textures(flat(16, 200, 100, 9))); }
     w.add("chars\\misc\\items\\discoverybrick_dx11.gsc", model());
+    {   // worlds and what they grow from
+        const std::string t = "stuff\\terraform\\"; std::string land = biome::kPlainLand; w.add(t + "biomes\\definitions\\plains.txt", land + "DefaultTheme \"Desert\" 1.0\r\nIconFileName \"ThemeIcon_Plains\"\r\n");
+        w.add(t + "biomes\\groups\\index.txt", std::string("BiomeGroup SingleBiome_Plains 1.0 Tier1SingleBiomeGroup")); w.add(t + "biomes\\groups\\allbiomes.txt", std::string("Version 0\r\nAddBiome\r\n{\r\n\tType = \"Plains\"\r\n}\r\n")); w.add(t + "biomes\\groups\\genericandsignaturebiomes.txt", std::string("Version 0\r\n"));
+        w.add(t + "biomes\\galaxymapbiomecolours.txt", std::string("Version 0\r\nBiome\r\n{\r\n\tName = \"Plains\"\r\n\tColour = < 51, 102, 204 >\r\n\tWaterColour = < 15, 130, 225 >\r\n}\r\n"));
+        w.add(t + "worldtypes.txt", std::string("Version 0\r\nWorldType \"small\" // one\r\n{\r\n\tShortName = \"F\"\r\n\tSize = 50\r\n\tBiomeGroup = \"Tier3SingleBiomeGroup\"\r\n}\r\nWorldType \"race\"\r\n{\r\n\tShortName = \"U\"\r\n}\r\n"));
+    }
     w.add("chars\\super_character_texture\\lego_colours\\solid_brightteal_dx11.tex", tex::encodeDds(flat(16, 0, 170, 170), false));
     w.add("icons\\hud\\icon brickbybrick_dx11.tex", tex::encodeDds(flat(64, 1, 200, 3), true));
     Bytes d = w.build("x"); std::fill(d.begin() + 8, d.begin() + 12, 0); sm::writeFile(dir / "GAME0.DAT", text(d));
@@ -97,7 +103,8 @@ static void writeGame(const fs::path& dir) {
     d = x.build("x"); std::fill(d.begin() + 8, d.begin() + 12, 0); sm::writeFile(dir / "DLC4.DAT", text(d));
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1) { fs::create_directories(argv[1]); writeGame(argv[1]); return 0; }  // only the made-up game, to look at the app with
     {   // compression
         const std::string want = "survival survival survival";
         auto chunk = [](const char* k, uint32_t a, uint32_t b, const Bytes& z) { Bytes o(k, k + 4); cd::put(o, a); cd::put(o, b); add(o, z); return o; };
@@ -191,7 +198,7 @@ int main() {
         CHECK(w->notes.empty()); std::map<std::string, int> pieces; for (auto& p : w->body) pieces[p.pool]++; CHECK(w->body.size() == 11 && pieces["Head Back"] == 1 && pieces["Body Back"] == 1 && pieces["Head Front"] == 1 && pieces["Hips"] == 1 && pieces["Left Arm"] == 1); for (auto& p : w->body) if (!strcmp(p.pool, "Hips")) CHECK(std::fabs(p.mesh.verts[0].p.y - .1131f) < .001f);
         { Bytes broken = bodyFile(); for (size_t cut = 0; cut + 100 < broken.size(); cut += 41) { bool threw = false; try { body::read(Bytes(broken.begin(), broken.begin() + long(cut))); } catch (std::exception&) { threw = true; } CHECK(threw); } for (size_t i = 0; i < broken.size(); i += 7) { Bytes x = broken; x[i] ^= 0x5F; try { body::read(x); } catch (std::exception&) {} } }  // damaged files are refused, not crashed on
         { auto mat = [&](const char* id) { return w->materials.at(size_t(sm::findMaterial(w->materials, id))); }; CHECK(w->materials.size() == 161 && mat("DirtyRust").name == "Dirty Old Rust" && mat("BlueSand").name == "Blue Sand" && mat("BlueSand").look == sm::SANDY && mat("LegoBrick_Solid_Black").name == "Very Black" && mat("Music").name == "Music Brick");
-          CHECK(w->biomes.size() == 1 && w->biomes[0] == "RUSTY" && mat("DirtyRust").biomes.size() == 1 && mat("BlueSand").biomes.size() == 1 && mat("Lava").biomes.empty() && mat("Sand").biomes.empty()); CHECK(mat("Lava").rgb[0] == 1 && std::fabs(mat("Grass").rgb[1] - 160 / 255.f) < .03f); CHECK(w->materialPictures.size() == 9); }
+          CHECK(w->biomes.size() == 2 && w->biomes[1] == "RUSTY" && mat("DirtyRust").biomes.size() == 1 && mat("BlueSand").biomes.size() == 1 && mat("Lava").biomes.empty() && mat("Sand").biomes.size() == 1); CHECK(mat("Lava").rgb[0] == 1 && std::fabs(mat("Grass").rgb[1] - 160 / 255.f) < .03f); CHECK(w->materialPictures.size() == 9); }
         {   // the game's own items
             auto it = [&](const char* id) { auto* i = c.items.find(id); CHECK(i); return i ? *i : GameItem(); }; CHECK(c.items.all.size() == 6); GameItem gold = it("sword_gold"); CHECK(gold.damage == 4 && gold.price == 900 && gold.kind == GameItem::WEAPON && gold.object == "Sword" && gold.label == "Knight's Sword (Sword Gold)"); CHECK(it("PickaxeA").kind == GameItem::TOOL && it("PickaxeA").label == "Pickaxe A" && it("cookie").kind == GameItem::OTHER && it("RAYGUN").kind == GameItem::WEAPON);
             CHECK(w->gear.size() == 4 && w->gearWithout == 1); auto items = studio::allItems(dir, w.get()); CHECK(sm::starterWeapon(items) == "game_sword_knight"); for (auto& d : items) { CHECK(d.slot > sm::WEAPON || d.game); if (d.id == "game_pickaxea") CHECK(d.dig == 60 && d.slot == sm::WEAPON); }
@@ -239,6 +246,13 @@ int main() {
         CHECK(toText(characterFromText("raider", toText(n))) == toText(n)); CHECK(characterFromText("x", toText(n)).parts["Hat"].scale == 1.5f); sm::writeFile(dir / "SurvivalMode" / "characters" / "guard.txt", std::string("name=Guard\nweapon=game:SWORD_GOLD\npart=Body Front\tlwsm:shirt\t0 1 0\nspawns=0\n")); { sm::fs::create_directories(dir / "SurvivalMode" / "gear"); sm::writeFile(dir / "SurvivalMode" / "gear" / "game_sword_gold.txt", std::string("name=x\npower=77\nprice=5\ndurability=9\n")); }
         sm::writeFile(dir / "SurvivalMode" / "parts" / "shirt.txt", std::string("name=Shirt\npool=Body Front\n")); sm::writeFile(dir / "SurvivalMode" / "parts" / "both.txt", std::string("name=Both\npool=Body Front\nback=own\n")); sm::writeFile(dir / "SurvivalMode" / "characters" / "twin.txt", std::string("name=Twin\npart=Body Front\tlwsm:both\nspawns=0\n")); { sm::ItemDef h; h.id = "custom_cap"; h.name = "Cap"; h.custom = true; h.model = "item:SWORD_KNIGHT"; h.slot = sm::HEAD; h.bends = true; sm::ItemDef b = sm::itemFromText("cap", sm::itemToText(h)); CHECK(b.model == h.model && b.bends && b.slot == sm::HEAD); sm::fs::create_directories(dir / "SurvivalMode" / "items"); sm::writeFile(dir / "SurvivalMode" / "items" / "cap.txt", sm::itemToText(h));
           h.name = "Vest"; h.slot = sm::TORSO; sm::writeFile(dir / "SurvivalMode" / "items" / "vest.txt", sm::itemToText(h)); h.name = "Pants"; h.slot = sm::LEGS; sm::writeFile(dir / "SurvivalMode" / "items" / "pants.txt", sm::itemToText(h)); h.name = "Blade \"One\""; h.slot = sm::WEAPON; h.like = "PickaxeA"; sm::writeFile(dir / "SurvivalMode" / "items" / "blade.txt", sm::itemToText(h)); h.name = "Bare"; h.slot = sm::HEAD; h.model = h.like = ""; sm::writeFile(dir / "SurvivalMode" / "items" / "bare.txt", sm::itemToText(h)); } { const uint8_t png[] = {137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,144,119,83,222,0,0,0,12,73,68,65,84,120,156,99,248,207,192,0,0,3,1,1,0,201,254,146,239,0,0,0,0,73,69,78,68,174,66,96,130}; for (const char* f : {"shirt.png", "both.png", "both.back.png"}) sm::writeFile(dir / "SurvivalMode" / "parts" / f, std::string((const char*)png, sizeof png)); }
+        {   // the biome: the game's own with snow on top, and kept the same through a save
+            CHECK(w->lands.size() == 1 && w->lands[0] == "PLAINS"); biome::NewBiome b; b.id = "hills"; b.name = "Snowy Hills"; b.often = 3; b.land[0] = .25f; b.def = biome::parse(w->files.readText(studio::kLands + "PLAINS.TXT")); b.theme = biome::parse(w->files.readText(studio::kThemes + "DESERT.TXT"));
+            for (auto& l : biome::stage(b.def, "Composition")->in) for (auto& x : l.in) if (biome::same(x.word(), "Grass")) x.v = {"#Snow"};
+            const fs::path d = dir / "SurvivalMode" / "biomes"; fs::create_directories(d); sm::writeFile(d / "hills.txt", biome::settingsText(b)); sm::writeFile(d / "hills.land", biome::write(b.def)); sm::writeFile(d / "hills.theme", biome::write(b.theme)); auto v = studio::loadBiomes(dir);
+            CHECK(v.size() == 1 && v[0].name == "Snowy Hills" && v[0].often == 3 && v[0].land[0] == .25f && biome::write(v[0].def) == biome::write(b.def) && biome::write(v[0].theme) == biome::write(b.theme) && biome::settingsText(v[0]) == biome::settingsText(b));
+            const studio::Land l = studio::landOf(*biome::grow(b.def, {}, 3, 2), w->materials); CHECK(l.strange.empty() && l.ground.size() > 64 * 64 * 6);
+        }
         sm::writeFile(dir / "SurvivalMode" / "characters" / "raider.txt", toText(n)); { NewCharacter k = n; k.id = "bare"; k.name = "Bare"; for (auto& a : k.armor) a = ""; sm::writeFile(dir / "SurvivalMode" / "characters" / "bare.txt", toText(k)); } std::string numbers;
         sm::writeFile(dir / "SurvivalMode" / "parts" / "broken.txt", std::string("name=Broken\npool=Hat\n"));
         for (int round = 0; round < 2; round++) {  // the second build replaces the first
@@ -246,7 +260,7 @@ int main() {
             CHECK(r.items == 900 && r.places == 900); std::string now = sm::readFile(dir / "SurvivalMode" / "standins.txt"); CHECK(!now.empty() && (!round || now == numbers)); numbers = now;  // saved games know the items by name
         }
         CHECK(sm::readFile(dir / "PATCH.DAT") == theirs); CHECK(!fs::exists(dir / "PATCH1.DAT")); CHECK(!fs::exists(dir / "SurvivalMode" / "pictures.txt") && !fs::exists(dir / "SurvivalMode" / "tools.txt"));  // from an older version
-        { auto v = sm::defaultMaterials(); std::vector<std::string> b; sm::applyMaterials(sm::readFile(dir / "SurvivalMode" / "materials.txt"), v, b); CHECK(v.size() == 161 && b.size() == 1); }
+        { auto v = sm::defaultMaterials(); std::vector<std::string> b; sm::applyMaterials(sm::readFile(dir / "SurvivalMode" / "materials.txt"), v, b); CHECK(v.size() == 161 && b.size() == 2); }
         dat::Archive p((dir / "PATCH0.DAT").string(), true); auto get = [&](const char* f) { return text(p.read(f)); };
         std::string col = get("chars\\collection.txt"); CHECK(col.find("SomeoneElse") != col.npos);  // builds on the other mod's copy
         CHECK(col.find("collect \"LWSM_raider\" locked buy_in_shop 1234") != col.npos && col.find("customiser_parts") != col.npos && col.find("collect \"LWSM_survivor\" UnlockedByDefault") != col.npos);
@@ -281,6 +295,14 @@ int main() {
             CHECK(usualWeight(t + "AddCharacter = \"Fish\"\r\nWeight = 50\r\nSetFlag = \"WaterSpawn\"\r\nEndCharacter\r\nAddCharacter = \"King\"\r\nWeight 9\r\nSetFlag = \"OnlyOne\"\r\nEndCharacter\r\nAddCharacter = \"Bat\"\r\nWeight = 2\r\nSpawn_Time = Night\r\nEndCharacter\r\nAddCharacter = \"LWSM_x\"\r\nEndCharacter\r\n") == 4);
             CHECK(usualWeight(list) == 0 && spawnText({{"a", OFTEN}}, 0).empty() && spawnText({{"a", OFTEN, true}}, 0).find("OnlyOne") != std::string::npos); CHECK(spawnText({{"a", SOMETIMES}}, 4).find("SetFlag = \"OnlyOne\"") != std::string::npos && spawnText({{"a", OFTEN}}, 4).find("OnlyOne") == std::string::npos);
             for (int k = 0; k < 4; k++) CHECK(howCommon(kCommonWeight[k]) == k); CHECK(howCommon(NewCharacter().weight) == SOMETIMES && howCommon(3) == OFTEN && howCommon(.05f) == RARE);  // characters made before keep the word they had
+        }
+        {   // a biome of the player's own is next to the game's in every list
+            auto read = [&](const std::string& f) { return get(f.c_str()); }; const std::string t = "stuff\\terraform\\"; const std::string def = read(t + "biomes\\definitions\\lwsm_hills.txt"), th = read(t + "themes\\lwsm_hillstheme.txt"), types = read(t + "worldtypes.txt"), groups = read(t + "biomes\\groups\\index.txt");
+            CHECK(!def.compare(0, 20, "BiomeFileVersion 5\r\n") && def.find("DefaultTheme \"LWSM_hillsTheme\" 1.0") != def.npos && def.find("IconFileName \"ThemeIcon_LWSM_hills\"") != def.npos && def.find("AddBrickType = #Snow") != def.npos);
+            CHECK(th.find("AddCharacter = \"LWSM_raider\"") != th.npos && th.find("Cowboy") != th.npos); CHECK(read(t + "biomes\\groups\\singlebiome_lwsm_hills.txt").find("Type = \"LWSM_hills\"") != std::string::npos);
+            CHECK(groups.find("Tier1SingleBiomeGroup\r\n") != groups.npos && groups.find("BiomeGroup SingleBiome_LWSM_hills 3.0 Tier3SingleBiomeGroup") != groups.npos && groups.find("BiomeGroup SingleBiome_LWSM_hills 1.0 LWSM_Biomes") != groups.npos);
+            CHECK(types.find("ShortName = \"T\"") != types.npos && types.find("BiomeGroup = \"LWSM_Biomes\"") != types.npos); CHECK(read(t + "biomes\\groups\\allbiomes.txt").find("Type = \"LWSM_hills\"") != std::string::npos); CHECK(read(t + "biomes\\galaxymapbiomecolours.txt").find("Name = \"LWSM_hills\"") != std::string::npos);
+            CHECK(read(t + "themes\\index.txt").find("LWSM_hillsTheme.txt 1\r\n") != std::string::npos); CHECK(get("stuff\\text\\patch.csv").find("\"LWSM_HILLSTHEME\",\"All\",\"Game\",\"Snowy Hills\"") != std::string::npos); tex::Image icon; CHECK(tex::decode(p.read("icons\\themeicons\\themeicon_lwsm_hills_dx11.tex"), icon) && icon.w == 256);
         }
         CHECK(!p.has("chars\\templatecharacters\\minifigtemplate_standard.txt") && !p.has("chars\\minifig\\custom\\custom_01.txt"));  // the game's own characters stay as they are
         CHECK(get("abilities\\lwsm_characters.txt").find("AggressiveBehaviour") != std::string::npos); CHECK(get("stuff\\text\\patch.csv").find("Rai'der") != std::string::npos);

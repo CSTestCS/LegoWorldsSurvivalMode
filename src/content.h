@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include "biome.h"
 #include "cd.h"
 #include "dat.h"
 #include "gsc.h"
@@ -470,7 +471,7 @@ class Builder {
     std::string newXml_, collect_, spawns_, csv_, abilities_; std::vector<cd::Entry> minifigs_, faces_;
     std::map<std::string, std::map<size_t, std::vector<int>>> linked_;  // xml file -> insert position -> hashes
     std::map<std::string, std::string> fresh_;                          // pool -> new <resource> elements
-    std::map<std::string, std::vector<Spawn>> spawnIn_;
+    std::map<std::string, std::vector<Spawn>> spawnIn_; std::vector<std::string> themes_;
     std::optional<Template> base_; std::string object_; int serial_ = 0;
     const std::string kDir = "CHARS\\MINIFIG\\LWSM\\";
     static constexpr const char* kSuper = "Chars\\Super_Character\\"; static constexpr const char* kTex = "Chars\\Super_Character_Texture\\";
@@ -485,6 +486,14 @@ class Builder {
     }
     void addIcons() { for (size_t i = 0; i < icons_.size(); i++) r_.files.add("ICONS\\LWSM\\PARTS" + std::to_string(i) + "_DX11.TSH", iconSheet(icons_[i])); }
 
+    void addBiomes() {
+        biome::Placing to; to.edit = [&](const std::string& f) { return f_.has(f) ? &edit(f, "") : nullptr; }; to.add = [&](const std::string& f, const std::string& t) { text_[f] = t; }; to.note = [&](const std::string& n) { note(n); };
+        biome::place(biomes, to);
+        for (auto& b : biomes) {
+            themes_.push_back(b.themeName()); const std::string nm = clean(b.name); csv_ += "\"" + upper(b.themeName()) + "\",\"All\",\"Game\""; for (int i = 0; i < 24; i++) csv_ += ",\"" + nm + "\""; csv_ += "\r\n";
+            if (auto it = biomeIcons.find(b.id); it != biomeIcons.end() && it->second.w) r_.files.add("ICONS\\THEMEICONS\\THEMEICON_" + upper(b.type()) + "_DX11.TEX", tex::encodeDds(it->second, false));
+        }
+    }
     std::string& edit(const std::string& path, const std::string& empty) { auto it = text_.find(path); if (it != text_.end()) return it->second; return text_[path] = f_.has(path) ? f_.readText(path) : empty; }
     void note(const std::string& s) { if (std::find(r_.notes.begin(), r_.notes.end(), s) == r_.notes.end()) r_.notes.push_back(s); }
 
@@ -720,7 +729,7 @@ public:
 
         std::string nm = clean(n.name); csv_ += "\"" + tag + "\",\"All\",\"Char\""; for (int i = 0; i < 24; i++) csv_ += ",\"" + nm + "\""; csv_ += "\r\n";
         collect_ += "collect \"" + id + "\" " + (n.price <= 0 ? "UnlockedByDefault no_progress" : "locked buy_in_shop " + std::to_string(n.price) + " no_progress") + " owning_set_path \"icons/hud/logo_minifigures.tex\" customiser_parts\r\n";
-        if (n.spawns) for (auto& th : c_.themes) if (n.themes.empty() ? th != "Empty" && th != "Developer" : std::find(n.themes.begin(), n.themes.end(), th) != n.themes.end()) spawnIn_[th].push_back({id, howCommon(n.weight), !n.themes.empty()});
+        if (n.spawns) for (auto& th : themes_) if (n.themes.empty() ? th != "Empty" && th != "Developer" : std::find(n.themes.begin(), n.themes.end(), th) != n.themes.end()) spawnIn_[th].push_back({id, howCommon(n.weight), !n.themes.empty()});
         r_.added.push_back(id);
     }
     static bool usable(const cd::File& d) { return d.list("Material") && d.list("Texture") && d.list("Attachment") && !d.list("Attachment")->empty() && d.list("Animation Sets"); }
@@ -735,6 +744,7 @@ public:
             const bool open = who.empty(); if (open) who.push_back(cd::nameHash("LWSM_survivor"));
             addPart(b, who, open);
         };
+        themes_ = c_.themes; addBiomes();
         if (!built_.empty() || !items_.places.empty() || !items_.weapons.empty()) { base_ = findTemplate(f_); object_ = base_->object; }
         for (auto it = built_.begin(); it != built_.end();) try { add(*it); ++it; } catch (std::exception& e) { note(it->part.name + ": " + e.what()); it = built_.erase(it); }
         if ((!items_.places.empty() && !items_.models.empty()) || !items_.weapons.empty()) addItems();
@@ -749,7 +759,7 @@ public:
         if (!csv_.empty()) { std::string& t = edit("STUFF\\TEXT\\PATCH.CSV", "\xEF\xBB\xBF\"LABEL\",\"PLATFORM\",\"TYPE\",\"ENGLISH\",\"AMERICAN\",\"FRENCH\",\"GERMAN\",\"SPANISH\",\"ITALIAN\",\"DANISH\",\"JAPANESE\",\"RUSSIAN\",\"HUNGARIAN\",\"CZECH\",\"POLISH\",\"FRENCH CANADIAN\",\"SWEDISH\",\"NORWEGIAN\",\"BR PORTUGUESE\",\"DUTCH\",\"PORTUGUESE\",\"KOREAN\",\"CHINESE SIMPLIFIED\",\"MEXICAN\",\"CHINESE TRADITIONAL\",\"TURKISH\",\"ARABIC\"\r\n"); if (!t.empty() && t.back() != '\n') t += "\r\n"; t += csv_; }
         if (!abilities_.empty()) { r_.files.add("ABILITIES\\LWSM_CHARACTERS.TXT", abilities_); edit("ABILITIES\\ABILITIES.TXT", "") += "\r\ntxt_file \"abilities/lwsm_characters.txt\"\r\n"; }
         for (auto& s : spawnIn_) {
-            std::string& t = edit("STUFF\\TERRAFORM\\THEMES\\" + s.first + ".TXT", ""); size_t at = std::string::npos, p = 0;
+            std::string& t = edit("STUFF\\TERRAFORM\\THEMES\\" + upper(s.first) + ".TXT", ""); size_t at = std::string::npos, p = 0;
             for (auto& l : lines(t)) { size_t next = std::min(t.find('\n', p), t.size() - 1) + 1; if (at == t.npos && same(noComment(l), "Characters")) at = next; else if (at == p && noComment(l) == "{") { at = next; std::string add = spawnText(s.second, usualWeight(t)); t.insert(at, add); at = 0; break; } else if (at == p && noComment(l).empty()) at = next; p = next; }
             if (at != 0) note("New characters can't be placed in " + pretty(s.first) + ": its file has an unexpected layout.");
         }
@@ -758,6 +768,7 @@ public:
         for (auto& t : text_) if (!f_.has(t.first) || f_.readText(t.first) != t.second) r_.files.add(t.first, t.second);
         addIcons(); return std::move(r_);
     }
+    std::vector<biome::NewBiome> biomes; std::map<std::string, tex::Image> biomeIcons;
     std::map<std::string, tex::Image> portraits;                         // the icons of the characters
     void list(const char* path, const std::vector<cd::Entry>& add) { cd::File x(f_.read(path)); auto* l = x.list("Char Def Files"); if (!l) throw Problem("The game's character list has an unexpected layout."); for (auto& e : add) l->push_back(cd::make(e, "CharDef File")); r_.files.add(path, x.build()); }
 };

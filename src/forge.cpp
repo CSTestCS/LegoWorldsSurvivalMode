@@ -334,7 +334,8 @@ static bool isThere(const path& p) { std::error_code e; return sm::fs::exists(p,
 static path itemsDir() { return g_game / L"SurvivalMode" / L"items"; }
 static path partsDir() { return modDir(g_game) / L"parts"; }
 static path peopleDir() { return modDir(g_game) / L"characters"; }
-static void refreshItems() { g_items.clear(); g_parts.clear(); g_people.clear(); if (g_game.empty()) return; g_items = sm::loadItems(itemsDir()); g_parts = loadParts(g_game); g_people = loadCharacters(g_game); }
+static void refreshBiomes();
+static void refreshItems() { refreshBiomes(); g_items.clear(); g_parts.clear(); g_people.clear(); if (g_game.empty()) return; g_items = sm::loadItems(itemsDir()); g_parts = loadParts(g_game); g_people = loadCharacters(g_game); }
 
 // Reading the game's files and building the new ones takes a while, so it happens beside the window.
 struct Job { std::thread worker; std::atomic<bool> running{false}, finished{false}; std::mutex lock; std::string step, error, done; Report report; bool built = false; } g_job;
@@ -999,6 +1000,7 @@ static void partsTab() {
 
 // ---------------------------------------------------------------- characters
 
+static std::string themeTitle(const std::string&); static std::vector<std::string> mine();
 static content::NewCharacter g_who; static bool g_whoUnsaved = false;
 static void openCharacter(const content::NewCharacter& c) { g_who = c; g_whoUnsaved = false; g_lookChanged = true; }
 static void newCharacter() {
@@ -1120,8 +1122,8 @@ static void peopleTab() {
         float half = (ImGui::GetContentRegionAvail().x - 130) / 2 - 4; ImGui::SetNextItemWidth(half); ch |= ImGui::InputInt("##h", &g_who.health); ImGui::SetItemTooltip("Health"); ImGui::SameLine(0, 8); ImGui::SetNextItemWidth(half); ch |= ImGui::InputInt("Health, damage", &g_who.damage); g_who.health = std::clamp(g_who.health, 1, 100); g_who.damage = std::clamp(g_who.damage, 0, 100);
         ch |= ImGui::Checkbox("Lives in worlds", &g_who.spawns);
         if (g_who.spawns) {
-            ImGui::SameLine(); ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 130); std::string shown = g_who.themes.empty() ? "Every biome" : g_who.themes.size() == 1 ? content::pretty(g_who.themes[0]) : std::to_string(g_who.themes.size()) + " biomes";
-            if (ImGui::BeginCombo("Biomes", shown.c_str())) { for (auto& t : cat.themes) { auto it = std::find(g_who.themes.begin(), g_who.themes.end(), t); bool on = it != g_who.themes.end(); if (ImGui::Checkbox(content::pretty(t).c_str(), &on)) { if (on) g_who.themes.push_back(t); else g_who.themes.erase(it); ch = true; } } ImGui::EndCombo(); }
+            ImGui::SameLine(); ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 130); std::string shown = g_who.themes.empty() ? "Every biome" : g_who.themes.size() == 1 ? themeTitle(g_who.themes[0]) : std::to_string(g_who.themes.size()) + " biomes";
+            if (ImGui::BeginCombo("Biomes", shown.c_str())) { auto themes = cat.themes; for (auto& b : mine()) themes.push_back(b); for (auto& t : themes) { auto it = std::find(g_who.themes.begin(), g_who.themes.end(), t); bool on = it != g_who.themes.end(); if (ImGui::Checkbox(themeTitle(t).c_str(), &on)) { if (on) g_who.themes.push_back(t); else g_who.themes.erase(it); ch = true; } } ImGui::EndCombo(); }
             int common = content::howCommon(g_who.weight); if (ImGui::Combo("How common", &common, content::kCommon, 4)) { g_who.weight = content::kCommonWeight[common]; ch = true; }
             ImGui::SetItemTooltip("Of the characters that appear in a biome, this one is about\nRare: 1 in 500\nSometimes: 1 in 150\nOften: 1 in 40\nVery often: 1 in 10\nThere is never more than one at a time of a rare or occasional character.");
         }
@@ -1135,6 +1137,8 @@ static void peopleTab() {
     if (g_lookChanged && !busy()) { dressUp(g_worn, g_who); optionsFor(""); g_lookChanged = false; }
     ImGui::BeginChild("view"); view(g_worn.drawn(), &g_worn.missing); ImGui::EndChild();
 }
+
+#include "biometab.h"
 
 static void makeBackView() { ID3D11Texture2D* b = nullptr; if (SUCCEEDED(g_chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&b))) { g_dev->CreateRenderTargetView(b, nullptr, &g_backView); b->Release(); } }
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -1190,7 +1194,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         ImGui::BeginChild("content", {0, -ImGui::GetFrameHeightWithSpacing()});
         if (ImGui::BeginTabBar("tabs")) {
             auto tab = [&](const char* name, int i, auto&& f) { if (ImGui::BeginTabItem(name, nullptr, open == i ? ImGuiTabItemFlags_SetSelected : 0)) { f(); ImGui::EndTabItem(); } };
-            tab("Install", 0, installTab); tab("Armor, weapons and tools", 1, itemsTab); tab("Character parts", 2, partsTab); tab("Characters", 3, peopleTab);
+            tab("Install", 0, installTab); tab("Armor, weapons and tools", 1, itemsTab); tab("Character parts", 2, partsTab); tab("Characters", 3, peopleTab); tab("Biomes", 4, biomesTab);
             open = -1; ImGui::EndTabBar();
         }
         ImGui::EndChild();

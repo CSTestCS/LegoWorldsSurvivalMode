@@ -198,6 +198,8 @@ struct World {
     std::vector<body::Piece> body; Bones rig; std::vector<std::string> notes;
     std::map<std::string, Mesh> bones;                          // the skeleton shapes of the body, per part
     std::unique_ptr<content::ModelFinder> finder;
+    std::vector<std::pair<std::string, int>> cells;             // what the game calls every kind of brick, and the material it is
+    std::vector<std::string> lands, islands;                    // the game's biomes, and the shapes its worlds have
     std::vector<content::Shade> colors, shades;                 // colors the game has a name for, and the ones its parts are tinted with
     std::vector<sm::ItemDef> gear; std::map<std::string, content::ModelFile> gearModels; int gearWithout = 0;
 };
@@ -326,11 +328,17 @@ inline void readColors(World& w) {
         w.shades.push_back(s);
     }
 }
+inline const std::string kLands = "STUFF\\TERRAFORM\\BIOMES\\DEFINITIONS\\", kThemes = "STUFF\\TERRAFORM\\THEMES\\", kIslands = "STUFF\\TERRAFORM\\ISLANDS\\";
+inline void readLands(World& w) {
+    for (auto& f : w.files.names) for (auto& k : {std::pair{&kLands, &w.lands}, {&kIslands, &w.islands}}) if (!f.compare(0, k.first->size(), *k.first) && content::ends(f, ".TXT") && !content::ends(f, "\\INDEX.TXT")) k.second->push_back(content::stem(f));
+    if (w.files.has("STUFF\\TERRAFORM\\CELLTYPES.TXT")) try { for (auto& l : biome::parse(w.files.readText("STUFF\\TERRAFORM\\CELLTYPES.TXT"))) if (biome::same(l.key, "CellType") && !l.word().empty()) if (int m = sm::findMaterial(w.materials, l.word()); m >= 0) w.cells.push_back({l.word(), m}); } catch (std::exception&) {}
+    if (w.cells.size() < 20) { w.cells.clear(); for (size_t i = 0; i < w.materials.size(); i++) w.cells.push_back({w.materials[i].id, int(i)}); }
+}
 inline std::shared_ptr<World> openWorld(const fs::path& game, const Progress& say) {
     auto w = std::make_shared<World>(); w->files.open(game, [&](const std::string& n) { say("Reading " + n); });
     if (!w->files.has(content::Catalog::kMainXml)) throw content::Problem(w->files.skipped.empty() ? "The game's files (GAME.DAT and so on) weren't found in this folder." : "The game's files couldn't be read. " + w->files.skipped[0]);
     w->catalog.load(w->files, [&](const std::string& n) { say("Reading " + n); });
-    readBody(*w); readMaterials(*w, say); say("Reading colors, weapons and tools"); readColors(*w);
+    readBody(*w); readMaterials(*w, say); readLands(*w); say("Reading colors, weapons and tools"); readColors(*w);
     w->finder = std::make_unique<content::ModelFinder>(w->files); w->gear = gearOf(w->catalog, *w->finder, &w->gearModels, &w->gearWithout);
     if (w->gear.empty()) w->notes.push_back(w->files.has("CHARS\\ITEMS.TXT") ? "None of the game's weapons could be read, so only the mod's own are offered." : "The game's list of weapons (Items.txt) wasn't found, so only the mod's own are offered.");
     return w;
@@ -340,6 +348,7 @@ inline std::string idOf(const fs::path& p) { auto u = p.stem().u8string(); retur
 inline std::vector<std::string> idsIn(const fs::path& dir) { std::vector<std::string> v; std::error_code ec; for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) if (it->path().extension() == ".txt" && sm::safeId(idOf(it->path())) == idOf(it->path())) v.push_back(idOf(it->path())); std::sort(v.begin(), v.end()); return v; }
 inline std::vector<content::NewCharacter> loadCharacters(const fs::path& game) { std::vector<content::NewCharacter> v; for (auto& id : idsIn(modDir(game) / "characters")) v.push_back(content::characterFromText(id, sm::readFile(modDir(game) / "characters" / (id + ".txt")))); return v; }
 inline std::vector<content::NewPart> loadParts(const fs::path& game) { std::vector<content::NewPart> v; for (auto& id : idsIn(modDir(game) / "parts")) v.push_back(content::partFromText(id, sm::readFile(modDir(game) / "parts" / (id + ".txt")))); return v; }
+inline std::vector<biome::NewBiome> loadBiomes(const fs::path& game) { std::vector<biome::NewBiome> v; const fs::path d = modDir(game) / "biomes"; for (auto& id : idsIn(d)) v.push_back(biome::fromText(id, sm::readFile(d / (id + ".txt")), sm::readFile(d / (id + ".land")), sm::readFile(d / (id + ".theme")))); return v; }
 inline fs::path gearDir(const fs::path& game) { return modDir(game) / "gear"; }
 inline std::vector<sm::ItemDef> loadGear(const fs::path& game, const World& w) {  // with the numbers the player changed
     auto v = w.gear; for (auto& d : v) { std::string t = sm::readFile(gearDir(game) / (d.id + ".txt")); if (t.empty()) continue; sm::ItemDef m = sm::gearDef(d.id, t); d.power = m.power; d.durability = m.durability; d.price = m.price; d.materialTint = m.materialTint; d.dig = m.dig; }
@@ -409,8 +418,15 @@ inline Mesh looseBrick(const World& w, bool* own = nullptr) {
 
 }  // namespace studio
 #include "icons.h"
+#include "land.h"
 
 namespace studio {
+// A piece of the biome from above, for the game's list of biomes.
+inline tex::Image biomeIcon(const World& w, const biome::NewBiome& b) {
+    const Land l = landOf(*biome::grow(b.def, {}, 7, 4), w.materials, 2); std::vector<Layer> v(2); v[0].mesh = l.ground; v[1].mesh = l.water; tex::Image im = paint(v, mul(rotate(1, -35), rotate(0, 35)));
+    for (size_t i = 0; i + 3 < im.px.size(); i += 4) if (!im.px[i + 3]) { im.px[i] = 120; im.px[i + 1] = 180; im.px[i + 2] = 225; im.px[i + 3] = 255; }
+    return im;
+}
 // Builds everything again from what's in the SurvivalMode folder.
 inline Report rebuild(const fs::path& game, const World& w, const Progress& say) {
     Report rep; rep.notes = w.notes; const fs::path mod = modDir(game); std::error_code ec; fs::create_directories(mod / "models", ec); fs::create_directories(mod / "characters", ec); fs::create_directories(mod / "parts", ec);
@@ -514,7 +530,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say)
     sm::writeFile(mod / "materials.txt", sm::materialsToText(w.materials, w.biomes));
     say("Drawing icons"); std::map<std::string, tex::Image> portraits; for (auto& p : people) try { portraits[p.id] = portrait(w, built, p); } catch (std::exception& e) { rep.notes.push_back(p.name + "'s icon: " + e.what()); }
     for (auto& p : built) try { p.icon = partIcon(w, p); } catch (std::exception& e) { rep.notes.push_back(p.part.name + "'s icon: " + e.what()); }
-    say("Building the new game files"); content::Builder b(w.files, w.catalog, built, fresh); b.portraits = std::move(portraits); content::Result r = b.build(people); sm::writeFile(mod / "standins.txt", standins + r.places);
+    say("Building the new game files"); content::Builder b(w.files, w.catalog, built, fresh); b.portraits = std::move(portraits); b.biomes = loadBiomes(game); for (auto& n : b.biomes) try { b.biomeIcons[n.id] = biomeIcon(w, n); } catch (std::exception& e) { rep.notes.push_back(n.name + "'s icon: " + e.what()); } content::Result r = b.build(people); sm::writeFile(mod / "standins.txt", standins + r.places);
     for (auto& n : r.notes) rep.notes.push_back(n);
     rep.characters = r.added.size(); rep.items = r.items; content::Bytes data = r.files.build(content::Files::kTitle);
     say("Writing the new game files"); fs::path tmp = mod / "patch.tmp"; if (!sm::writeFile(tmp, std::string(data.begin(), data.end()))) throw content::Problem("Windows wouldn't let me write to the game folder.");

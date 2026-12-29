@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.." || exit 1
 T=$(mktemp -d); trap 'kill $XV 2>/dev/null; rm -rf "$T"' EXIT
 SAN="-std=c++20 -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -isystem third_party/stb -isystem third_party/ufbx"
 (g++ $SAN tests/rules_test.cpp -o "$T/rules" && "$T/rules") > "$T/3" 2>&1 & P=$!
+(g++ -O1 $SAN tests/biome_test.cpp -o "$T/biome" && timeout 100 "$T/biome") > "$T/13" 2>&1 & W=$!
 (gcc -O1 -c third_party/ufbx/ufbx.c -o "$T/ufbx.o" && g++ $SAN tests/content_test.cpp "$T/ufbx.o" -o "$T/content" && "$T/content") > "$T/4" 2>&1 & Q=$!
 (gcc -O1 -c third_party/ufbx/ufbx.c -o "$T/ufbx2.o" && g++ -O1 $SAN tests/rig_test.cpp "$T/ufbx2.o" -o "$T/rig" && "$T/rig") > "$T/6" 2>&1 & R=$!
 make -s -j4 build/d3d11.dll build/dinput8.dll build/LEGO_Worlds_DX11.exe build/loader_test.exe || exit 1
@@ -51,7 +52,7 @@ loading() {  # shaders, volumes and buffers that come and go while a level loads
     grep -q 'the game went on after that' "$d/SurvivalMode/crash.txt" && [ ! -f "$d/SurvivalMode/starting.txt" ] || { echo "FAIL: a harmless error"; return 1; }
 }
 loading > "$T/8" 2>&1 & E=$!
-status=0; if grep -aqiE 'https?:|www\.|gnu\.org|org/bugs' build/d3d11.dll build/dinput8.dll dist/SurvivalForge.exe; then echo 'FAIL: a web address in the programs'; status=1; fi; wait $A || status=1; wait $B || status=1; wait $G || status=1; wait $U || status=1; wait $V || status=1; wait $C || status=1; wait $D || status=1; wait $O || status=1; wait $E || status=1; wait $P || status=1; wait $Q || status=1; wait $R || status=1
-cat "$T/1" "$T/11" "$T/12" "$T/10" "$T/2" "$T/3" "$T/4" "$T/6" "$T/5" "$T/7" "$T/8" "$T/9"
+status=0; if grep -aqiE 'https?:|www\.|gnu\.org|org/bugs' build/d3d11.dll build/dinput8.dll dist/SurvivalForge.exe; then echo 'FAIL: a web address in the programs'; status=1; fi; wait $A || status=1; wait $B || status=1; wait $G || status=1; wait $U || status=1; wait $V || status=1; wait $C || status=1; wait $D || status=1; wait $O || status=1; wait $E || status=1; wait $P || status=1; wait $Q || status=1; wait $R || status=1; wait $W || status=1
+cat "$T/1" "$T/11" "$T/12" "$T/10" "$T/2" "$T/3" "$T/4" "$T/6" "$T/13" "$T/5" "$T/7" "$T/8" "$T/9"
 [ $status = 0 ] && echo "ALL TESTS PASSED" || echo "TESTS FAILED"
 exit $status
