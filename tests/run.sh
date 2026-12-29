@@ -35,13 +35,20 @@ crash() {  # a game that keeps crashing at the start gets less of the mod each t
     grep -q 'are off' "$m/log.txt" && ! grep -q 'hooks' "$m/log.txt" && [ ! -f "$d/PATCH0.DAT" ] && [ -f "$m/content.off" ] && [ -f "$d/PATCH.DAT" ] && [ ! -f "$m/starting.txt" ] || { echo "FAIL: third start"; cat "$m/log.txt"; return 1; }
 }
 crash > "$T/7" 2>&1 & D=$!
+overlay() {  # another program's overlay, as Steam's: with the game as it is on Steam, and with one the mod doesn't know
+    local d="$T/$1"; mkdir -p "$d/SurvivalMode"; cp build/d3d11.dll build/LEGO_Worlds_DX11.exe "$d/"; (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe "$1") && grep -q "$2" "$d/SurvivalMode/log.txt" || { echo "FAIL: $1"; return 1; }
+}
+endless() {  # running out of stack is written down too
+    local d="$T/endless"; mkdir -p "$d/SurvivalMode"; cp build/d3d11.dll build/LEGO_Worlds_DX11.exe "$d/"; (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe endless); grep -q 'out of stack at LEGO_Worlds_DX11.exe' "$d/SurvivalMode/crash.txt" || { echo "FAIL: endless"; return 1; }
+}
+(overlay overlay 'runs where the game shows' && overlay overlay-unknown 'attached to the screen' && endless) > "$T/9" 2>&1 & O=$!
 loading() {  # shaders, volumes and buffers that come and go while a level loads
     local d="$T/loading"; mkdir -p "$d/SurvivalMode"; cp build/d3d11.dll build/LEGO_Worlds_DX11.exe "$d/"
     (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe loading) || return 1
     grep -q 'the game went on after that' "$d/SurvivalMode/crash.txt" && [ ! -f "$d/SurvivalMode/starting.txt" ] || { echo "FAIL: a harmless error"; return 1; }
 }
 loading > "$T/8" 2>&1 & E=$!
-status=0; if grep -aqiE 'https?:|www\.|gnu\.org|org/bugs' build/d3d11.dll build/dinput8.dll dist/SurvivalForge.exe; then echo 'FAIL: a web address in the programs'; status=1; fi; wait $A || status=1; wait $B || status=1; wait $C || status=1; wait $D || status=1; wait $E || status=1; wait $P || status=1; wait $Q || status=1; wait $R || status=1
-cat "$T/1" "$T/2" "$T/3" "$T/4" "$T/6" "$T/5" "$T/7" "$T/8"
+status=0; if grep -aqiE 'https?:|www\.|gnu\.org|org/bugs' build/d3d11.dll build/dinput8.dll dist/SurvivalForge.exe; then echo 'FAIL: a web address in the programs'; status=1; fi; wait $A || status=1; wait $B || status=1; wait $C || status=1; wait $D || status=1; wait $O || status=1; wait $E || status=1; wait $P || status=1; wait $Q || status=1; wait $R || status=1
+cat "$T/1" "$T/2" "$T/3" "$T/4" "$T/6" "$T/5" "$T/7" "$T/8" "$T/9"
 [ $status = 0 ] && echo "ALL TESTS PASSED" || echo "TESTS FAILED"
 exit $status

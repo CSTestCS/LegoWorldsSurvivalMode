@@ -77,6 +77,8 @@ with the app, switch to another one first.
 - If the game crashes while it is starting, the mod writes down where and does less the next time: first armor stops bending, after
   a second crash the mod and everything made with the app stay out. **Install again** turns it all back on. The problem report includes
   the crash and what Windows recorded about it.
+- Works together with the Steam overlay. The mod runs from the place where the game itself shows each picture and leaves Windows'
+  own functions for that alone, because overlays use those.
 
 ## For developers
 

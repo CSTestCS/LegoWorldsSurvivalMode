@@ -2,8 +2,6 @@
 //
 // The game may read the mouse and keyboard in several ways, so every way goes through the same gate.
 #include "ingame.h"
-#define DIRECTINPUT_VERSION 0x0800
-#include <dinput.h>
 #include <xinput.h>
 
 namespace input {
@@ -50,13 +48,13 @@ bool windowMessage(UINT m, WPARAM w) {
         case WM_RBUTTONUP: gate(RIGHT, false); break;
         case WM_MBUTTONUP: gate(MIDDLE, false); break;
         case WM_KEYUP: if (w == VK_SPACE) gate(JUMP, false); break;
-        case WM_KILLFOCUS: { std::lock_guard<std::mutex> l(g_gate); for (Hold& h : g_hold) h = {}; break; }
     }
     return false;
 }
 // Holding a button keeps the tool working, so it keeps costing. When it can't go on, the game sees the button released.
 void frame(HWND window) {
     std::lock_guard<std::mutex> l(g_gate); double now = seconds();
+    static bool front = false; const bool is = GetForegroundWindow() == window; if (front && !is) for (Hold& h : g_hold) h = {}; front = is;  // a button let go elsewhere isn't heard of
     for (int b = 0; b < BUTTONS; b++) {
         Hold& h = g_hold[b];
         if (!h.down || h.blocked || h.tool < 0 || now < h.nextCharge) continue;
@@ -88,6 +86,9 @@ static DWORD WINAPI hkXInput(DWORD i, XINPUT_STATE* s) {
     if (!gate(PAD_X, s->Gamepad.wButtons & XINPUT_GAMEPAD_X)) s->Gamepad.wButtons = WORD(s->Gamepad.wButtons & ~XINPUT_GAMEPAD_X);
     return r;
 }
+static decltype(&DispatchMessageA) g_dispatchA; static decltype(&DispatchMessageW) g_dispatchW;
+static LRESULT WINAPI hkDispatchA(const MSG* m) { LRESULT r; return m && filterMessage(*m, r) ? r : g_dispatchA(m); }
+static LRESULT WINAPI hkDispatchW(const MSG* m) { LRESULT r; return m && filterMessage(*m, r) ? r : g_dispatchW(m); }
 static HMODULE g_ours;
 static FARPROC WINAPI hkProc(HMODULE m, LPCSTR n) {
     FARPROC p = g_proc(m, n); if (!p) return p;
@@ -103,32 +104,7 @@ static FARPROC WINAPI hkProc(HMODULE m, LPCSTR n) {
     return p;
 }
 
-typedef HRESULT(STDMETHODCALLTYPE* StateFn)(IDirectInputDevice8W*, DWORD, LPVOID); typedef HRESULT(STDMETHODCALLTYPE* DataFn)(IDirectInputDevice8W*, DWORD, LPDIDEVICEOBJECTDATA, LPDWORD, DWORD);
-static StateFn g_state[2]; static DataFn g_data[2];
-template <int K> static HRESULT STDMETHODCALLTYPE hkState(IDirectInputDevice8W* d, DWORD n, LPVOID p) {
-    HRESULT hr = g_state[K](d, n, p); if (FAILED(hr) || !p) return hr;
-    if (n == 256) { BYTE& s = ((BYTE*)p)[DIK_SPACE]; if (!gate(JUMP, s & 0x80)) s = 0; }
-    else if (n == sizeof(DIMOUSESTATE) || n == sizeof(DIMOUSESTATE2)) for (int b = LEFT; b <= MIDDLE; b++) { BYTE& s = ((DIMOUSESTATE*)p)->rgbButtons[b]; if (!gate(b, s & 0x80)) s = 0; }
-    return hr;
-}
-template <int K> static HRESULT STDMETHODCALLTYPE hkData(IDirectInputDevice8W* d, DWORD size, LPDIDEVICEOBJECTDATA p, LPDWORD n, DWORD f) {
-    HRESULT hr = g_data[K](d, size, p, n, f); if (FAILED(hr) || !p || !n || (f & DIGDD_PEEK)) return hr;
-    DIDEVCAPS c{}; c.dwSize = sizeof c; if (FAILED(d->GetCapabilities(&c))) return hr; int type = c.dwDevType & 0xFF;
-    for (DWORD i = 0; i < *n; i++) { auto* e = (DIDEVICEOBJECTDATA*)((BYTE*)p + size_t(i) * size); int b = type == DI8DEVTYPE_MOUSE && e->dwOfs >= DWORD(DIMOFS_BUTTON0) && e->dwOfs <= DWORD(DIMOFS_BUTTON2) ? int(e->dwOfs - DIMOFS_BUTTON0) : type == DI8DEVTYPE_KEYBOARD && e->dwOfs == DIK_SPACE ? JUMP : -1; if (b >= 0 && !gate(b, e->dwData & 0x80)) e->dwData &= ~0x80u; }
-    return hr;
-}
 static bool write(void** at, void* v) { DWORD old; if (!VirtualProtect(at, sizeof(void*), PAGE_READWRITE, &old)) return false; InterlockedExchangePointer(at, v); VirtualProtect(at, sizeof(void*), old, &old); return true; }
-template <int K> static void hookDevice(IDirectInputDevice8W* d) { void** t = *(void***)d; if (g_state[K] || t[9] == (void*)hkState<0>) return; g_state[K] = (StateFn)t[9]; g_data[K] = (DataFn)t[10]; write(&t[9], (void*)hkState<K>); write(&t[10], (void*)hkData<K>); }
-static void hookDirectInput() {  // all DirectInput devices of one kind share their functions, so any device will do
-    static bool done = false; HMODULE m = GetModuleHandleW(L"dinput8.dll"); if (done || !m) return;
-    done = true; auto create = (HRESULT(WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN))GetProcAddress(m, "DirectInput8Create"); if (!create) return;
-    for (int wide = 0; wide < 2; wide++) {
-        IDirectInput8W* di = nullptr; if (FAILED(create(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, wide ? IID_IDirectInput8W : IID_IDirectInput8A, (void**)&di, nullptr)) || !di) continue;
-        IDirectInputDevice8W* d = nullptr; if (SUCCEEDED(di->CreateDevice(GUID_SysMouse, &d, nullptr)) && d) { if (wide) hookDevice<1>(d); else hookDevice<0>(d); d->Release(); }
-        di->Release();
-    }
-    logLine("DirectInput is covered");
-}
 // Runs before the game's own code does.
 void early(HMODULE self) {
     g_ours = self; auto* base = (uint8_t*)GetModuleHandleW(nullptr); auto* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew); auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT]; if (!dir.VirtualAddress) return;
@@ -140,7 +116,7 @@ void early(HMODULE self) {
 }
 void hook() {
     static int next = 0; if (next++ % 120) return;  // again now and then: some libraries load later
-    hookDirectInput(); static bool done = false; if (done) return;
+    static bool done = false; if (done) return;
     done = true; auto* base = (uint8_t*)GetModuleHandleW(nullptr); auto* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew); auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT]; if (!dir.VirtualAddress) return;
     std::string found;
     for (auto* i = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); i->Name; i++) {
@@ -148,7 +124,7 @@ void hook() {
         auto* names = (IMAGE_THUNK_DATA*)(base + (i->OriginalFirstThunk ? i->OriginalFirstThunk : i->FirstThunk)); auto* at = (IMAGE_THUNK_DATA*)(base + i->FirstThunk);
         for (; names->u1.AddressOfData; names++, at++) {
             bool byNumber = IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal); const char* n = byNumber ? "" : (const char*)((IMAGE_IMPORT_BY_NAME*)(base + names->u1.AddressOfData))->Name; void** slot = (void**)&at->u1.Function;
-            const struct { const char* n; void* mine; void** real; } k[] = {{"GetAsyncKeyState", (void*)hkAsync, (void**)&g_async}, {"GetKeyState", (void*)hkKey, (void**)&g_key}, {"GetKeyboardState", (void*)hkKeyboard, (void**)&g_keyboard}, {"GetRawInputData", (void*)hkRaw, (void**)&g_raw}, {"GetRawInputBuffer", (void*)hkRawBuffer, (void**)&g_rawBuffer}, {"GetProcAddress", (void*)hkProc, (void**)&g_proc}, {"XInputGetState", (void*)hkXInput, (void**)&g_xinput}};
+            const struct { const char* n; void* mine; void** real; } k[] = {{"GetAsyncKeyState", (void*)hkAsync, (void**)&g_async}, {"GetKeyState", (void*)hkKey, (void**)&g_key}, {"GetKeyboardState", (void*)hkKeyboard, (void**)&g_keyboard}, {"GetRawInputData", (void*)hkRaw, (void**)&g_raw}, {"GetRawInputBuffer", (void*)hkRawBuffer, (void**)&g_rawBuffer}, {"GetProcAddress", (void*)hkProc, (void**)&g_proc}, {"DispatchMessageA", (void*)hkDispatchA, (void**)&g_dispatchA}, {"DispatchMessageW", (void*)hkDispatchW, (void**)&g_dispatchW}, {"XInputGetState", (void*)hkXInput, (void**)&g_xinput}};
             for (auto& x : k) if (!strcmp(n, x.n) || (xi && byNumber && IMAGE_ORDINAL(names->u1.Ordinal) == 2 && !strcmp(x.n, "XInputGetState"))) { if (*slot != x.mine) *x.real = *slot; if (*slot == x.mine || write(slot, x.mine)) found += std::string(" ") + x.n; }
         }
     }

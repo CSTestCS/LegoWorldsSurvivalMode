@@ -11,6 +11,7 @@
 #include "../src/models.h"
 #include "../src/rig.h"
 #include "fake_terrain.h"
+#include "fake_overlay.h"
 
 static char bigData[0x2C00000];  // makes the published pointer offsets land inside this program
 extern "C" { void game_setHealth(void* self, int value); void game_setStuds(void* self, int64_t value); int notified; }
@@ -32,8 +33,11 @@ struct Health { char data[0xC00]; void* handle[16]; int& hp() { return *(int*)(d
 static int failed;
 #define CHECK(x) do { if (!(x)) { failed++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 
+// On its own, so the import table is read again for each picture, as the game does.
+[[gnu::noinline]] static void messages() { MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m); }
 int main(int argc, char** argv) {
-    bool unknownVersion = argc > 1 && !strcmp(argv[1], "unknown-version"), interactive = argc > 1 && !strcmp(argv[1], "show"), stress = argc > 1 && !strcmp(argv[1], "loading"), crashes = argc > 1 && !strcmp(argv[1], "crash");
+    bool unknownVersion = argc > 1 && !strcmp(argv[1], "unknown-version"), interactive = argc > 1 && !strcmp(argv[1], "show"), stress = argc > 1 && !strcmp(argv[1], "loading"), crashes = argc > 1 && !strcmp(argv[1], "crash"), overlaid = argc > 1 && !strncmp(argv[1], "overlay", 7), endless = argc > 1 && !strcmp(argv[1], "endless");
+    const bool ownWay = !unknownVersion && !(argc > 1 && !strcmp(argv[1], "overlay-unknown"));  // the place where the game shows pictures is known
     char* base = (char*)GetModuleHandleW(nullptr);
     if (!(bigData < base + 0x2AB3750 && base + 0x2B04978 < bigData + sizeof bigData)) { printf("layout\n"); return 2; }
     if (unknownVersion) for (char* p : {(char*)game_setHealth, (char*)game_setStuds}) {  // same behaviour, different bytes
@@ -41,7 +45,9 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x3B\xDF", 2)) memcpy(p + i, "\x39\xFB", 2);
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x48\x89\x7B\x30\x48\x89\x7B\x28", 8)) memcpy(p + i, "\x48\x89\x7B\x28\x48\x89\x7B\x30", 8);
     }
-    fake::build(); if (unknownVersion) fake::image[0x1161D10 + 5] ^= 1; uint8_t* before = (uint8_t*)malloc(0x1200000); memcpy(before, fake::image, 0x1200000);
+    fake::build(); if (unknownVersion) fake::image[0x1161D10 + 5] ^= 1;
+    if (!ownWay) fake::image[0xA9670 + 10] ^= 1;
+    uint8_t* before = (uint8_t*)malloc(0x1200000); memcpy(before, fake::image, 0x1200000);
     // What Forge leaves in the SurvivalMode folder: a new shape for the helmet and the menu pictures of this "game".
     std::vector<gsc::Stream> streams{{{{0, 6, 0}}, 8}, {{{1, 8, 0}, {2, 9, 4}, {5, 5, 8}}, 12}};
     auto quad = [](float x0, float x1) { gsc::Mesh m; for (int i = 0; i < 4; i++) m.verts.push_back({{i & 1 ? x1 : x0, i & 2 ? .9f : .5f, 0}, {0, 0, 1}, float(i & 1), float(i >> 1)}); m.idx = {0, 1, 2, 2, 1, 3}; return m; };
@@ -59,6 +65,11 @@ int main(int argc, char** argv) {
     DXGI_SWAP_CHAIN_DESC sd{}; sd.BufferDesc.Width = 1280; sd.BufferDesc.Height = 720; sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.BufferCount = 1; sd.OutputWindow = w; sd.Windowed = TRUE;
     IDXGISwapChain* sc; ID3D11Device* dev; ID3D11DeviceContext* ctx;
+    if (overlaid) {  // the other program gets there first, straight from Windows' own file
+        wchar_t p[MAX_PATH]; GetSystemDirectoryW(p, MAX_PATH); wcscat(p, L"\\d3d11.dll"); auto make = (decltype(&D3D11CreateDeviceAndSwapChain))GetProcAddress(LoadLibraryW(p), "D3D11CreateDeviceAndSwapChain"); DXGI_SWAP_CHAIN_DESC d = sd; d.OutputWindow = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 8, 8, nullptr, nullptr, nullptr, nullptr);
+        if (FAILED(make(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d, &sc, &dev, nullptr, nullptr))) return 2;
+        overlay::install((*(void***)sc)[8]); sc->Release(); dev->Release(); DestroyWindow(d.OutputWindow);
+    }
     HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd, &sc, &dev, nullptr, &ctx);
     if (FAILED(hr)) { printf("no d3d11 %lx\n", hr); return 2; }
     ID3D11Texture2D* bb; sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb);
@@ -102,9 +113,10 @@ int main(int argc, char** argv) {
         ID3D11Buffer* now[2]; UINT a[2], b[2]; c->IAGetVertexBuffers(0, 2, now, a, b); CHECK(now[0] == vbs[0] && now[1] == vbs[1] && a[0] == 8 && a[1] == 12); for (auto* x : now) if (x) x->Release();
         if (useDeferred) { ID3D11CommandList* l = nullptr; c->FinishCommandList(FALSE, &l); ctx->ExecuteCommandList(l, FALSE); l->Release(); ctx->OMSetRenderTargets(1, &rtv, nullptr); }
         D3D11_MAPPED_SUBRESOURCE m; ctx->CopyResource(probe, bb); if (SUCCEEDED(ctx->Map(probe, 0, D3D11_MAP_READ, 0, &m))) { for (int i = 0; i < 3; i++) { left[i] = ((uint8_t*)m.pData)[108 * m.RowPitch + 192 * 4 + i]; right[i] = ((uint8_t*)m.pData)[108 * m.RowPitch + 1088 * 4 + i]; below[i] = ((uint8_t*)m.pData)[612 * m.RowPitch + 1088 * 4 + i]; } ctx->Unmap(probe, 0); } };
-    auto frame = [&](int n) { for (int i = 0; i < n; i++) { MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+    auto frame = [&](int n) { for (int i = 0; i < n; i++) { messages();
         const float c[4] = {.35f, .6f, .85f, 1}; ctx->OMSetRenderTargets(1, &rtv, nullptr); ctx->ClearRenderTargetView(rtv, c); scene();
-        ID3D11RenderTargetView* now = nullptr; sc->Present(0, 0); ctx->OMGetRenderTargets(1, &now, nullptr); CHECK(now == rtv); if (now) now->Release(); Sleep(10); } };
+        ID3D11RenderTargetView* now = nullptr; if (ownWay) fake::show(sc); else sc->Present(0, 0);
+        ctx->OMGetRenderTargets(1, &now, nullptr); CHECK(now == rtv); if (now) now->Release(); Sleep(10); } };
 
     // Loading a level: shaders come and go, and other things take their places in memory.
     if (stress) {
@@ -125,6 +137,14 @@ int main(int argc, char** argv) {
         AddVectoredExceptionHandler(0, [](EXCEPTION_POINTERS* e) -> LONG { if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION) return EXCEPTION_CONTINUE_SEARCH; e->ContextRecord->Rip += 2; return EXCEPTION_CONTINUE_EXECUTION; });
         asm volatile("ud2"); for (int i = 0; i < 65; i++) { Sleep(100); frame(1); }
         frame(3); fake::end(); printf(failed ? "%d FAILED\n" : "loading: all passed\n", failed); fflush(stdout); return failed;
+    }
+    if (overlaid) {
+        for (int i = 0; i < 40; i++) { PostMessageW(w, WM_KEYDOWN, 'K', 1); PostMessageW(w, WM_KEYUP, 'K', 1); if (i == 20) { PostMessageW(w, WM_KEYDOWN, VK_F8, 1); PostMessageW(w, WM_KEYUP, VK_F8, 1); } frame(1); }
+        CHECK(overlay::pictures == 40); CHECK(overlay::messages >= 40); std::string log = sm::readFile("SurvivalMode/log.txt"); CHECK(log.find("menu opened") != log.npos);
+        fake::end(); printf(failed ? "%d FAILED\n" : "overlay: all passed\n", failed); fflush(stdout); return failed;
+    }
+    if (endless) {  // out of stack: a thread that calls itself forever
+        SetUnhandledExceptionFilter([](EXCEPTION_POINTERS*) -> LONG { TerminateProcess(GetCurrentProcess(), 3); return 0; }); struct Deep { static int go(volatile char* p) { volatile char room[600]; room[0] = p[0]; return go(room) + room[1]; } }; volatile char c = 0; Deep::go(&c);
     }
     if (crashes) { SetUnhandledExceptionFilter([](EXCEPTION_POINTERS*) -> LONG { TerminateProcess(GetCurrentProcess(), 3); return 0; }); volatile uintptr_t nowhere = 0x30; *(volatile int*)nowhere = 1; }
 

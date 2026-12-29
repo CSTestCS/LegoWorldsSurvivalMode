@@ -9,6 +9,7 @@
 // match exactly once or that hook stays off, so a different game version loses features instead of crashing.
 #include <windows.h>
 #include <d3d11.h>
+#include <dxgi1_2.h>
 #include <tlhelp32.h>
 #include <atomic>
 #include <cstdio>
@@ -233,22 +234,24 @@ static void saveGame() {  // g_lock held
 // ---------------------------------------------------------------- overlay
 
 static ID3D11Device* g_device; static ID3D11DeviceContext* g_context; static HWND g_window;
-static WNDPROC g_oldProc;
 std::atomic<bool> g_menuOpen{false};
 static std::map<std::string, ID3D11ShaderResourceView*> g_icons;
 
 static std::atomic<bool> g_menuKey{false};
-static LRESULT CALLBACK windowProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
-    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN) && (wp == VK_F8 || wp == VK_INSERT) && !(lp & (1 << 30))) g_menuKey = true;
+// Every message the game takes from its queue comes by here first. True: it was dealt with and the game doesn't get it.
+// The mod doesn't take over the window itself: other programs do that too, and two that both insist end up calling each other forever.
+bool filterMessage(const MSG& g, LRESULT& r) {
+    const UINT m = g.message; const WPARAM wp = g.wParam; r = 0;
+    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN) && (wp == VK_F8 || wp == VK_INSERT) && !(g.lParam & (1 << 30))) g_menuKey = true;
+    if (!g_window || g.hwnd != g_window) return false;
     if (g_menuOpen) switch (m) {  // the menu reads input itself; the game shouldn't react underneath
-        case WM_INPUT: return DefWindowProcW(w, m, wp, lp);
+        case WM_INPUT: r = DefWindowProcW(g.hwnd, m, wp, g.lParam); return true;
         case WM_KEYDOWN: case WM_KEYUP: case WM_CHAR: case WM_MOUSEMOVE: case WM_MOUSEWHEEL:
         case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
-        case WM_MBUTTONDOWN: case WM_MBUTTONUP: return 0;
+        case WM_MBUTTONDOWN: case WM_MBUTTONUP: return true;
     }
-    if (m == WM_CLOSE || m == WM_DESTROY) crash::closed();
-    if (input::windowMessage(m, wp)) return 0;
-    return IsWindowUnicode(w) ? CallWindowProcW(g_oldProc, w, m, wp, lp) : CallWindowProcA(g_oldProc, w, m, wp, lp);
+    if (m == WM_CLOSE || (m == WM_SYSCOMMAND && (wp & 0xFFF0) == SC_CLOSE)) crash::closed();
+    return input::windowMessage(m, wp);
 }
 
 static ID3D11ShaderResourceView* icon(const sm::ItemDef& d) {
@@ -521,6 +524,7 @@ static void readInput() {
 }
 
 static void drawFrame(IDXGISwapChain* chain) {
+    static thread_local bool roomy = false; if (!roomy) { roomy = true; crash::keepRoom(); }
     static bool first = true;
     if (first) {
         first = false;
@@ -549,10 +553,7 @@ static void drawFrame(IDXGISwapChain* chain) {
         }
         g_device = dev; g_device->AddRef(); g_device->GetImmediateContext(&g_context);
         ImGui_ImplDX11_Init(g_device, g_context);
-        if (sd.OutputWindow != g_window) {
-            g_window = sd.OutputWindow;
-            g_oldProc = (WNDPROC)(IsWindowUnicode(g_window) ? SetWindowLongPtrW(g_window, GWLP_WNDPROC, (LONG_PTR)windowProc) : SetWindowLongPtrA(g_window, GWLP_WNDPROC, (LONG_PTR)windowProc));
-        }
+        g_window = sd.OutputWindow;
         logLine("overlay ready");
     }
     dev->Release();
@@ -590,9 +591,32 @@ typedef HRESULT(STDMETHODCALLTYPE* PresentFn)(IDXGISwapChain*, UINT, UINT);
 // Almost always one kind of swap chain, but other programs can put their own in between.
 struct Kind { void** table; PresentFn present; }; static Kind g_kinds[8]; static std::atomic<int> g_kindCount; static std::mutex g_kindLock;
 static HRESULT STDMETHODCALLTYPE hookedPresent(IDXGISwapChain* chain, UINT sync, UINT flags) {
+    // Another program's Present may look this one up in the table and call it again. Then the picture is shown another way, or it would never end.
+    static thread_local IDXGISwapChain* showing = nullptr;
+    if (showing == chain) {
+        IDXGISwapChain1* one = nullptr; if (FAILED(chain->QueryInterface(__uuidof(IDXGISwapChain1), (void**)&one))) return S_OK;
+        DXGI_PRESENT_PARAMETERS none{}; HRESULT hr = one->Present1(sync, flags, &none); one->Release(); return hr;
+    }
     static thread_local bool busy = false; PresentFn g_present = g_kinds[0].present; for (int i = 0; i < g_kindCount; i++) if (g_kinds[i].table == *(void***)chain) g_present = g_kinds[i].present;
     if (!busy && !(flags & DXGI_PRESENT_TEST)) { busy = true; drawFrame(chain); busy = false; }
-    return g_present(chain, sync, flags);
+    IDXGISwapChain* outer = showing; showing = chain; HRESULT hr = g_present(chain, sync, flags); showing = outer; return hr;
+}
+// In the game as it is on Steam there is one place that shows a picture: Present(chain, sync, 0). The mod gets its turn there, inside
+// the game's own code, and leaves Windows' functions alone. So the overlays of Steam and others can't trip over it.
+static HRESULT STDMETHODCALLTYPE shownByGame(IDXGISwapChain* chain, UINT sync) { if (chain) drawFrame(chain); return chain->Present(sync, 0); }
+static bool hookGame() {
+    static std::once_flag once; static bool in = false;
+    std::call_once(once, [] {
+        uint8_t* base = moduleBase(); if (void* image = (void*)GetProcAddress((HMODULE)base, "SurvivalTestImage")) base = *(uint8_t**)image;  // only tests/fake_game.cpp has one
+        // xor edx,edx / mov rax,[rcx] / xor r8d,r8d / call [rax+40]. The game also jumps to the second one, with the sync interval in edx.
+        const uint8_t code[] = {0x33, 0xD2, 0x48, 0x8B, 0x01, 0x45, 0x33, 0xC0, 0xFF, 0x50, 0x40}; uint8_t have[sizeof code], *site = base + 0xA967A; SIZE_T n = 0;
+        if (!ReadProcessMemory(GetCurrentProcess(), site, have, sizeof have, &n) || n != sizeof have || memcmp(have, code, n)) return;
+        uint8_t* near_ = allocNear(site); if (!near_) return;
+        const uint8_t far_[6] = {0xFF, 0x25, 0, 0, 0, 0}; void* to = (void*)shownByGame; memcpy(near_, far_, 6); memcpy(near_ + 6, &to, 8);
+        uint8_t call[9] = {0xE8, 0, 0, 0, 0, 0x0F, 0x1F, 0x40, 0}; int32_t rel = int32_t(near_ - (site + 7)); memcpy(call + 1, &rel, 4);
+        patchCode(site + 2, call, sizeof call); in = site[2] == 0xE8; if (in) logLine("the mod runs where the game shows its pictures");
+    });
+    return in;
 }
 
 // ---------------------------------------------------------------- standing in for d3d11.dll
@@ -655,14 +679,14 @@ extern "C" HRESULT WINAPI Proxy_D3D11CreateDevice(IDXGIAdapter* a, D3D_DRIVER_TY
     auto fn = (PFN_D3D11_CREATE_DEVICE)real("D3D11CreateDevice");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(a, t, s, f, l, n, v, d, o, c);
-    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); hookPresent(); hookFactory(*d); scene::hookDevice(*d, c ? *c : nullptr); }
+    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); if (!hookGame()) { hookPresent(); hookFactory(*d); } scene::hookDevice(*d, c ? *c : nullptr); }
     return hr;
 }
 extern "C" HRESULT WINAPI Proxy_D3D11CreateDeviceAndSwapChain(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE s, UINT f, const D3D_FEATURE_LEVEL* l, UINT n, UINT v, const DXGI_SWAP_CHAIN_DESC* sd, IDXGISwapChain** sc, ID3D11Device** d, D3D_FEATURE_LEVEL* o, ID3D11DeviceContext** c) {
     auto fn = (PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)real("D3D11CreateDeviceAndSwapChain");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(a, t, s, f, l, n, v, sd, sc, d, o, c);
-    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); hookPresent(); hookFactory(*d); if (sc) hookChain(*sc); scene::hookDevice(*d, c ? *c : nullptr); }
+    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); if (!hookGame()) { hookPresent(); hookFactory(*d); if (sc) hookChain(*sc); } scene::hookDevice(*d, c ? *c : nullptr); }
     return hr;
 }
 // The rest are passed through untouched. None takes more than ten arguments, and all are integers or pointers.
