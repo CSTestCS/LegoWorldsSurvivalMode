@@ -1,7 +1,8 @@
 // Any number of copies of one model file. Forge stores the model of each weapon and piece of armor once, as "LWSM\M<number>". An item
 // asks for "LWSM\M<number>_<copy>" instead, and there is one copy for every material the item is seen in. When the game looks such a
 // file up it gets the stored one, and while it reads it the few bytes that make a model its own are filled in: the id a model and its
-// texture know each other by, and the number the mod recognises the texture by. To the game they are models like any others.
+// texture know each other by, the number the mod recognises the texture by, and the picture on it, which is the item in its material.
+// To the game they are models like any others.
 //
 // The pictures in the backpack work the same way. "LWSM\\I<copy>" is the picture of the item with that copy of a model, one empty
 // picture is stored as "LWSM\\I", and the game gets the item's own while it reads that.

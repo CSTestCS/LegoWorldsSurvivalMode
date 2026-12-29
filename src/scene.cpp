@@ -135,16 +135,19 @@ static ID3D11ShaderResourceView* viewOf(ID3D11Device* dev, const tex::Image& im)
     ID3D11Texture2D* x = nullptr; ID3D11ShaderResourceView* v = nullptr; if (SUCCEEDED(dev->CreateTexture2D(&t, r.data(), &x))) { dev->CreateShaderResourceView(x, nullptr, &v); x->Release(); } return v;
 }
 static tex::Image modelPicture(const std::string& file) { tex::Image im; std::string dds = sm::readFile(g_dir / L"models" / file); if (!dds.empty()) tex::decode(tex::Bytes(dds.begin(), dds.end()), im); return im; }
-static ID3D11ShaderResourceView* skinFor(ID3D11Device* dev, const sm::ItemDef& d, int material) {
-    auto it = g_skins.find(d.id + "|" + std::to_string(material)); if (it != g_skins.end()) return it->second;
-    static std::map<std::string, tex::Image> bases; auto b = bases.find(d.id);
+static tex::Image skinOf(const sm::ItemDef& d, int material) {  // any thread
+    static std::mutex m; std::lock_guard<std::mutex> l(m); static std::map<std::string, tex::Image> bases; auto b = bases.find(d.id);
     if (b == bases.end()) {
         b = bases.emplace(d.id, d.game || !d.model.empty() ? modelPicture(d.id + ".dds") : tex::Image()).first;
         std::string png = d.custom ? sm::readFile(g_dir / L"items" / (d.id.substr(7) + ".png")) : ""; int w, h, n;
         if (uint8_t* p = png.empty() ? nullptr : stbi_load_from_memory((const uint8_t*)png.data(), int(png.size()), &w, &h, &n, 4)) { b->second.w = w; b->second.h = h; b->second.px.assign(p, p + size_t(w) * h * 4); stbi_image_free(p); }
     }
-    return g_skins[d.id + "|" + std::to_string(material)] = viewOf(dev, models::skin(b->second.w ? &b->second : nullptr, sm::gMaterials[size_t(material)], d.materialTint));
+    return models::skin(b->second.w ? &b->second : nullptr, sm::gMaterials[size_t(material)], d.materialTint);
 }
+static ID3D11ShaderResourceView* skinFor(ID3D11Device* dev, const sm::ItemDef& d, int material) {
+    const std::string key = d.id + "|" + std::to_string(material); auto it = g_skins.find(key); return it != g_skins.end() ? it->second : g_skins[key] = viewOf(dev, skinOf(d, material));
+}
+tex::Bytes skinFile(const sm::ItemDef& d, int material, int number) { uint8_t id[16]; models::mark(number, id); return tex::encodeDds(tex::resize(skinOf(d, material), models::kSkin, models::kSkin), false, id); }
 // The item's picture in the backpack, in its material.
 static tex::Image pictureOf(const sm::ItemDef& d, int material) {
     tex::Image grey = modelPicture(d.id + ".icon.dds"); if (!grey.w) return grey;
@@ -173,14 +176,14 @@ typedef ID3D11DeviceContext Ctx;
 typedef HRESULT(STDMETHODCALLTYPE* CreateTexture2DFn)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
 typedef HRESULT(STDMETHODCALLTYPE* CreateSrvFn)(ID3D11Device*, ID3D11Resource*, const D3D11_SHADER_RESOURCE_VIEW_DESC*, ID3D11ShaderResourceView**);
 typedef HRESULT(STDMETHODCALLTYPE* CreateDeferredFn)(ID3D11Device*, UINT, Ctx**);
-struct Originals {  // one set per kind of context: the immediate and the deferred one can use different functions
+struct Originals {
     void(STDMETHODCALLTYPE* PSSetShaderResources)(Ctx*, UINT, UINT, ID3D11ShaderResourceView* const*); void(STDMETHODCALLTYPE* DrawIndexed)(Ctx*, UINT, UINT, INT);
     HRESULT(STDMETHODCALLTYPE* Map)(Ctx*, ID3D11Resource*, UINT, D3D11_MAP, UINT, D3D11_MAPPED_SUBRESOURCE*); void(STDMETHODCALLTYPE* Unmap)(Ctx*, ID3D11Resource*, UINT);
     void(STDMETHODCALLTYPE* DrawIndexedInstanced)(Ctx*, UINT, UINT, UINT, INT, UINT); void(STDMETHODCALLTYPE* CopySubresourceRegion)(Ctx*, ID3D11Resource*, UINT, UINT, UINT, UINT, ID3D11Resource*, UINT, const D3D11_BOX*);
     void(STDMETHODCALLTYPE* CopyResource)(Ctx*, ID3D11Resource*, ID3D11Resource*); void(STDMETHODCALLTYPE* UpdateSubresource)(Ctx*, ID3D11Resource*, UINT, const D3D11_BOX*, const void*, UINT, UINT);
     void(STDMETHODCALLTYPE* ClearState)(Ctx*); HRESULT(STDMETHODCALLTYPE* FinishCommandList)(Ctx*, BOOL, ID3D11CommandList**);
 };
-static Originals g_orig[2]; static void** g_table[2];
+static Originals g_orig;
 typedef HRESULT(STDMETHODCALLTYPE* CreateVertexShaderFn)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11VertexShader**);
 typedef HRESULT(STDMETHODCALLTYPE* CreatePixelShaderFn)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11PixelShader**);
 static CreatePixelShaderFn g_createPixelShader; static CreateVertexShaderFn g_createVertexShader; static CreateTexture2DFn g_createTexture; static CreateSrvFn g_createSrv; static CreateDeferredFn g_createDeferred;
@@ -189,10 +192,17 @@ static CreatePixelShaderFn g_createPixelShader; static CreateVertexShaderFn g_cr
 // While something that bends is worn, also the numbers the game last wrote into its small constant buffers: where things are, and their bones.
 struct Numbers { UINT size = 0; uint32_t watch = 0; void* real = nullptr; std::unique_ptr<float[]> room; float* data = nullptr; };
 struct Moving { ID3D11Buffer* vb[2] = {}; uint64_t id = 0; };  // this context's copy of a bent model
-struct State { std::atomic<Ctx*> ctx; uint16_t mark[8]; std::unordered_map<void*, Numbers>* numbers; std::map<const Bent*, Moving>* moving; ID3D11Buffer *place, *made; };  // place, made: what our own shaders read
+struct State { std::atomic<Ctx*> ctx; uint16_t mark[16]; std::unordered_map<void*, Numbers>* numbers; std::map<const Bent*, Moving>* moving; ID3D11Buffer *place, *made; };  // place, made: what our own shaders read
 static State g_states[64];
 static State& stateOf(Ctx* c) { for (State& s : g_states) { Ctx* x = s.ctx.load(std::memory_order_acquire); if (x == c) return s; if (!x) { Ctx* none = nullptr; if (s.ctx.compare_exchange_strong(none, c) || none == c) return s; } } static State spare; return spare; }
-static int markOf(const State& s) { for (uint16_t m : s.mark) if (m) return m; return 0; }
+static const GUID kSlots = {0x6b1f7c52, 0x3d0e, 0x4a7b, {0x9c, 0x21, 0x5e, 0x88, 0x0d, 0x4f, 0xa3, 0x16}};
+// Which of ours is about to be drawn. Textures stay where they were put for something else, so only the slots the shader looks at count.
+static int markOf(Ctx* c, const State& s, UINT& slot) {
+    bool any = false; for (uint16_t m : s.mark) any = any || m; if (!any) return 0;
+    ID3D11PixelShader* ps = nullptr; c->PSGetShader(&ps, nullptr, nullptr); if (!ps) return 0;
+    shader::Pixel p; UINT n = sizeof p; if (FAILED(ps->GetPrivateData(kSlots, &n, &p)) || n != sizeof p) p.textures = 0xffff;
+    ps->Release(); for (size_t i = 0; i < 16; i++) if (s.mark[i] && p.textures >> i & 1) { slot = UINT(i); return s.mark[i]; } return 0;
+}
 static thread_local bool t_ours;  // set while the mod itself draws
 
 // Views made before their texture was filled get their tag once the picture arrives.
@@ -223,7 +233,6 @@ static HRESULT STDMETHODCALLTYPE hkCreateSrv(ID3D11Device* dev, ID3D11Resource* 
 }
 
 // --- Following the bones ---------------------------------------------------------------------------------------------------------
-static const GUID kSlots = {0x6b1f7c52, 0x3d0e, 0x4a7b, {0x9c, 0x21, 0x5e, 0x88, 0x0d, 0x4f, 0xa3, 0x16}};
 static HRESULT STDMETHODCALLTYPE hkCreateVertexShader(ID3D11Device* dev, const void* code, SIZE_T n, ID3D11ClassLinkage* l, ID3D11VertexShader** out) {
     HRESULT hr = g_createVertexShader(dev, code, n, l, out); if (FAILED(hr) || !out || !*out) return hr;
     // Kept inside the shader itself, so it is gone when the shader is. An address can belong to something else later.
@@ -232,7 +241,7 @@ static HRESULT STDMETHODCALLTYPE hkCreateVertexShader(ID3D11Device* dev, const v
 }
 static HRESULT STDMETHODCALLTYPE hkCreatePixelShader(ID3D11Device* dev, const void* code, SIZE_T n, ID3D11ClassLinkage* l, ID3D11PixelShader** out) {
     HRESULT hr = g_createPixelShader(dev, code, n, l, out); if (FAILED(hr) || !out || !*out) return hr;
-    if (shader::Pixel p = shader::pixel(code, n); p.kind != shader::OTHER) (*out)->SetPrivateData(kSlots, sizeof p, &p);
+    { const shader::Pixel p = shader::pixel(code, n); (*out)->SetPrivateData(kSlots, sizeof p, &p); }
     return hr;
 }
 static UINT numbersIn(ID3D11Resource* r) {  // the size of a constant buffer that can hold one of the two, or 0
@@ -279,7 +288,7 @@ static void write(const Bent& b, const rig::Solved& pose, Bent::Look& to) {
 }
 // This context's buffers with the model bent for the character it is about to be drawn on, or null to leave it as it is.
 // hung: where the character's bone has the model.
-template <int K> static ID3D11Buffer** bentAt(Ctx* c, const Shape& m, const rig::M34& hung) {
+static ID3D11Buffer** bentAt(Ctx* c, const Shape& m, const rig::M34& hung) {
     if (!m.bent || !g_watching) return nullptr;
     State& s = stateOf(c); static std::mutex lock; static uint64_t ids = 0; std::lock_guard<std::mutex> l(lock); Bent& b = *m.bent; const uint32_t frame = g_frame; Bent::Look* look = nullptr;
     for (auto& k : b.looks) if (k.frame == frame && !memcmp(&k.hung, &hung, sizeof hung)) look = &k;
@@ -294,33 +303,33 @@ template <int K> static ID3D11Buffer** bentAt(Ctx* c, const Shape& m, const rig:
     ID3D11Device* dev; c->GetDevice(&dev); bool ok = true;
     for (int i = 0; i < 2; i++) if (!look->data[i].empty()) {
         if (!v.vb[i]) { D3D11_BUFFER_DESC d{UINT(look->data[i].size()), D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0}; if (FAILED(dev->CreateBuffer(&d, nullptr, &v.vb[i]))) v.vb[i] = nullptr; }
-        D3D11_MAPPED_SUBRESOURCE to; if (v.vb[i] && SUCCEEDED(g_orig[K].Map(c, v.vb[i], 0, D3D11_MAP_WRITE_DISCARD, 0, &to))) { memcpy(to.pData, look->data[i].data(), look->data[i].size()); g_orig[K].Unmap(c, v.vb[i], 0); } else ok = false;
+        D3D11_MAPPED_SUBRESOURCE to; if (v.vb[i] && SUCCEEDED(g_orig.Map(c, v.vb[i], 0, D3D11_MAP_WRITE_DISCARD, 0, &to))) { memcpy(to.pData, look->data[i].data(), look->data[i].size()); g_orig.Unmap(c, v.vb[i], 0); } else ok = false;
     }
     dev->Release(); v.id = ok ? look->id : 0; return ok ? v.vb : nullptr;
 }
 
-template <int K> static void STDMETHODCALLTYPE hkPSSetShaderResources(Ctx* c, UINT start, UINT n, ID3D11ShaderResourceView* const* views) {
-    if (t_ours || !views || start >= 8) return g_orig[K].PSSetShaderResources(c, start, n, views);
-    ID3D11ShaderResourceView* copy[8]; bool changed = false; State& s = stateOf(c);
-    for (UINT i = 0; i < n && start + i < 8; i++) {
+static void STDMETHODCALLTYPE hkPSSetShaderResources(Ctx* c, UINT start, UINT n, ID3D11ShaderResourceView* const* views) {
+    if (t_ours || !views || start >= 16) return g_orig.PSSetShaderResources(c, start, n, views);
+    State& s = stateOf(c);
+    for (UINT i = 0; i < n && start + i < 16; i++) {
         uint32_t t = tagOf(views[i]); s.mark[start + i] = t < kPicture ? uint16_t(t) : 0;
         if (t >= kPicture) { if (t - kPicture < g_pictureFrame.size()) g_pictureFrame[t - kPicture].store(g_frame, std::memory_order_relaxed); }
-        else if (t) { g_want[t] = 1; if (const Shown* w = g_show[t]; w && w->skin && n <= 8) { if (!changed) memcpy(copy, views, n * sizeof *views); changed = true; copy[i] = w->skin; } }
+        else if (t) g_want[t] = 1;
     }
-    g_orig[K].PSSetShaderResources(c, start, n, changed ? copy : views);
+    g_orig.PSSetShaderResources(c, start, n, views);
 }
 
 // The shadow and depth passes draw the same buffers without a texture, so remember which buffers are ours.
-struct Seen { std::atomic<ID3D11Buffer*> vb; std::atomic<uint32_t> start, frame; std::atomic<int> number; }; static Seen g_seenBuffers[256]; static std::atomic<int> g_seenCount;
+struct Seen { std::atomic<ID3D11Buffer*> vb; std::atomic<uint64_t> where; std::atomic<uint32_t> frame; std::atomic<int> number; }; static Seen g_seenBuffers[256]; static std::atomic<int> g_seenCount;
 static bool fresh(const Seen& s) { return g_frame - s.frame < 300; }
-static void remember(ID3D11Buffer* vb, UINT start, int number) {
-    Seen* spot = nullptr; for (Seen& s : g_seenBuffers) { if (s.vb == vb && s.start == start) { s.number = number; s.frame = g_frame.load(); return; } if (!spot && !fresh(s)) spot = &s; }
-    if (spot) { spot->number = number; spot->start = start; spot->frame = g_frame.load(); spot->vb = vb; g_seenCount = 1; }
+static void remember(ID3D11Buffer* vb, uint64_t where, int number) {
+    Seen* spot = nullptr; for (Seen& s : g_seenBuffers) { if (s.vb == vb && s.where == where) { s.number = number; s.frame = g_frame.load(); return; } if (!spot && !fresh(s)) spot = &s; }
+    if (spot) { spot->number = number; spot->where = where; spot->frame = g_frame.load(); spot->vb = vb; g_seenCount = 1; }
 }
 template <class T> static void drop(T*& p) { if (p) p->Release(); p = nullptr; }
 // Draws a model with our own shaders, in the pass the game is busy with. place: where it goes, or null for where the game was about
 // to draw. False: this isn't a pass our shaders can take part in.
-template <int K> static bool drawMine(Ctx* c, const Shape& m, ID3D11Buffer** vb, const Shown& w, const rig::M34* place) {
+static bool drawMine(Ctx* c, const Shape& m, ID3D11Buffer** vb, const Shown& w, const rig::M34* place) {
     if (!g_mine.ok || !m.whole || !m.spots || !w.skin) return false;
     const shader::Vertex v = shaderOf(c); if (!v.camera || !v.place) return false;
     ID3D11PixelShader* ps = nullptr; c->PSGetShader(&ps, nullptr, nullptr); shader::Pixel p; if (ps) { UINT n = sizeof p; if (FAILED(ps->GetPrivateData(kSlots, &n, &p)) || n != sizeof p) p = {}; if (p.kind == shader::OTHER) { ps->Release(); return false; } }
@@ -332,49 +341,52 @@ template <int K> static bool drawMine(Ctx* c, const Shape& m, ID3D11Buffer** vb,
     ID3D11Buffer *ovb[2] = {}, *oib = nullptr, *vcb[14] = {}, *pcb[14] = {}; UINT ost[2], oof[2], oio; DXGI_FORMAT oif; c->IAGetVertexBuffers(0, 2, ovb, ost, oof); c->IAGetIndexBuffer(&oib, &oif, &oio); c->VSGetConstantBuffers(0, 14, vcb); c->PSGetConstantBuffers(0, 14, pcb);
     ID3D11ShaderResourceView* srv[14] = {}; c->PSGetShaderResources(0, 14, srv); ID3D11SamplerState* smp = nullptr; c->PSGetSamplers(0, 1, &smp);
 
-    if (place) { float f[16] = {}; for (int i = 0; i < 4; i++) for (int j = 0; j < 3; j++) f[i * 4 + j] = float(place->m[i][j]); f[15] = 1; g_orig[K].UpdateSubresource(c, s.place, 0, nullptr, f, 0, 0); }
+    if (place) { float f[16] = {}; for (int i = 0; i < 4; i++) for (int j = 0; j < 3; j++) f[i * 4 + j] = float(place->m[i][j]); f[15] = 1; g_orig.UpdateSubresource(c, s.place, 0, nullptr, f, 0, 0); }
     auto slot = [](ID3D11Buffer** all, uint8_t n) { return n ? all[n - 1] : nullptr; };
     ID3D11Buffer* mine[4] = {slot(vcb, v.camera), place ? s.place : slot(vcb, v.place), slot(vcb, v.lights), slot(vcb, v.misc)}; c->VSSetConstantBuffers(0, 4, mine);
     const UINT zero[2] = {0, 0}; c->IASetVertexBuffers(0, m.vb[1] ? 2 : 1, vb, m.stride, zero); c->IASetIndexBuffer(m.ib, DXGI_FORMAT_R16_UINT, 0); c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     if (ps) {
-        const look::Made k = look::madeFrom(sm::gMaterials[size_t(w.material)], g_time, !p.material || place); g_orig[K].UpdateSubresource(c, s.made, 0, nullptr, &k, 0, 0);
+        const look::Made k = look::madeFrom(sm::gMaterials[size_t(w.material)], g_time, !p.material || place); g_orig.UpdateSubresource(c, s.made, 0, nullptr, &k, 0, 0);
         ID3D11Buffer* light[3] = {slot(pcb, p.material), slot(pcb, p.lights), slot(pcb, p.misc)}; c->PSSetConstantBuffers(4, 3, light); c->PSSetConstantBuffers(13, 1, &s.made);
-        ID3D11ShaderResourceView* see[2] = {p.sky ? srv[p.sky - 1] : nullptr, w.skin}; g_orig[K].PSSetShaderResources(c, 0, 2, see); c->PSSetSamplers(0, 1, &g_mine.clean);
+        ID3D11ShaderResourceView* see[2] = {p.sky ? srv[p.sky - 1] : nullptr, w.skin}; g_orig.PSSetShaderResources(c, 0, 2, see); c->PSSetSamplers(0, 1, &g_mine.clean);
         c->IASetInputLayout(m.whole); c->VSSetShader(g_mine.whole, nullptr, 0); c->PSSetShader(p.kind == shader::PLAIN ? g_mine.plain : p.sky ? g_mine.solid : g_mine.dark, nullptr, 0);
     } else { c->IASetInputLayout(m.spots); c->VSSetShader(g_mine.spots, nullptr, 0); }
-    g_orig[K].DrawIndexed(c, m.count, 0, 0);
+    g_orig.DrawIndexed(c, m.count, 0, 0);
 
     c->VSSetShader(vs, nullptr, 0); c->IASetInputLayout(il); c->IASetPrimitiveTopology(top); c->IASetVertexBuffers(0, 2, ovb, ost, oof); c->IASetIndexBuffer(oib, oif, oio); c->VSSetConstantBuffers(0, 14, vcb);
-    if (ps) { c->PSSetShader(ps, nullptr, 0); c->PSSetConstantBuffers(0, 14, pcb); g_orig[K].PSSetShaderResources(c, 0, 14, srv); c->PSSetSamplers(0, 1, &smp); }
+    if (ps) { c->PSSetShader(ps, nullptr, 0); c->PSSetConstantBuffers(0, 14, pcb); g_orig.PSSetShaderResources(c, 0, 14, srv); c->PSSetSamplers(0, 1, &smp); }
     drop(vs); drop(ps); drop(il); drop(oib); drop(smp); for (auto& b : ovb) drop(b); for (auto& b : vcb) drop(b); for (auto& b : pcb) drop(b); for (auto& b : srv) drop(b);
     static bool told[3]; if (!told[pass]) { told[pass] = true; logLine("drawn with the game's light: %s", pass == shader::SOLID ? "solid" : pass == shader::PLAIN ? "plain" : "shadow"); }
     return true;
 }
 // Returns true if the draw was handled here.
-template <int K> static bool drawPiece(Ctx* c, UINT start, UINT instances, UINT firstInstance) {
+static bool drawPiece(Ctx* c, UINT count, UINT start, INT base, UINT instances, UINT firstInstance) {
     if (t_ours) return false;
-    int number = markOf(stateOf(c)); if (!number && !g_seenCount) return false;
+    UINT slot = 16; int number = markOf(c, stateOf(c), slot); if (!number && !g_seenCount) return false;
     ID3D11Buffer* vb[2] = {}; UINT stride[2], offset[2]; c->IAGetVertexBuffers(0, 2, vb, stride, offset); auto done = [&](bool r) { for (auto* b : vb) if (b) b->Release(); return r; };
     if (!vb[0]) return done(false);
-    if (number) remember(vb[0], start, number);
-    else { for (Seen& s : g_seenBuffers) if (s.vb == vb[0] && s.start == start && fresh(s)) { number = s.number; break; } if (!number) return done(false); }
+    uint64_t where = 0xcbf29ce484222325ull; for (uint64_t x : {uint64_t(count), uint64_t(start), uint64_t(uint32_t(base)), uint64_t(offset[0])}) where = (where ^ x) * 0x100000001b3ull;  // several models can share a buffer
+    if (number) remember(vb[0], where, number);
+    else { for (Seen& s : g_seenBuffers) if (s.vb == vb[0] && s.where == where && fresh(s)) { number = s.number; break; } if (!number) return done(false); }
     const Shown* w = g_show[number]; const Shape* m = w ? w->shape : nullptr; if (!m) return done(false);
     ID3D11Buffer** bent = nullptr; if (m->bent && g_watching) { const shader::Vertex t = shaderOf(c); if (const float* place = t.place ? numbersAt(c, stateOf(c), t.place - 1u, 64) : nullptr) {
         // A character that comes with armor doesn't show it under what the player put on.
         if (const int p = w->piece; p < models::PIECES && p != models::HAND && wearing(p)) { const rig::M34 at = rig::fromPlace(place); double off = 0; for (int i = 0; i < 3; i++) { double d = at.m[3][i] - g_hung[p].at[i]; off += d * d; } if (off < .04) return done(true); }
-        bent = bentAt<K>(c, *m, rig::fromPlace(place)); } }
-    if (instances < 2 && drawMine<K>(c, *m, bent ? bent : const_cast<ID3D11Buffer**>(m->vb), *w, nullptr)) return done(true);
+        bent = bentAt(c, *m, rig::fromPlace(place)); } }
+    if (instances < 2 && drawMine(c, *m, bent ? bent : const_cast<ID3D11Buffer**>(m->vb), *w, nullptr)) return done(true);
     if (stride[0] != m->stride[0] || (vb[1] && m->vb[1] && stride[1] != m->stride[1] && stride[1] != 0)) return done(false);
     // With the game's own shaders, which show the picture without the light and movement.
     ID3D11Buffer* ib; DXGI_FORMAT f; UINT io; c->IAGetIndexBuffer(&ib, &f, &io);
     ID3D11Buffer* mine[2] = {bent ? bent[0] : m->vb[0], !m->vb[1] ? vb[1] : bent ? bent[1] : m->vb[1]}; UINT zero[2] = {0, m->vb[1] ? 0 : offset[1]}, st[2] = {m->stride[0], m->vb[1] ? m->stride[1] : stride[1]}; UINT n = vb[1] ? 2 : 1;
+    ID3D11ShaderResourceView* had = nullptr; if (slot < 16 && w->skin) { c->PSGetShaderResources(slot, 1, &had); g_orig.PSSetShaderResources(c, slot, 1, &w->skin); }
     c->IASetVertexBuffers(0, n, mine, st, zero); c->IASetIndexBuffer(m->ib, DXGI_FORMAT_R16_UINT, 0);
-    if (instances) g_orig[K].DrawIndexedInstanced(c, m->count, instances, 0, 0, firstInstance); else g_orig[K].DrawIndexed(c, m->count, 0, 0);
+    if (instances) g_orig.DrawIndexedInstanced(c, m->count, instances, 0, 0, firstInstance); else g_orig.DrawIndexed(c, m->count, 0, 0);
     c->IASetVertexBuffers(0, n, vb, stride, offset); c->IASetIndexBuffer(ib, f, io); if (ib) ib->Release();
+    if (had) { g_orig.PSSetShaderResources(c, slot, 1, &had); had->Release(); }
     return done(true);
 }
 // Armor on the player, whoever they play as: right after the part of the body it hangs on, in the same pass.
-template <int K> static void drawWorn(Ctx* c, const Body& body) {
+static void drawWorn(Ctx* c, const Body& body) {
     if (!body.draw || !g_meKnown) return;
     // The player is whoever stands where the game says the player is. Others can come close, so the nearest one counts.
     static std::atomic<uint32_t> frame; static std::atomic<float> best{1e9f}, now{1e9f}; if (uint32_t f = g_frame; frame.exchange(f) != f) { best = now.load(); now = 1e9f; }
@@ -383,57 +395,81 @@ template <int K> static void drawWorn(Ctx* c, const Body& body) {
     for (int p = 0; p < models::PIECES; p++) {
         const Shown* w = g_worn[p]; if (!w || !w->shape || !w->shape->bent) continue;
         rig::M34 m; if (!rig::Poses::bone(body.at, w->shape->bent->rig.anchor, m)) continue;
-        const rig::M34 hung = rig::mul(rig::mul(rig::moved(w->shape->bent->rig.spot), m), body.at.place); if (ID3D11Buffer** vb = bentAt<K>(c, *w->shape, hung)) if (drawMine<K>(c, *w->shape, vb, *w, &hung)) { for (int i = 0; i < 3; i++) g_hung[p].at[i] = float(hung.m[3][i]); g_hung[p].frame = g_frame.load(); }
+        const rig::M34 hung = rig::mul(rig::mul(rig::moved(w->shape->bent->rig.spot), m), body.at.place); if (ID3D11Buffer** vb = bentAt(c, *w->shape, hung)) if (drawMine(c, *w->shape, vb, *w, &hung)) { for (int i = 0; i < 3; i++) g_hung[p].at[i] = float(hung.m[3][i]); g_hung[p].frame = g_frame.load(); }
     }
 }
-template <int K> static void STDMETHODCALLTYPE hkDrawIndexed(Ctx* c, UINT n, UINT start, INT base) { if (drawPiece<K>(c, start, 0, 0)) return; const Body b = watchBody(c, n, start, base); g_orig[K].DrawIndexed(c, n, start, base); drawWorn<K>(c, b); }
-template <int K> static void STDMETHODCALLTYPE hkDrawIndexedInstanced(Ctx* c, UINT n, UINT inst, UINT start, INT base, UINT first) { if (inst && drawPiece<K>(c, start, inst, first)) return; Body b; if (inst == 1) b = watchBody(c, n, start, base); g_orig[K].DrawIndexedInstanced(c, n, inst, start, base, first); drawWorn<K>(c, b); }
+static void STDMETHODCALLTYPE hkDrawIndexed(Ctx* c, UINT n, UINT start, INT base) { if (drawPiece(c, n, start, base, 0, 0)) return; const Body b = watchBody(c, n, start, base); g_orig.DrawIndexed(c, n, start, base); drawWorn(c, b); }
+static void STDMETHODCALLTYPE hkDrawIndexedInstanced(Ctx* c, UINT n, UINT inst, UINT start, INT base, UINT first) { if (inst && drawPiece(c, n, start, base, inst, first)) return; Body b; if (inst == 1) b = watchBody(c, n, start, base); g_orig.DrawIndexedInstanced(c, n, inst, start, base, first); drawWorn(c, b); }
 
 // Textures can also be filled after they are created.
 static bool textureDesc(ID3D11Resource* r, D3D11_TEXTURE2D_DESC& d) { D3D11_RESOURCE_DIMENSION k; r->GetType(&k); if (k != D3D11_RESOURCE_DIMENSION_TEXTURE2D) return false; ((ID3D11Texture2D*)r)->GetDesc(&d); return interesting(d); }
 struct Mapped { ID3D11Resource* r; const uint8_t* p; D3D11_TEXTURE2D_DESC d; UINT mip; }; static thread_local Mapped t_mapped[4];
-template <int K> static HRESULT STDMETHODCALLTYPE hkMap(Ctx* c, ID3D11Resource* r, UINT sub, D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE* m) {
-    HRESULT hr = g_orig[K].Map(c, r, sub, type, flags, m); D3D11_TEXTURE2D_DESC d;
+static HRESULT STDMETHODCALLTYPE hkMap(Ctx* c, ID3D11Resource* r, UINT sub, D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE* m) {
+    HRESULT hr = g_orig.Map(c, r, sub, type, flags, m); D3D11_TEXTURE2D_DESC d;
     if (SUCCEEDED(hr) && r && m && m->pData && type != D3D11_MAP_READ && !t_ours && textureDesc(r, d) && sub < std::max(1u, d.MipLevels)) for (auto& x : t_mapped) if (!x.r) { x = {r, (const uint8_t*)m->pData, d, sub}; break; }
     // The game gets ordinary memory to write to, because reading back what is meant for the graphics card is slow.
     if (g_watching && SUCCEEDED(hr) && r && m && m->pData && type == D3D11_MAP_WRITE_DISCARD && !t_ours) if (UINT size = numbersIn(r)) if (Numbers* n = numbersFor(stateOf(c), r, size)) { n->real = m->pData; n->watch = g_watching; m->pData = n->data; }
     return hr;
 }
-template <int K> static void STDMETHODCALLTYPE hkUnmap(Ctx* c, ID3D11Resource* r, UINT sub) { for (auto& x : t_mapped) if (x.r && x.r == r && x.mip == sub) { if (firstRow(x.d, sub) >= 16) look(r, x.d, sub, x.p, firstRow(x.d, sub) >= 64); x.r = nullptr; }
+static void STDMETHODCALLTYPE hkUnmap(Ctx* c, ID3D11Resource* r, UINT sub) { for (auto& x : t_mapped) if (x.r && x.r == r && x.mip == sub) { if (firstRow(x.d, sub) >= 16) look(r, x.d, sub, x.p, firstRow(x.d, sub) >= 64); x.r = nullptr; }
     if (State& s = stateOf(c); s.numbers) if (auto it = s.numbers->find(r); it != s.numbers->end() && it->second.real) { memcpy(it->second.real, it->second.data, it->second.size); it->second.real = nullptr; }
-    g_orig[K].Unmap(c, r, sub);
+    g_orig.Unmap(c, r, sub);
 }
-template <int K> static void STDMETHODCALLTYPE hkUpdateSubresource(Ctx* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const void* p, UINT row, UINT depth) {
+static void STDMETHODCALLTYPE hkUpdateSubresource(Ctx* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const void* p, UINT row, UINT depth) {
     D3D11_TEXTURE2D_DESC d; if (r && p && !t_ours && (!box || (!box->left && !box->top)) && textureDesc(r, d) && sub < std::max(1u, d.MipLevels) && firstRow(d, sub) >= 16 && (!box || (box->right - box->left) >= std::min(32u, d.Width >> sub))) look(r, d, sub, (const uint8_t*)p, firstRow(d, sub) >= 64);
     if (g_watching && r && p && !box && !t_ours) if (UINT size = numbersIn(r)) if (Numbers* n = numbersFor(stateOf(c), r, size)) { memcpy(n->data, p, size); n->watch = g_watching; }
-    g_orig[K].UpdateSubresource(c, r, sub, box, p, row, depth);
+    g_orig.UpdateSubresource(c, r, sub, box, p, row, depth);
 }
-template <int K> static void STDMETHODCALLTYPE hkCopyResource(Ctx* c, ID3D11Resource* to, ID3D11Resource* from) { if (uint32_t t = tagOf(from)) tagTexture(to, t); g_orig[K].CopyResource(c, to, from); }
-template <int K> static void STDMETHODCALLTYPE hkCopySubresourceRegion(Ctx* c, ID3D11Resource* to, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* from, UINT ss, const D3D11_BOX* b) { D3D11_TEXTURE2D_DESC p, q; if (!x && !y && !b && !ds && !ss) if (uint32_t t = tagOf(from)) if (textureDesc(to, p) && textureDesc(from, q) && p.Width == q.Width && p.Height == q.Height) tagTexture(to, t); g_orig[K].CopySubresourceRegion(c, to, ds, x, y, z, from, ss, b); }
-template <int K> static void STDMETHODCALLTYPE hkClearState(Ctx* c) { memset(stateOf(c).mark, 0, sizeof State{}.mark); g_orig[K].ClearState(c); }
-template <int K> static HRESULT STDMETHODCALLTYPE hkFinishCommandList(Ctx* c, BOOL keep, ID3D11CommandList** l) { State& s = stateOf(c); if (!keep) memset(s.mark, 0, sizeof s.mark); if (s.moving) for (auto& m : *s.moving) m.second.id = 0; return g_orig[K].FinishCommandList(c, keep, l); }
+static void STDMETHODCALLTYPE hkCopyResource(Ctx* c, ID3D11Resource* to, ID3D11Resource* from) { if (uint32_t t = tagOf(from)) tagTexture(to, t); g_orig.CopyResource(c, to, from); }
+static void STDMETHODCALLTYPE hkCopySubresourceRegion(Ctx* c, ID3D11Resource* to, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* from, UINT ss, const D3D11_BOX* b) { D3D11_TEXTURE2D_DESC p, q; if (!x && !y && !b && !ds && !ss) if (uint32_t t = tagOf(from)) if (textureDesc(to, p) && textureDesc(from, q) && p.Width == q.Width && p.Height == q.Height) tagTexture(to, t); g_orig.CopySubresourceRegion(c, to, ds, x, y, z, from, ss, b); }
+static void STDMETHODCALLTYPE hkClearState(Ctx* c) { memset(stateOf(c).mark, 0, sizeof State{}.mark); g_orig.ClearState(c); }
+static HRESULT STDMETHODCALLTYPE hkFinishCommandList(Ctx* c, BOOL keep, ID3D11CommandList** l) { State& s = stateOf(c); if (!keep) memset(s.mark, 0, sizeof s.mark); if (s.moving) for (auto& m : *s.moving) m.second.id = 0; return g_orig.FinishCommandList(c, keep, l); }
 
 template <class F> static void swap(void** table, int i, F& original, void* mine) {
     if (table[i] == mine) return;
     DWORD old; if (!VirtualProtect(&table[i], sizeof(void*), PAGE_READWRITE, &old)) return;
     original = (F)table[i]; InterlockedExchangePointer(&table[i], mine); VirtualProtect(&table[i], sizeof(void*), old, &old);
 }
-template <int K> static void hookContext(Ctx* c) {
-    void** t = *(void***)c; if (t == g_table[0] || t == g_table[1]) return;
-    Originals& o = g_orig[K]; g_table[K] = t;
-    swap(t, 8, o.PSSetShaderResources, (void*)hkPSSetShaderResources<K>); swap(t, 12, o.DrawIndexed, (void*)hkDrawIndexed<K>); swap(t, 14, o.Map, (void*)hkMap<K>); swap(t, 15, o.Unmap, (void*)hkUnmap<K>);
-    swap(t, 20, o.DrawIndexedInstanced, (void*)hkDrawIndexedInstanced<K>); swap(t, 46, o.CopySubresourceRegion, (void*)hkCopySubresourceRegion<K>); swap(t, 47, o.CopyResource, (void*)hkCopyResource<K>);
-    swap(t, 48, o.UpdateSubresource, (void*)hkUpdateSubresource<K>); swap(t, 110, o.ClearState, (void*)hkClearState<K>); swap(t, 114, o.FinishCommandList, (void*)hkFinishCommandList<K>);
+// Windows changes a context's list of functions whenever it likes, and would take the mod's out again. So the game gets something that
+// stands in front of the real context: it has a list of its own, which passes everything on to whatever the real one has at that moment,
+// and what the mod wants to see goes through the mod first.
+struct Front { void** list; Ctx* real; };
+static constexpr int kFunctions = 200;  // more than the newest kind of context has
+static std::mutex g_frontLock; static std::map<Ctx*, Front*> g_fronts;
+static HRESULT STDMETHODCALLTYPE hkQuery(Ctx* c, REFIID id, void** out) { HRESULT hr = c->QueryInterface(id, out); if (SUCCEEDED(hr) && out && *out == c) { std::lock_guard<std::mutex> l(g_frontLock); if (auto it = g_fronts.find(c); it != g_fronts.end()) *out = it->second; } return hr; }
+static void** frontList() {
+    static void** list = [] {
+        Originals& o = g_orig;
+        o.PSSetShaderResources = [](Ctx* c, UINT a, UINT b, ID3D11ShaderResourceView* const* v) { c->PSSetShaderResources(a, b, v); }; o.DrawIndexed = [](Ctx* c, UINT a, UINT b, INT d) { c->DrawIndexed(a, b, d); };
+        o.Map = [](Ctx* c, ID3D11Resource* r, UINT a, D3D11_MAP b, UINT d, D3D11_MAPPED_SUBRESOURCE* m) { return c->Map(r, a, b, d, m); }; o.Unmap = [](Ctx* c, ID3D11Resource* r, UINT a) { c->Unmap(r, a); };
+        o.DrawIndexedInstanced = [](Ctx* c, UINT a, UINT b, UINT d, INT e, UINT f) { c->DrawIndexedInstanced(a, b, d, e, f); }; o.CopyResource = [](Ctx* c, ID3D11Resource* a, ID3D11Resource* b) { c->CopyResource(a, b); };
+        o.CopySubresourceRegion = [](Ctx* c, ID3D11Resource* t, UINT a, UINT x, UINT y, UINT z, ID3D11Resource* f, UINT b, const D3D11_BOX* k) { c->CopySubresourceRegion(t, a, x, y, z, f, b, k); };
+        o.UpdateSubresource = [](Ctx* c, ID3D11Resource* r, UINT a, const D3D11_BOX* k, const void* p, UINT b, UINT d) { c->UpdateSubresource(r, a, k, p, b, d); }; o.ClearState = [](Ctx* c) { c->ClearState(); }; o.FinishCommandList = [](Ctx* c, BOOL a, ID3D11CommandList** l) { return c->FinishCommandList(a, l); };
+        const std::map<int, void*> mine = {{0, (void*)hkQuery}, {8, (void*)hkPSSetShaderResources}, {12, (void*)hkDrawIndexed}, {14, (void*)hkMap}, {15, (void*)hkUnmap}, {20, (void*)hkDrawIndexedInstanced}, {46, (void*)hkCopySubresourceRegion}, {47, (void*)hkCopyResource}, {48, (void*)hkUpdateSubresource}, {110, (void*)hkClearState}, {114, (void*)hkFinishCommandList}};
+        const size_t bytes = kFunctions * 24; uint8_t* code = (uint8_t*)VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); if (!code) return (void**)nullptr;
+        void** l = new void*[kFunctions];
+        for (int i = 0; i < kFunctions; i++, code += 24) {
+            uint8_t* q = code; l[i] = q; auto put = [&](std::initializer_list<uint8_t> b) { for (uint8_t x : b) *q++ = x; }; put({0x48, 0x8B, 0x49, 0x08});  // mov rcx, [rcx+8]: the real one
+            if (auto m = mine.find(i); m != mine.end()) { put({0x48, 0xB8}); memcpy(q, &m->second, 8); q += 8; put({0xFF, 0xE0}); }  // mov rax, mine; jmp rax
+            else { const uint32_t at = uint32_t(i) * 8; put({0x48, 0x8B, 0x01, 0xFF, 0xA0}); memcpy(q, &at, 4); }                  // mov rax, [rcx]; jmp [rax+at]
+        }
+        DWORD old; if (!VirtualProtect(l[0], bytes, PAGE_EXECUTE_READ, &old)) return (void**)nullptr;
+        FlushInstructionCache(GetCurrentProcess(), l[0], bytes); return l;
+    }();
+    return list;
 }
-static HRESULT STDMETHODCALLTYPE hkCreateDeferred(ID3D11Device* d, UINT f, Ctx** c) { HRESULT hr = g_createDeferred(d, f, c); if (SUCCEEDED(hr) && c && *c && !g_table[1]) hookContext<1>(*c); return hr; }
+static bool standInFront(Ctx*& c) {
+    void** list = c ? frontList() : nullptr; if (!list) return false;
+    std::lock_guard<std::mutex> l(g_frontLock); Front*& f = g_fronts[c]; if (!f) f = new Front{list, c}; c = (Ctx*)f; return true;
+}
+static HRESULT STDMETHODCALLTYPE hkCreateDeferred(ID3D11Device* d, UINT f, Ctx** c) { HRESULT hr = g_createDeferred(d, f, c); if (SUCCEEDED(hr) && c && *c) standInFront(*c); return hr; }
 
-void hookDevice(ID3D11Device* dev, ID3D11DeviceContext* context) {
-    static std::mutex m; std::lock_guard<std::mutex> l(m); static bool done = false; if (done || !dev) return;
+void hookDevice(ID3D11Device* dev, ID3D11DeviceContext** context) {
+    static std::mutex m; std::lock_guard<std::mutex> l(m); static bool done = false; if (!dev || !context || !*context) return;  // only another program that looks around asks for no context
+    if (done) { standInFront(*context); return; }
     done = true; loadKnown(); void** t = *(void***)dev;
     swap(t, 5, g_createTexture, (void*)hkCreateTexture2D); swap(t, 7, g_createSrv, (void*)hkCreateSrv); if (g_care < crash::NO_BENDING) { makeShaders(dev); swap(t, 12, g_createVertexShader, (void*)hkCreateVertexShader); swap(t, 15, g_createPixelShader, (void*)hkCreatePixelShader); } swap(t, 27, g_createDeferred, (void*)hkCreateDeferred);
-    Ctx* c = context; if (c) c->AddRef(); else dev->GetImmediateContext(&c);
-    hookContext<0>(c); c->Release();
-    logLine("drawing hooks are in place");
+    logLine(standInFront(*context) ? "drawing hooks are in place" : "the game's drawing can't be followed");
 }
 
 // --- Once per frame ----------------------------------------------------------------------------------------------------------

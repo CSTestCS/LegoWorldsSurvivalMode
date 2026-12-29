@@ -85,6 +85,11 @@ inline Image resize(const Image& a, int w, int h) {
 }
 inline int mipCount(int w, int h) { int n = 1; while (w > 1 || h > 1) { w = std::max(1, w / 2); h = std::max(1, h / 2); n++; } return n; }
 
+// Puts 16 bytes at the start of every size of the image that has room for them, in case the game skips the largest.
+inline void stamp(Bytes& o, const uint8_t* mark) {
+    const int bs = o[87] == '1' ? 8 : 16; size_t at = 128; int w = o[16] | o[17] << 8, h = o[12] | o[13] << 8;
+    for (int l = o[28]; l > 0; l--, w = std::max(1, w / 2), h = std::max(1, h / 2)) { const size_t n = size_t(std::max(1, (w + 3) / 4) * std::max(1, (h + 3) / 4) * bs); if (n >= 16 && at + n <= o.size()) memcpy(&o[at], mark, 16); at += n; }
+}
 // Encodes with a full mip chain. `mark` puts 16 bytes at the start of the image so the in-game mod can recognise it.
 inline Bytes encodeDds(const Image& src, bool alpha, const uint8_t* mark = nullptr) {
     int bs = alpha ? 16 : 8, mips = mipCount(src.w, src.h); Bytes o(128, 0);
@@ -94,16 +99,15 @@ inline Bytes encodeDds(const Image& src, bool alpha, const uint8_t* mark = nullp
     put(76, 32); put(80, 4); put(84, alpha ? 0x35545844 : 0x31545844); put(108, 0x401008);
     Image m = src;
     for (int l = 0; l < mips; l++) {
-        size_t start = o.size();
         for (int y = 0; y < m.h; y += 4) for (int x = 0; x < m.w; x += 4) {
             uint8_t b[64], e[16];
             for (int i = 0; i < 16; i++) memcpy(b + i * 4, &m.px[(size_t(std::min(y + i / 4, m.h - 1)) * m.w + std::min(x + i % 4, m.w - 1)) * 4], 4);
             if (alpha) { encodeAlpha(b, e); encodeColor(b, e + 8); } else encodeColor(b, e);
             o.insert(o.end(), e, e + bs);
         }
-        if (mark && o.size() - start >= 16) memcpy(&o[start], mark, 16);  // on every size, in case the game skips the largest
         if (l + 1 < mips) m = half(m);
     }
+    if (mark) stamp(o, mark);
     return o;
 }
 

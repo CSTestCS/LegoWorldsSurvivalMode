@@ -26,14 +26,21 @@ inline int slotOf(const void* code, size_t size, const char* name, uint32_t kind
     }
     return -1;
 }
+// Which texture slots a shader looks at, one bit each.
+inline uint16_t textures(const void* code, size_t size) {
+    Code c(code, size); const size_t body = c.chunk("RDEF"); if (!body) return 0xffff;
+    const uint32_t count = c.u32(body + 8), first = c.u32(body + 12); uint16_t r = 0;
+    for (uint32_t k = 0; k < count && k < 256; k++) { size_t b = body + first + size_t(k) * 32; if (b + 32 > size) break; if (const uint32_t s = c.u32(b + 20); c.u32(b + 4) == 2 && s < 16) r |= uint16_t(1 << s); }
+    return r;
+}
 inline int outputs(const void* code, size_t size) { Code c(code, size); const size_t b = c.chunk("OSGN"); uint32_t n = b ? c.u32(b) : 0; return n < 32 ? int(n) : 0; }
 
 // What a pixel shader is used for, and where it finds the light. Packed into one number: kind, then slot + 1 of each.
 enum Kind { OTHER, SOLID, PLAIN };  // SOLID: writes color, direction and surface for the lighting that follows. PLAIN: writes finished colors
-struct Pixel { uint8_t kind = OTHER, material = 0, lights = 0, misc = 0, sky = 0, fresh[3] = {}; };
+struct Pixel { uint8_t kind = OTHER, material = 0, lights = 0, misc = 0, sky = 0, fresh = 0; uint16_t textures = 0; };
 inline Pixel pixel(const void* code, size_t size) {
     Pixel p; auto at = [&](const char* n, uint32_t kind = 0) { int s = slotOf(code, size, n, kind); return uint8_t(s >= 0 && s < 14 ? s + 1 : 0); };
-    p.lights = at("g_LightsPS_CB"); p.misc = at("g_MiscGroupPS_CB"); p.sky = at("sceneEnvmap_samplerCube", 2); p.material = at("g_MaterialPS_CB"); const int n = outputs(code, size);
+    p.lights = at("g_LightsPS_CB"); p.misc = at("g_MiscGroupPS_CB"); p.sky = at("sceneEnvmap_samplerCube", 2); p.material = at("g_MaterialPS_CB"); p.textures = textures(code, size); const int n = outputs(code, size);
     if (p.lights && p.misc && (n == 3 || n == 1)) p.kind = n == 3 ? SOLID : PLAIN;
     return p;
 }

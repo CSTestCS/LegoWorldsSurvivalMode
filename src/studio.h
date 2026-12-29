@@ -283,10 +283,21 @@ inline void readMaterials(World& w, const Progress& say) {
         try { content::Bytes b = w.files.read(x.second); static const char dds[] = "DDS "; auto it = std::search(b.begin(), b.end(), dds, dds + 4); b.erase(b.begin(), it); if (tex::decode(b, im) && averageColor(im, c)) setColor(w, x.first, c); } catch (std::exception&) {}
     }
 }
+// Follows the edges the front of the torso shares with the back.
+inline content::Seam seamOf(const std::vector<body::Piece>& pieces) {
+    content::Seam r; const gsc::Mesh *front = nullptr, *back = nullptr; for (auto& p : pieces) { if (!strcmp(p.pool, "Body Front")) front = &p.mesh; if (!strcmp(p.pool, "Body Back")) back = &p.mesh; }
+    if (!front || !back) return r;
+    std::vector<bool> on; for (auto& v : front->verts) on.push_back(std::any_of(back->verts.begin(), back->verts.end(), [&](auto& o) { return std::fabs(v.p.x - o.p.x) + std::fabs(v.p.y - o.p.y) + std::fabs(v.p.z - o.p.z) < .0015f; }));
+    for (size_t i = 0; i + 2 < front->idx.size(); i += 3) for (size_t k = 0; k < 3; k++) {
+        const uint32_t a = front->idx[i + k], b = front->idx[i + (k + 1) % 3]; if (!on[a] || !on[b]) continue;
+        const auto &p = front->verts[a], &q = front->verts[b]; for (int n = 0; n <= 8; n++) { const float t = float(n) / 8; r.push_back({p.u + (q.u - p.u) * t, p.v + (q.v - p.v) * t}); }
+    }
+    return r;
+}
 inline void readBody(World& w) {
     std::string why = "it isn't in the game files";
     for (auto& f : w.files.names) if (content::ends(f, "\\SUPER_MINIFIG_DX11.GHG")) try {
-        content::Bytes b = w.files.read(f); body::Body all = body::read(b); w.rig = bonesOf(all); w.body = std::move(all.pieces); if (!w.rig.ok()) w.notes.push_back("Armor won't bend with the body, because the bones of the game's character model are laid out in an unknown way.");
+        content::Bytes b = w.files.read(f); body::Body all = body::read(b); w.rig = bonesOf(all); w.body = std::move(all.pieces); w.catalog.seam = seamOf(w.body); if (!w.rig.ok()) w.notes.push_back("Armor won't bend with the body, because the bones of the game's character model are laid out in an unknown way.");
         static const std::pair<const char*, const char*> bones[] = {{"BODY", "Body Front"}, {"LEFTARM", "Left Arm"}, {"RIGHTARM", "Right Arm"}, {"LEFTHAND", "Left Hand"}, {"RIGHTHAND", "Right Hand"}, {"HIPS", "Hips"}, {"LEFTLEG", "Left Leg"}, {"RIGHTLEG", "Right Leg"}};
         try {
             shape::File s(b); for (auto& o : s.objects()) for (auto& k : bones) if (content::upper(o) == std::string(k.first) + "_SKELETON_MESH" && !w.bones.count(k.second)) {

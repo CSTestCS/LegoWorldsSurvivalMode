@@ -246,14 +246,14 @@ static uintptr_t hkFind(void* disk, const Path* path, void* where, void* archive
     copies::Name n; if (!path || !(copies::parse(path->text, n) || copies::parsePicture(path->text, n))) return g_find(disk, path, where, archive);
     std::string stored(path->text, n.from); stored += path->text + n.to; const Path p{stored.c_str(), int16_t(stored.size() + 1), int16_t(stored.size() + 1), 0}; return g_find(disk, &p, where, archive);
 }
-// The picture of an item in its material, as a file of the size that is stored.
-static bool picture(int copy, size_t from, uint8_t* to, size_t n) {
-    static std::mutex m; static std::map<int, tex::Bytes> made; std::lock_guard<std::mutex> l(m); auto it = made.find(copy);
+// The picture of an item in its material, as a file of the size that is stored: the one in the backpack, or the one on its model.
+static bool picture(int copy, bool model, size_t from, uint8_t* to, size_t n) {
+    static std::mutex m; static std::map<int, tex::Bytes> all[2]; std::lock_guard<std::mutex> l(m); auto& made = all[model]; auto it = made.find(copy);
     if (it == made.end()) {
         sm::ItemDef d; int material = -1; { std::lock_guard<std::mutex> g(g_lock); for (auto& k : g_game.looks) if (k.second == copy) if (const sm::ItemDef* x = g_game.def(k.first.first)) { d = *x; material = k.first.second; } }
         if (material < 0) return false;
-        if (made.size() > 600) made.clear();
-        it = made.emplace(copy, scene::pictureFile(d, material)).first; static bool told; if (!told) { told = true; logLine("the game reads its first picture of an item (%s, %zu bytes)", d.name.c_str(), it->second.size()); }
+        if (made.size() > (model ? 60 : 600)) made.clear();
+        it = made.emplace(copy, model ? scene::skinFile(d, material, copy) : scene::pictureFile(d, material)).first; static bool told[2]; if (!told[model]) { told[model] = true; logLine("the game reads its first picture %s (%s in %s, %zu bytes)", model ? "on a model" : "of an item", d.name.c_str(), sm::gMaterials[size_t(material)].name.c_str(), it->second.size()); }
     }
     if (it->second.empty() || from > it->second.size()) return false;
     memcpy(to, &it->second[from], std::min(n, it->second.size() - from)); return true;
@@ -264,10 +264,13 @@ typedef int64_t (*ReadFn)(uint8_t*, uint8_t*, uintptr_t); static ReadFn g_read;
 static int64_t hkRead(uint8_t* file, uint8_t* to, uintptr_t most) {
     const int64_t got = g_read(file, to, most); copies::Name n; if (got <= 0 || at<void*>(file, 0x138)) return got;
     const char* name = at<const char*>(file, 0x18); const uint8_t* entry = at<const uint8_t*>(file, 0x130); if (!entry) return got;
-    if (copies::parsePicture(name, n)) { if (const int64_t past = at<int64_t>(entry, 0x10) - at<int64_t>(entry, 8); past >= got) picture(n.copy, size_t(past - got), to, size_t(got)); return got; }
+    if (copies::parsePicture(name, n)) { if (const int64_t past = at<int64_t>(entry, 0x10) - at<int64_t>(entry, 8); past >= got) picture(n.copy, false, size_t(past - got), to, size_t(got)); return got; }
     if (!copies::parse(name, n)) return got;
     auto s = g_stored.find(n.model); if (s == g_stored.end()) return got;
-    const int64_t end = at<int64_t>(entry, 0x10) - at<int64_t>(entry, 8); if (end >= got) copies::fill(s->second, n, size_t(end - got), to, size_t(got));
+    const int64_t end = at<int64_t>(entry, 0x10) - at<int64_t>(entry, 8); if (end < got) return got;
+    const size_t from = size_t(end - got), upTo = size_t(end); const auto& marks = s->second.marks; copies::fill(s->second, n, from, to, size_t(got));
+    // The picture starts where the first mark is. The distance to the second one tells that it has the size that is expected.
+    if (n.textures && marks.size() > 1 && marks[1] - marks[0] == size_t(models::kSkin) * models::kSkin / 2) if (const size_t at = std::max(from, marks[0]); at < upTo) picture(n.copy, true, 128 + at - marks[0], to + (at - from), upTo - at);
     static std::atomic<bool> told; if (n.textures && !told.exchange(true)) logLine("the game has read its first copy of a model");
     return got;
 }

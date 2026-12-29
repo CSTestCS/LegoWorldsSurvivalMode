@@ -792,7 +792,7 @@ static void holdItem(Dressed& to, const std::string& id) {  // as the game has i
 static bool skeletal(const content::Catalog& cat, const content::Part& p) { auto is = [](const std::string& s) { return content::upper(s).find("SKELET") != std::string::npos; }; if (is(p.name) || is(p.icon) || is(p.special)) return true; for (int h : p.owners) if (auto it = cat.byHash.find(h); it != cat.byHash.end() && is(cat.chars[size_t(it->second)].id)) return true; return false; }
 static void wearBack(Dress& d, const tex::Image& front, const tex::Image& back) {  // plain, in the color of the front, unless it has a picture
     d = {}; if (back.w) { d.tex = makeTexture(back); return; }
-    cd::Color c = content::plainBack(front); d.colored = true; d.color[0] = c.r; d.color[1] = c.g; d.color[2] = c.b;
+    cd::Color c = content::plainBack(front, g_world ? g_world->catalog.seam : content::Seam()); d.colored = true; d.color[0] = c.r; d.color[1] = c.g; d.color[2] = c.b;
 }
 static void wearPart(Dressed& to, const content::Catalog& cat, const content::Choice& c) {
     if (!c.key.compare(0, 5, "lwsm:")) {  // made by the player

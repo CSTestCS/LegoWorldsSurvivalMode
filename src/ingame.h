@@ -19,11 +19,12 @@ extern int g_care;               // crash::Care: what to leave out because the g
 
 namespace scene {
 void loadKnown();                                                   // before the game creates its first texture
-void hookDevice(ID3D11Device* device, ID3D11DeviceContext* context);
+void hookDevice(ID3D11Device* device, ID3D11DeviceContext** context);  // context: what the game is about to get
 void beforeOverlay(ID3D11Device* device, ID3D11DeviceContext* context);  // once per frame, g_lock held
 void playerAt(const float* position);                                // where the player stands, or null when that isn't known
 bool wearing(int piece);                                             // armor for that part of the body is being drawn on the player
 ID3D11ShaderResourceView* iconOf(ID3D11Device* device, const sm::ItemDef& d, int material);  // its picture, made of that. g_lock held
+tex::Bytes skinFile(const sm::ItemDef& d, int material, int number);  // the picture on its model, for the game to read. Any thread
 tex::Bytes pictureFile(const sm::ItemDef& d, int material);           // the same, as a file for the game. Any thread
 int activeTool();                                                   // a sm::Slot, or -1
 void teach(int slot);                                               // slot -1: playing without a tool
