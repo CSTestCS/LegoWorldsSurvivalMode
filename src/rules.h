@@ -38,11 +38,14 @@ struct ItemDef {
     bool hidden = false;   // still works when owned, but isn't offered
     int dig = 0;           // % more bricks when ground is broken with it by hand
     std::string source;    // the game's own name for it
+    std::string model;     // custom items that look like something from the game: "part:<key>" or "item:<name>"
+    bool bends = false;    // armor that bends with the body instead of hanging on it in one piece
 };
 
+inline bool bendsUsually(int slot) { return slot == TORSO || slot == LEGS; }  // a helmet turns with the head as it is
 inline std::vector<ItemDef> builtinItems() {
     auto make = [](const char* id, const char* name, int slot, int power, int dur, int price) {
-        ItemDef d; d.id = id; d.name = name; d.slot = slot; d.power = power; d.durability = dur; d.price = price;
+        ItemDef d; d.id = id; d.name = name; d.slot = slot; d.power = power; d.durability = dur; d.price = price; d.bends = bendsUsually(slot);
         return d;
     };
     return {make("helmet", "Helmet", HEAD, 12, 60, 400),  make("chestplate", "Chestplate", TORSO, 20, 80, 800),
@@ -119,12 +122,14 @@ inline std::string itemToText(const ItemDef& d) {
       << "\nprice=" << d.price << "\nmaterial_tint=" << d.materialTint << "\nposition=" << d.pos[0] << ' ' << d.pos[1] << ' '
       << d.pos[2] << "\nrotation=" << d.rot[0] << ' ' << d.rot[1] << ' ' << d.rot[2] << "\nscale=" << d.scale << "\n";
     if (d.dig) o << "dig=" << d.dig << "\n";
+    if (!d.model.empty()) o << "model=" << d.model << "\n";
+    if (d.slot < WEAPON) o << "bends=" << d.bends << "\n";
     return o.str();
 }
 
 inline ItemDef itemFromText(const std::string& id, const std::string& text) {
     ItemDef d; d.id = id; d.name = id; d.custom = true;
-    std::istringstream in(text);
+    std::istringstream in(text); int bends = -1;
     for (std::string line; std::getline(in, line);) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         size_t eq = line.find('=');
@@ -141,8 +146,10 @@ inline ItemDef itemFromText(const std::string& id, const std::string& text) {
         else if (k == "rotation") s >> d.rot[0] >> d.rot[1] >> d.rot[2];
         else if (k == "scale") s >> d.scale;
         else if (k == "dig") { s >> d.dig; d.dig = std::clamp(d.dig, 0, 500); }
+        else if (k == "model") d.model = v;
+        else if (k == "bends") bends = v == "1";
     }
-    sanitize(d);
+    d.bends = d.slot < WEAPON && (bends < 0 ? bendsUsually(d.slot) : bends == 1); sanitize(d);
     return d;
 }
 

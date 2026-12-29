@@ -219,7 +219,12 @@ struct NewCharacter {
     int health = 4, damage = 1, mood = FRIENDLY, price = 5000; float weight = .5f; bool armor = false; std::vector<std::string> themes;  // empty: every biome
     bool spawns = true;
 };
-struct NewPart { std::string id, name = "New part", pool = "Hat"; float pos[3] = {}, rot[3] = {}, scale = 1; };  // <id>.fbx and <id>.png sit next to it
+// <id>.fbx and <id>.png sit next to it, and <id>.back.png if a torso has a picture of its own on the back.
+enum Back { BACK_PLAIN, BACK_OWN, BACK_SAME }; inline const char* const kBackIds[] = {"plain", "own", "same"};
+struct NewPart {
+    std::string id, name = "New part", pool = "Hat"; float pos[3] = {}, rot[3] = {}, scale = 1;  // pictures: across, up and size, like on a character
+    int back = BACK_PLAIN; float backPos[2] = {}, backScale = 1; bool behind = false; float base[3] = {1, 1, 1};  // behind: a chosen color shows where the picture doesn't reach or is see-through
+};
 
 inline std::string toText(const NewCharacter& c) {
     std::ostringstream o; o << "name=" << c.name << "\nmoves=" << c.moves << "\nweapon=" << c.weapon << "\nvoice=" << c.voice << "\nhealth=" << c.health << "\ndamage=" << c.damage << "\nmood=" << c.mood << "\nprice=" << c.price << "\nweight=" << c.weight << "\narmor=" << c.armor << "\nspawns=" << c.spawns << "\n";
@@ -243,17 +248,21 @@ inline NewCharacter characterFromText(const std::string& id, const std::string& 
     }
     return c;
 }
-inline std::string toText(const NewPart& p) { std::ostringstream o; o << "name=" << p.name << "\npool=" << p.pool << "\nposition=" << p.pos[0] << ' ' << p.pos[1] << ' ' << p.pos[2] << "\nrotation=" << p.rot[0] << ' ' << p.rot[1] << ' ' << p.rot[2] << "\nscale=" << p.scale << "\n"; return o.str(); }
+inline std::string toText(const NewPart& p) { std::ostringstream o; o << "name=" << p.name << "\npool=" << p.pool << "\nposition=" << p.pos[0] << ' ' << p.pos[1] << ' ' << p.pos[2] << "\nrotation=" << p.rot[0] << ' ' << p.rot[1] << ' ' << p.rot[2] << "\nscale=" << p.scale << "\n"; if (p.back) o << "back=" << kBackIds[p.back] << "\nback_position=" << p.backPos[0] << ' ' << p.backPos[1] << "\nback_scale=" << p.backScale << "\n"; if (p.behind) o << "behind=" << p.base[0] << ' ' << p.base[1] << ' ' << p.base[2] << "\n"; return o.str(); }
 inline NewPart partFromText(const std::string& id, const std::string& t) {
     NewPart p; p.id = id;
-    for (auto& l : lines(t)) { size_t e = l.find('='); if (e == l.npos) continue; std::string k = l.substr(0, e), v = l.substr(e + 1); std::istringstream s(v); if (k == "name") p.name = v; else if (k == "pool") p.pool = v; else if (k == "position") s >> p.pos[0] >> p.pos[1] >> p.pos[2]; else if (k == "rotation") s >> p.rot[0] >> p.rot[1] >> p.rot[2]; else if (k == "scale") s >> p.scale; }
+    for (auto& l : lines(t)) { size_t e = l.find('='); if (e == l.npos) continue; std::string k = l.substr(0, e), v = l.substr(e + 1); std::istringstream s(v); if (k == "name") p.name = v; else if (k == "pool") p.pool = v; else if (k == "position") s >> p.pos[0] >> p.pos[1] >> p.pos[2]; else if (k == "rotation") s >> p.rot[0] >> p.rot[1] >> p.rot[2]; else if (k == "scale") s >> p.scale; else if (k == "back") { for (int i = 0; i < 3; i++) if (v == kBackIds[i]) p.back = i; } else if (k == "back_position") s >> p.backPos[0] >> p.backPos[1]; else if (k == "back_scale") s >> p.backScale; else if (k == "behind") p.behind = bool(s >> p.base[0] >> p.base[1] >> p.base[2]); }
+    for (float& x : p.backPos) x = sm::finite(x, -20, 20, 0);
+    for (float& x : p.base) x = sm::finite(x, 0, 1, 1);
+    p.backScale = p.backScale > 0 ? sm::finite(p.backScale, .0001f, 1000, 1) : 1;
     for (float& x : p.pos) x = sm::finite(x, -20, 20, 0);
     for (float& x : p.rot) x = sm::finite(x, -360, 360, 0);
     p.scale = sm::finite(p.scale, .0001f, 1000, 1); return p;
 }
 
 // What the app hands over for each new model or picture. Meshes are in game units, relative to the locator they hang from.
-struct Built { NewPart part; gsc::Mesh mesh; tex::Image picture; };
+inline bool isSheet(const tex::Image& im) { return im.w >= 1024 && im.w == im.h; }  // a face with all its expressions
+struct Built { NewPart part; gsc::Mesh mesh; tex::Image picture, back; };  // back: only for a torso with something on its back
 struct ArmorModel { std::string name; int locator, layer, piece; gsc::Mesh mesh; };  // piece: models::Piece
 
 struct Spot { const char* pool; int locator, layer, id; const char* dir; };
@@ -292,8 +301,59 @@ inline tex::Image movePicture(const tex::Image& a, const Choice& ch, int n) {
     }
     return o;
 }
+// Many faces are drawn on a solid skin-colored square, which the game doesn't show. This makes that square see-through.
+inline void cutOutFace(tex::Image& im) {
+    if (im.px.size() < 64) return;
+    size_t clear = 0, all = im.px.size() / 4; std::map<int, size_t> count; for (size_t i = 0; i < im.px.size(); i += 4) { clear += im.px[i + 3] < 128; count[im.px[i] >> 3 << 10 | im.px[i + 1] >> 3 << 5 | im.px[i + 2] >> 3]++; }
+    if (clear * 50 > all) return;  // see-through already
+    int best = 0; size_t n = 0; for (auto& c : count) if (c.second > n) { n = c.second; best = c.first; }
+    if (n * 4 < all) return;       // a painted face without a plain background
+    double sum[3] = {}; size_t k = 0; for (size_t i = 0; i < im.px.size(); i += 4) if ((im.px[i] >> 3 << 10 | im.px[i + 1] >> 3 << 5 | im.px[i + 2] >> 3) == best) { for (size_t c = 0; c < 3; c++) sum[c] += im.px[i + c]; k++; }
+    float bg[3]; for (int c = 0; c < 3; c++) bg[c] = float(sum[c] / double(k));
+    auto smooth = [](float a, float b, float x) { x = std::clamp((x - a) / (b - a), 0.f, 1.f); return x * x * (3 - 2 * x); };
+    const int w = im.w, h = im.h; std::vector<uint8_t> edge(all);  // pixels within two pixels of the background
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { const uint8_t* p = &im.px[(size_t(y) * size_t(w) + size_t(x)) * 4]; bool plain = true; for (int c = 0; c < 3; c++) plain = plain && std::fabs(float(p[c]) - bg[c]) < 12; if (plain) for (int v = std::max(0, y - 2); v <= std::min(h - 1, y + 2); v++) memset(&edge[size_t(v) * size_t(w) + size_t(std::max(0, x - 2))], 1, size_t(std::min(w - 1, x + 2) - std::max(0, x - 2) + 1)); }
+    for (size_t i = 0; i < im.px.size(); i += 4) {
+        float apart = 0, least = 0; for (size_t c = 0; c < 3; c++) { float v = im.px[i + c], d = std::fabs(v - bg[c]); apart = std::max(apart, d); least = std::max(least, v > bg[c] ? d / std::max(48.f, 255 - bg[c]) : d / std::max(48.f, bg[c])); }
+        float a = edge[i / 4] ? std::min(1.f, least) * smooth(10, 24, apart) : 1;  // edges are taken apart into line and skin
+        if (a > .02f) for (size_t c = 0; c < 3; c++) im.px[i + c] = uint8_t(std::clamp((float(im.px[i + c]) - bg[c] * (1 - a)) / a, 0.f, 255.f) + .5f);
+        im.px[i + 3] = uint8_t(a * 255 + .5f);
+    }
+}
+// Lines are drawn in black, which has no lighter and darker shades to go by: they simply take the new color.
+inline void recolorFaceLines(tex::Image& im, const float want[3]) { recolorImage(im, want); for (size_t i = 0; i + 3 < im.px.size(); i += 4) { float l = float(im.px[i] + im.px[i + 1] + im.px[i + 2]) / 3, w = std::clamp(1.5f - l / 40, 0.f, 1.f); for (size_t k = 0; k < 3; k++) im.px[i + k] = uint8_t(float(im.px[i + k]) + (want[k] * 255 - float(im.px[i + k])) * w); } }
+
+// A part's own picture as it ends up on the body: placed, sized, and with its background filled in.
+struct PrintSize { int w, h; };
+inline PrintSize printSize(const std::string& pool) { return pool == "Hips" ? PrintSize{256, 128} : PrintSize{512, 512}; }
+inline tex::Image printed(const NewPart& p, const tex::Image& im, bool back = false) {
+    if (im.w < 1) return {};
+    const float *pos = back ? p.backPos : p.pos, scale = back ? p.backScale : p.scale; Choice c; c.pos[0] = pos[0]; c.pos[1] = pos[1]; c.scale = std::clamp(scale, .01f, 100.f);
+    if (p.pool == "FaceTex") {  // see-through, so nothing to fill
+        if (isSheet(im)) { tex::Image o = im; cutOutFace(o); return c.moved() ? movePicture(o, c, 4) : o; }
+        int side = std::max(im.w, im.h); tex::Image o; o.w = o.h = side; o.px.assign(size_t(side) * size_t(side) * 4, 0); int x0 = (side - im.w) / 2, y0 = (side - im.h) / 2; for (int y = 0; y < im.h; y++) memcpy(&o.px[(size_t(y0 + y) * size_t(side) + size_t(x0)) * 4], &im.px[size_t(y) * size_t(im.w) * 4], size_t(im.w) * 4);
+        cutOutFace(o); if (!c.moved()) return o;
+        tex::Image wide; wide.w = wide.h = side * 2; wide.px.assign(size_t(side) * size_t(side) * 16, 0); for (int y = 0; y < side; y++) memcpy(&wide.px[(size_t(y) * size_t(side) * 2) * 4], &o.px[size_t(y) * size_t(side) * 4], size_t(side) * 4);
+        wide = movePicture(wide, c, 2); for (int y = 0; y < side; y++) memcpy(&o.px[size_t(y) * size_t(side) * 4], &wide.px[(size_t(y) * size_t(side) * 2) * 4], size_t(side) * 4); return o;
+    }
+    const PrintSize s = printSize(p.pool); bool clear = false; for (size_t i = 3; i < im.px.size() && !clear; i += 4) clear = im.px[i] < 250;
+    // Pictures of another shape keep their proportions.
+    float ratio = float(im.w) / float(im.h) * float(s.h) / float(s.w), fw = 1, fh = 1; if (ratio > 1.1f) fh = 1 / ratio; else if (ratio < .9f) fw = ratio;
+    const int w = std::clamp(int(std::lround(float(s.w) * fw * c.scale)), 1, 4096), h = std::clamp(int(std::lround(float(s.h) * fh * c.scale)), 1, 4096); tex::Image a = im; if (clear) for (size_t i = 0; i + 3 < a.px.size(); i += 4) for (size_t k = 0; k < 3; k++) a.px[i + k] = uint8_t(a.px[i + k] * a.px[i + 3] / 255);  // so edges don't pick up the hidden color
+    a = tex::resize(a, w, h); const bool plain = p.behind || clear || fw < 1 || fh < 1; tex::Image o; o.w = s.w; o.h = s.h; o.px.resize(size_t(s.w) * size_t(s.h) * 4);
+    const float x0 = float(s.w) * (.5f + pos[0]) - float(w) / 2, y0 = float(s.h) * (.5f - pos[1]) - float(h) / 2;
+    for (int y = 0; y < s.h; y++) for (int x = 0; x < s.w; x++) {
+        float u = float(x) - x0, v = float(y) - y0; auto edge = [](float t, int n) { return std::clamp(std::min(t + 1, float(n) - t), 0.f, 1.f); }; float in = plain ? edge(u, w) * edge(v, h) : 1; u = std::clamp(u, 0.f, float(w - 1)); v = std::clamp(v, 0.f, float(h - 1));
+        int i = int(u), j = int(v), i1 = std::min(i + 1, w - 1), j1 = std::min(j + 1, h - 1); float fx = u - float(i), fy = v - float(j); auto at = [&](int X, int Y, size_t k) { return float(a.px[(size_t(Y) * size_t(w) + size_t(X)) * 4 + k]); }; auto mix = [&](size_t k) { return (at(i, j, k) * (1 - fx) + at(i1, j, k) * fx) * (1 - fy) + (at(i, j1, k) * (1 - fx) + at(i1, j1, k) * fx) * fy; };
+        uint8_t* q = &o.px[(size_t(y) * size_t(s.w) + size_t(x)) * 4]; float al = clear ? mix(3) / 255 : 1; for (size_t k = 0; k < 3; k++) q[k] = uint8_t(std::clamp(mix(k) * in + p.base[k] * 255 * (1 - al * in), 0.f, 255.f) + .5f); q[3] = 255;
+    }
+    return o;
+}
+// The color a torso has at its edge, which its back takes when it has no picture of its own.
+inline cd::Color plainBack(const tex::Image& im) { const uint8_t* e = &im.px[(size_t(im.h * 9 / 10) * size_t(im.w) + size_t(im.w / 50)) * 4]; return {e[0] / 255.f, e[1] / 255.f, e[2] / 255.f}; }
+
 // The picture with a character's own color and placement.
-inline void change(tex::Image& im, const Choice& ch, bool face) { if (ch.recolor) recolorImage(im, ch.color); if (ch.moved()) im = movePicture(im, ch, face ? 4 : 1); }
+inline void change(tex::Image& im, const Choice& ch, bool face, bool sheet = true) { if (face) { cutOutFace(im); if (ch.recolor) recolorFaceLines(im, ch.color); if (!ch.moved()) return; if (sheet) { im = movePicture(im, ch, 4); return; } NewPart p; p.pool = "FaceTex"; p.pos[0] = ch.pos[0]; p.pos[1] = ch.pos[1]; p.scale = ch.scale; im = printed(p, im); return; } if (ch.recolor) recolorImage(im, ch.color); if (ch.moved()) im = movePicture(im, ch, face ? 4 : 1); }
 
 // Any simple one-piece item model of the game works as the starting point for new models.
 struct Template {
@@ -431,6 +491,7 @@ class Builder {
         if (links.empty() || (p.main.path.empty() && !p.main.tinted)) { links.resize(std::max(links.size(), linkCount(pool.name))); links[0].tinted = links[0].path.empty(); links[0].tint = t.tint; }
         return resource(main.path, nullptr, p.special, &main, p.icon, links, {hash}, false);
     }
+    static bool torso(const Built& b) { return b.part.pool == "Body Front"; }
     std::string pathOf(const Built& b) const { const Spot* s = spotFor(b.part.pool); return s ? std::string(s->dir) + "\\LWSM_" + b.part.id : b.part.pool == "FaceTex" ? "FaceTex_LWSM_" + b.part.id : std::string(pictureDir(b.part.pool)) + "\\LWSM_" + b.part.id; }
 
     void addPart(const Built& b, int owner) {
@@ -452,16 +513,15 @@ class Builder {
             addFace(from, up, out); Spot s{"", 11, 5, 0, ""};
             fresh_["FaceTex"] += resource("FaceTex_" + up, &s, "", nullptr, "", {}, {owner}, true); return;
         }
-        int w = b.part.pool == "Hips" ? 256 : 512, h = b.part.pool == "Hips" ? 128 : 512; std::string p = pathOf(b);
-        r_.files.add(kTex + p + "_DX11.TEX", tex::encodeDds(tex::resize(b.picture, w, h), false));
-        std::vector<Tinted> l(linkCount(b.part.pool)); if (b.part.pool != "Hips") l[0].path = p;
+        const PrintSize s = printSize(b.part.pool); std::string p = pathOf(b); auto save = [&](const std::string& to, const tex::Image& im) { r_.files.add(kTex + to + "_DX11.TEX", tex::encodeDds(tex::resize(im, s.w, s.h), false)); }; save(p, b.picture);
+        std::vector<Tinted> l(linkCount(b.part.pool)); if (torso(b)) { if (b.back.w) save(l[0].path = p + "_back", b.back); else { l[0].tinted = true; l[0].tint = cd::toTint(plainBack(b.picture)); } } else if (b.part.pool != "Hips") l[0].path = p;  // the first one linked is the back of a torso, or the left arm or leg
         fresh_[b.part.pool] += resource(p, nullptr, "", nullptr, "", l, {owner}, true);
     }
     Use useOf(const Built& b) {
         Use u;
         if (const Spot* s = spotFor(b.part.pool)) { cd::Attachment a; a.id = s->id; a.type = 0; a.locator = s->locator; a.layer = s->layer; a.file = kSuper + pathOf(b); a.object = object_; u.att.push_back(a); return u; }
         if (b.part.pool == "FaceTex") { cd::Attachment a; a.id = 0x12; a.type = 4; a.locator = 11; a.layer = 5; a.file = pathOf(b); u.att.push_back(a); return u; }
-        for (auto& p : c_.pools) if (p.name == b.part.pool) for (int m : p.materials) u.tex.push_back({m, 0, kTex + pathOf(b)});
+        for (auto& p : c_.pools) if (p.name == b.part.pool) for (int m : p.materials) { bool back = torso(b) && m != p.materials[0]; if (!back || b.back.w) u.tex.push_back({m, 0, kTex + pathOf(b) + (back ? "_back" : "")}); else u.mat.push_back(solid(m, plainBack(b.picture))); }
         return u;
     }
     void own(const Part& p, int hash) { if (std::find(p.owners.begin(), p.owners.end(), hash) == p.owners.end()) linked_[p.xml][p.end].push_back(hash); }

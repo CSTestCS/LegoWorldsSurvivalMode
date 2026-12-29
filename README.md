@@ -39,10 +39,14 @@ with the app, switch to another one first.
 ## Survival Forge
 
 - **Previews** use the game's own minifigure model, faces and prints, read from your game files.
-- **Armor, weapons and tools:** import an `.fbx` model and a `.png` texture, line them up on the character, set the
-  stats, and add the item to the game's workshop. The game's own weapons and tools are listed too; change their numbers there.
+- **Armor, weapons and tools:** pick any of the game's own hats, hair, neck, back, cape, hip or held models, or import an `.fbx`
+  model and a `.png` texture. Line it up on the character, set the stats, and add the item to the game's workshop. The game's
+  own weapons and tools are listed too; change their numbers there.
+- **Armor that bends:** with "Bends with the body" on, the app cuts extra edges into the model at every joint it crosses, gives it
+  the character's own bone weights, and the mod moves it with the bones in the game. **Pose** under the preview shows how it bends.
 - **Character parts:** add hats, hair, back items, capes, beards, faces, and torso, arm, hip and leg prints to the
-  game's character editor.
+  game's character editor. Set a print's position, size and the color behind it here, and it looks the same everywhere it is used.
+  A torso print only shows on the front, unless you give the back its own picture or the same one.
 - **Characters:** combine any part in the game with your own. Give each part one of the game's own colors or any other,
   and type or drag its position, rotation and size. Choose how the character moves, which of the game's weapons, tools and
   items it carries (as it is, or made of any material), whether it is friendly or attacks you, where it lives and what it costs. Buying it in the game unlocks its
@@ -66,6 +70,8 @@ with the app, switch to another one first.
 - **Gear** is shared by all your worlds.
 - **Other mods** that use `PATCH.DAT` files keep working; press Install again after adding one. ReShade and other mods
   that use `d3d11.dll` can't run together with this one. If another mod uses `dinput8.dll`, that file is left alone.
+- **Bending armor** follows the game's own body. On characters with another build, such as skeletons, it moves as far as their
+  bones are the same, and otherwise stays in one piece.
 - **Something not working?** The Status page in the F8 menu shows what the mod found. If the game version doesn't match,
   the affected features stay off. **Save problem report** in the app collects the details, including every part and item it couldn't read.
 
@@ -76,7 +82,7 @@ with the app, switch to another one first.
 - `src/rules.h`: the survival rules. `src/mod.cpp`, `scene.cpp`, `input.cpp`: the in-game part.
 - `src/terrain.cpp`: counts the bricks taken from and put into the world.
 - `src/materials.h`: the materials. `src/loader.cpp`: makes sure the game loads the mod.
-- `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`, `shape.h`, `gameitems.h`: the game's file formats. `src/content.h`, `studio.h`, `wardrobe.h`: what gets built from them.
+- `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`, `rig.h`, `shape.h`, `gameitems.h`: the game's file formats. `src/content.h`, `studio.h`, `wardrobe.h`: what gets built from them.
 - `src/forge.cpp`: the app.
 
 The health and stud code locations come from Cheat Engine tables published on fearlessrevolution.com; see `src/mod.cpp`.

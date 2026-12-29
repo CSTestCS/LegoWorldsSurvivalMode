@@ -32,6 +32,14 @@ inline Vec usualSpot(const std::string& pool) {
     if (has("TORSO_") || has("CAPE") || has("BODY") || has("TAIL") || has("WING") || has("BACK")) return onMannequin(locator(9));
     return {0, 3.95f, 0};
 }
+// The bone that carries something hung on a character.
+inline const char* boneFor(const std::string& pool, int locator) {
+    const std::string n = content::upper(pool); if (locator == 0) return "RightHand";
+    if (locator == 1) return "LeftHand";
+    if (locator == 30 || locator == 31) return locator == 30 ? "RightUpLeg" : "LeftUpLeg";
+    if (locator == 8 || n.find("SKIRT") != n.npos || n.find("HIP") != n.npos) return "Pelvis";
+    return usualSpot(pool).y > 3.9f ? "Head" : "Spine2";
+}
 // A model is measured either from its locator or from the character's feet. When the locator isn't one of the known ones, the
 // answer is whichever puts the model closest to where that kind of part belongs.
 inline Vec hangingFrom(const std::string& pool, int id, const GameModel& m) {
@@ -74,6 +82,19 @@ inline void merge(const GameModel& m, Mesh& mesh, tex::Image& sheet) {
         const float edge = 1.f / float(side); for (size_t k = 0; k < 3; k++) { Vertex& v = mesh[i + k]; v.u = (float(q % size_t(n)) + std::clamp(v.u - lu, edge, 1 - edge)) * cell; v.v = (float(q / size_t(n)) + std::clamp(v.v - lv, edge, 1 - edge)) * cell; }
     }
     for (auto& v : mesh) for (uint8_t& c : v.c) c = 255;
+}
+// Something from the game as the look of an item: "part:<key>" for anything characters wear, "item:<name>" for what they carry.
+// It is measured from where that kind of item sits, so left alone it looks exactly like in the game.
+inline void gameShape(const content::Files& f, const content::Catalog& c, const content::ModelFinder& finder, const std::string& from, int slot, Mesh& mesh, tex::Image& sheet) {
+    GameModel m; Vec at; const float* color = nullptr; float own[3];
+    if (!from.compare(0, 5, "part:")) {
+        const content::Part* p = c.part(from.substr(5)); if (!p) throw content::Problem("the game no longer has the model this item uses"); const std::string& pool = c.pools[size_t(p->pool)].name;
+        m = readModel(f, finder.part(p->main.path, p->special)); at = hangingFrom(pool, p->locator, m); if (p->main.tinted) { cd::Color t = cd::fromTint(p->main.tint); own[0] = t.r; own[1] = t.g; own[2] = t.b; color = own; } else if (m.tinted) color = m.tint;
+    } else {
+        const content::GameItem* i = from.compare(0, 5, "item:") ? nullptr : c.items.find(from.substr(5)); if (!i) throw content::Problem("the game no longer has the model this item uses"); m = readModel(f, finder.item(*i, c.items.folders)); at = handSpot();
+    }
+    if (color) for (auto& b : m.bits) for (auto& v : b.mesh) for (int k = 0; k < 3; k++) v.c[k] = uint8_t(std::clamp(float(v.c[k]) * color[k], 0.f, 255.f) + .5f);
+    merge(m, mesh, sheet); at = at - fitFor(slot).anchor; for (auto& v : mesh) v.p = v.p + at; if (mesh.empty()) throw content::Problem("this model is empty");
 }
 // A small picture of a model for the menus, drawn slanted, the way the game shows items.
 inline tex::Image drawIcon(const Mesh& m, const tex::Image& im, int size = 96) {

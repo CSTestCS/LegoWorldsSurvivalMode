@@ -108,6 +108,8 @@ public:
     }
     std::vector<std::string> objects() const { std::vector<std::string> v; for (auto& o : objects_) v.push_back(o.name); return v; }
 
+    // Every mesh part drawn for an object, near and far.
+    std::vector<size_t> partsOf(const std::string& object) const { std::set<size_t> v; for (auto& o : objects_) if (upper(o.name) == upper(object)) for (size_t k = 0; k < o.levels && o.first + k < groups_.size(); k++) for (auto& i : groups_[o.first + k]) v.insert(i.part); return {v.begin(), v.end()}; }
     // The model as seen up close. object picks one of several in the file; when it isn't there, or empty, everything is taken.
     std::vector<Piece> pieces(const std::string& object = "", const gsc::Textures* tex = nullptr) const {
         std::map<std::string, std::pair<const Object*, size_t>> best; bool named = false; for (auto& o : objects_) named = named || (!object.empty() && upper(o.name) == upper(object));

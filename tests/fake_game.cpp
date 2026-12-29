@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <d3dcompiler.h>
 #include "../src/models.h"
+#include "../src/rig.h"
 #include "fake_terrain.h"
 
 static char bigData[0x2C00000];  // makes the published pointer offsets land inside this program
@@ -48,6 +49,10 @@ int main(int argc, char** argv) {
     tex::Image grey; grey.w = grey.h = 64; grey.px.assign(64 * 64 * 4, 200); tex::Image pic = grey; for (size_t i = 0; i < pic.px.size(); i++) pic.px[i] = uint8_t(i * 7);
     uint8_t mk[16]; models::mark(models::HEAD, mk); tex::Bytes armorDds = tex::encodeDds(grey, false, mk), picDds = tex::encodeDds(pic, false);
     CreateDirectoryW(L"SurvivalMode\\models", nullptr); sm::writeFile("SurvivalMode/models/helmet.helmet.mesh", models::toFile(swapped));
+    {   // the helmet bends: all of it follows the second bone of this "body"
+        rig::Skeleton k; k.bones = {{"Root", -1, {}}, {"Head", 0, {}}, {"Tip", 1, {.7, .7, 0}}}; k.draws = {{3, 3, 0, {1, 2}, -1, {}}}; sm::writeFile("SurvivalMode/models/body.rig", rig::toText(k));
+        rig::Rigged r; r.anchor = 1; r.pos = {0, 0, 6}; r.normal = {1, 0, 8}; for (auto& v : quad(.5f, .9f).verts) { r.rest.push_back({v.p.x, v.p.y, v.p.z, 0, 0, 1}); rig::Weight w; w.bone[0] = 2; w.w[0] = 1; r.weights.push_back(w); } sm::writeFile("SurvivalMode/models/helmet.helmet.bend", rig::toFile(r));
+    }
     { char line[80]; snprintf(line, sizeof line, "%llx icon_brickbybrick\n", (unsigned long long)models::fingerprint(64, 64, &picDds[128])); sm::writeFile("SurvivalMode/pictures.txt", line); }
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.lpszClassName = L"fake"; RegisterClassW(&wc);
     HWND w = CreateWindowW(L"fake", L"Fake game", WS_POPUP | WS_VISIBLE, 0, 0, 1280, 720, nullptr, nullptr, nullptr, nullptr);
@@ -74,17 +79,29 @@ int main(int argc, char** argv) {
     D3D11_RASTERIZER_DESC rd{}; rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; dev->CreateRasterizerState(&rd, &rs); D3D11_SAMPLER_DESC sm0{}; sm0.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sm0.AddressU = sm0.AddressV = sm0.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sm0.MaxLOD = 99; dev->CreateSamplerState(&sm0, &smp);
     ID3D11DeviceContext* deferred = nullptr; dev->CreateDeferredContext(0, &deferred); bool useDeferred = false, showPicture = false, armorPass = true, shadowPass = false;
     ID3D11Texture2D* probe; { D3D11_TEXTURE2D_DESC d; bb->GetDesc(&d); d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0; dev->CreateTexture2D(&d, nullptr, &probe); }
-    int left[3], right[3];  // color where the native and the swapped shape would be
+    // The same with the game's named constant buffers: one places a thing, the other holds the bones of a body.
+    const char moving[] = "cbuffer g_InstanceVS_CB:register(b3){row_major float4x4 w;};cbuffer g_SkinningVS_CB:register(b5){float4 b[156];};struct V{float4 p:SV_Position;float2 u:U;};V placed(float4 p:P,float2 u:U){V o;float4 q=mul(float4(p.xyz,1),w);o.p=float4(q.xy,0.5,1);o.u=u;return o;}V skinned(float4 p:P,float2 u:U){V o;float4 a=float4(p.xyz,1);float4 q=mul(float4(dot(a,b[0]),dot(a,b[1]),dot(a,b[2]),1),w);o.p=float4(q.xy+9,0.5,1);o.u=u;return o;}";
+    ID3D11VertexShader *placed = nullptr, *skinned = nullptr; for (auto [name, to] : {std::pair{"placed", &placed}, std::pair{"skinned", &skinned}}) { ID3DBlob *code = nullptr, *why = nullptr; D3DCompile(moving, sizeof moving - 1, nullptr, nullptr, nullptr, name, "vs_4_0", 0, 0, &code, &why); if (!code) { printf("%s\n", why ? (char*)why->GetBufferPointer() : "?"); return 2; } dev->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, to); }
+    ID3D11Buffer* numbers[2][2]; for (int k = 0; k < 2; k++) for (int i = 0; i < 2; i++) { D3D11_BUFFER_DESC d{i ? 2496u : 64u, k ? D3D11_USAGE_DEFAULT : D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, k ? 0u : UINT(D3D11_CPU_ACCESS_WRITE), 0, 0}; CHECK(SUCCEEDED(dev->CreateBuffer(&d, nullptr, &numbers[k][i]))); }
+    bool bending = false, viaUpdate = false; float tipDown = 0, shift = 0;
+    int left[3], right[3], below[3];  // color where the native and the swapped shape would be
     auto scene = [&] {
         ID3D11DeviceContext* c = useDeferred ? deferred : ctx; D3D11_VIEWPORT vp{0, 0, 1280, 720, 0, 1}; const UINT st[2] = {8, 12}, of[2] = {0, 0}; ID3D11ShaderResourceView* none = nullptr;
         c->OMSetRenderTargets(1, &rtv, nullptr); c->RSSetViewports(1, &vp); c->RSSetState(rs); c->IASetInputLayout(lay); c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); c->IASetVertexBuffers(0, 2, vbs, st, of); c->IASetIndexBuffer(ibuf, DXGI_FORMAT_R16_UINT, 0); c->VSSetShader(vsh, nullptr, 0); c->PSSetShader(psh, nullptr, 0); c->PSSetSamplers(0, 1, &smp);
         if (showPicture) c->PSSetShaderResources(0, 1, &picView);
         c->PSSetShaderResources(0, 1, &none);
+        if (bending) {
+            float place[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, shift, 0, 0, 1}, bones[624] = {}; for (int b = 0; b < 52; b++) for (int i = 0; i < 3; i++) bones[b * 12 + i * 5] = 1; bones[12 + 7] = -tipDown;  // the draw's second bone
+            auto fill = [&](int i, const float* p, size_t n) { if (viaUpdate) return c->UpdateSubresource(numbers[1][i], 0, nullptr, p, 0, 0); D3D11_MAPPED_SUBRESOURCE m; if (SUCCEEDED(c->Map(numbers[0][i], 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { CHECK(!(uintptr_t(m.pData) & 15)); memcpy(m.pData, p, n); c->Unmap(numbers[0][i], 0); } };
+            c->VSSetConstantBuffers(3, 1, &numbers[viaUpdate][0]); c->VSSetConstantBuffers(5, 1, &numbers[viaUpdate][1]);
+            shift += 5; place[12] = shift; fill(0, place, 64); fill(1, bones, 2496); bones[12 + 7] = 3; c->VSSetShader(skinned, nullptr, 0); c->DrawIndexed(3, 3, 0);  // someone else, far away, comes first
+            shift -= 5; place[12] = shift; fill(0, place, 64); bones[12 + 7] = -tipDown; fill(1, bones, 2496); c->DrawIndexed(3, 3, 0); c->VSSetShader(placed, nullptr, 0);
+        }
         if (shadowPass) c->DrawIndexed(6, 0, 0);  // no texture: black where it lands
         if (armorPass) { c->PSSetShaderResources(0, 1, &armorView); c->DrawIndexed(6, 0, 0); }
         ID3D11Buffer* now[2]; UINT a[2], b[2]; c->IAGetVertexBuffers(0, 2, now, a, b); CHECK(now[0] == vbs[0] && now[1] == vbs[1] && a[0] == 8 && a[1] == 12); for (auto* x : now) if (x) x->Release();
         if (useDeferred) { ID3D11CommandList* l = nullptr; c->FinishCommandList(FALSE, &l); ctx->ExecuteCommandList(l, FALSE); l->Release(); ctx->OMSetRenderTargets(1, &rtv, nullptr); }
-        D3D11_MAPPED_SUBRESOURCE m; ctx->CopyResource(probe, bb); if (SUCCEEDED(ctx->Map(probe, 0, D3D11_MAP_READ, 0, &m))) { for (int i = 0; i < 3; i++) { left[i] = ((uint8_t*)m.pData)[108 * m.RowPitch + 192 * 4 + i]; right[i] = ((uint8_t*)m.pData)[108 * m.RowPitch + 1088 * 4 + i]; } ctx->Unmap(probe, 0); } };
+        D3D11_MAPPED_SUBRESOURCE m; ctx->CopyResource(probe, bb); if (SUCCEEDED(ctx->Map(probe, 0, D3D11_MAP_READ, 0, &m))) { for (int i = 0; i < 3; i++) { left[i] = ((uint8_t*)m.pData)[108 * m.RowPitch + 192 * 4 + i]; right[i] = ((uint8_t*)m.pData)[108 * m.RowPitch + 1088 * 4 + i]; below[i] = ((uint8_t*)m.pData)[612 * m.RowPitch + 1088 * 4 + i]; } ctx->Unmap(probe, 0); } };
     auto frame = [&](int n) { for (int i = 0; i < n; i++) { MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
         const float c[4] = {.35f, .6f, .85f, 1}; ctx->OMSetRenderTargets(1, &rtv, nullptr); ctx->ClearRenderTargetView(rtv, c); scene();
         ID3D11RenderTargetView* now = nullptr; sc->Present(0, 0); ctx->OMGetRenderTargets(1, &now, nullptr); CHECK(now == rtv); if (now) now->Release(); Sleep(10); } };
@@ -107,6 +124,11 @@ int main(int argc, char** argv) {
         CHECK(sky(left) && brown(right));  // the Wood Helmet: Forge's shape and the material's color instead of the plain model
         useDeferred = true; frame(3); CHECK(sky(left) && brown(right)); useDeferred = false;
         armorPass = false; shadowPass = true; frame(1); CHECK(sky(left) && right[0] < 5 && right[2] < 5); shadowPass = false; armorPass = true;
+        // The body moves its second bone: the helmet goes there too, on every kind of context, and wherever the character is.
+        bending = true; frame(2); CHECK(sky(below) && brown(right)); tipDown = 1.4f; frame(1); CHECK(sky(left) && sky(right) && brown(below));
+        for (int k = 0; k < 4; k++) { useDeferred = k & 1; viaUpdate = k & 2; tipDown = 0; frame(2); CHECK(sky(below) && brown(right)); tipDown = 1.4f; frame(1); CHECK(sky(right) && brown(below)); }
+        useDeferred = viaUpdate = false; shift = -1.4f; frame(1); CHECK(brown(left) == false && sky(right) && sky(below)); shift = 0; armorPass = false; shadowPass = true; frame(1); CHECK(sky(right) && below[0] < 5 && below[2] < 5); shadowPass = false; armorPass = true;
+        bending = false; frame(2); CHECK(sky(below) && brown(right));  // no body in sight: the model as it is
     }
     // Nothing is identified yet: other objects must be left alone even though a weapon is equipped.
     other.set(48); CHECK(other.hp() == 48);

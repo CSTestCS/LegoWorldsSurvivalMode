@@ -3,16 +3,19 @@
 // Forge adds armor models to the game whose textures start with a marker. When the game draws one of them, the mod puts
 // the equipped item's texture and shape in its place, or skips the draw. Tools are recognised by the menu pictures on screen.
 #include "ingame.h"
+#include "rig.h"
+#include "shader.h"
 #include <array>
 #include <map>
+#include <memory>
 #include <set>
 #include <unordered_map>
 #include "stb_image.h"
 
 namespace scene {
 // --- A small lock-free table from Direct3D objects to what they are ----------------------------------------------------
-// 1..PIECES: an armor texture. kPicture + n: known menu picture n.
-static constexpr uint32_t kPicture = 256; static constexpr size_t kTable = 1 << 15;
+// 1..PIECES: an armor texture. kPicture + n: known menu picture n. kShader + slots: a vertex shader that places or bends things.
+static constexpr uint32_t kPicture = 256, kShader = 1u << 30; static constexpr size_t kTable = 1 << 15;
 struct Tag { std::atomic<void*> object; std::atomic<uint32_t> tag; };
 static Tag g_tags[kTable]; static std::atomic<size_t> g_tagCount;
 static uint32_t tagOf(void* p) { if (!p) return 0; for (size_t i = (uintptr_t(p) >> 4) * 0x9E3779B1u & (kTable - 1);; i = (i + 1) & (kTable - 1)) { void* o = g_tags[i].object.load(std::memory_order_acquire); if (o == p) return g_tags[i].tag.load(std::memory_order_relaxed); if (!o) return 0; } }
@@ -75,16 +78,37 @@ static int detectTool() {
 }
 
 // --- The gear being shown -------------------------------------------------------------------------------------------------
-struct Shape { ID3D11Buffer *vb[2] = {}, *ib = nullptr; UINT stride[2] = {}, count = 0; bool tried = false; };
+// Armor that bends: the model at rest, and how it looks for the few characters it was drawn on last.
+struct Bent {
+    struct Look { rig::M34 hung; uint32_t frame = 0; int now = -1; bool found = false; uint64_t id = 0; std::vector<uint8_t> data[2]; };
+    rig::Rigged rig; std::vector<int> need; std::vector<uint8_t> rest[2]; Look looks[4]; int next = 0;
+};
+struct Shape { ID3D11Buffer *vb[2] = {}, *ib = nullptr; UINT stride[2] = {}, count = 0; bool tried = false; std::unique_ptr<Bent> bent; };
 struct Shown { ID3D11ShaderResourceView* skin = nullptr; const Shape* shape = nullptr; bool visible = false; };
 static std::array<std::atomic<const Shown*>, models::PIECES> g_shown;
 static std::map<std::string, Shape> g_shapes; static std::map<std::string, std::array<ID3D11ShaderResourceView*, models::kFrames>> g_skins;
+
+// The bones of the game's body, and which draw calls belong to it. Read when something that bends is worn for the first time.
+static rig::Skeleton g_bones; static std::vector<bool> g_counts; static std::mutex g_poseLock; static rig::Poses g_poses; static std::atomic<uint32_t> g_watching; static uint32_t g_watches;  // watching: 0, or a number that is new each time
+static bool loadBones() {
+    static bool tried = false; if (tried) return !g_bones.bones.empty();
+    tried = true; rig::Skeleton s; if (!rig::fromText(sm::readFile(g_dir / L"models" / L"body.rig"), s)) return false;
+    uint32_t most = 0; for (auto& d : s.draws) if (d.count < 200000) most = std::max(most, d.count);
+    g_counts.assign(most + 1, false); for (auto& d : s.draws) if (d.count <= most) g_counts[d.count] = true;
+    g_bones = std::move(s); std::lock_guard<std::mutex> l(g_poseLock); g_poses.use(&g_bones); return true;
+}
 
 static const Shape* shapeFor(ID3D11Device* dev, const std::string& id, int piece) {
     Shape& s = g_shapes[id + "." + models::kPieceIds[piece]]; if (s.tried) return s.ib ? &s : nullptr;
     s.tried = true; models::Mesh m; std::string file = id + "." + models::kPieceIds[piece] + ".mesh"; for (char& c : file) if (c == ':') c = '_'; if (!models::fromFile(sm::readFile(g_dir / L"models" / file), m)) return nullptr;
     for (int i = 0; i < 2; i++) if (!m.data[i].empty()) { D3D11_BUFFER_DESC d{UINT(m.data[i].size()), D3D11_USAGE_IMMUTABLE, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0}; D3D11_SUBRESOURCE_DATA r{m.data[i].data(), 0, 0}; dev->CreateBuffer(&d, &r, &s.vb[i]); s.stride[i] = m.stride[i]; }
     D3D11_BUFFER_DESC d{UINT(m.idx.size() * 2), D3D11_USAGE_IMMUTABLE, D3D11_BIND_INDEX_BUFFER, 0, 0, 0}; D3D11_SUBRESOURCE_DATA r{m.idx.data(), 0, 0}; dev->CreateBuffer(&d, &r, &s.ib); s.count = UINT(m.idx.size());
+    auto b = std::make_unique<Bent>(); file.replace(file.size() - 5, 5, ".bend");
+    if (loadBones() && rig::fromFile(sm::readFile(g_dir / L"models" / file), b->rig) && b->rig.rest.size() == m.verts && size_t(b->rig.anchor) < g_bones.bones.size()) {
+        std::set<int> need{b->rig.anchor}; for (auto& w : b->rig.weights) for (int k = 0; k < 4; k++) if (w.w[k] > 0) need.insert(w.bone[k]);
+        auto fits = [&](auto& a, bool pos) { int size = pos ? a.type == 6 ? 8 : a.type == 3 ? 12 : a.type == 4 ? 16 : 0 : a.type == 5 || (a.type >= 7 && a.type <= 9) ? 4 : 0; return size && UINT(a.offset + size) <= m.stride[a.stream] && m.data[a.stream].size() >= size_t(m.stride[a.stream]) * m.verts; };
+        if (size_t(*need.rbegin()) < g_bones.bones.size() && fits(b->rig.pos, true) && fits(b->rig.normal, false)) { b->need.assign(need.begin(), need.end()); for (int i = 0; i < 2; i++) b->rest[i] = m.data[i]; s.bent = std::move(b); }
+    }
     return s.ib && s.vb[0] ? &s : nullptr;
 }
 static ID3D11ShaderResourceView* skinFor(ID3D11Device* dev, const sm::ItemDef& d, int material, int frame) {
@@ -92,7 +116,7 @@ static ID3D11ShaderResourceView* skinFor(ID3D11Device* dev, const sm::ItemDef& d
     auto& v = g_skins[d.id + "|" + std::to_string(material)][size_t(frame)]; if (v) return v;
     static std::map<std::string, tex::Image> bases; auto it = bases.find(d.id);
     if (it == bases.end()) {
-        it = bases.emplace(d.id, tex::Image()).first; if (d.game) { std::string dds = sm::readFile(g_dir / L"models" / (d.id + ".dds")); tex::decode(tex::Bytes(dds.begin(), dds.end()), it->second); }
+        it = bases.emplace(d.id, tex::Image()).first; if (d.game || !d.model.empty()) { std::string dds = sm::readFile(g_dir / L"models" / (d.id + ".dds")); tex::decode(tex::Bytes(dds.begin(), dds.end()), it->second); }
         std::string png = d.custom ? sm::readFile(g_dir / L"items" / (d.id.substr(7) + ".png")) : ""; int w, h, n;
         if (uint8_t* p = png.empty() ? nullptr : stbi_load_from_memory((const uint8_t*)png.data(), int(png.size()), &w, &h, &n, 4)) { it->second.w = w; it->second.h = h; it->second.px.assign(p, p + size_t(w) * h * 4); stbi_image_free(p); }
     }
@@ -116,10 +140,14 @@ struct Originals {  // one set per kind of context: the immediate and the deferr
     void(STDMETHODCALLTYPE* ClearState)(Ctx*); HRESULT(STDMETHODCALLTYPE* FinishCommandList)(Ctx*, BOOL, ID3D11CommandList**);
 };
 static Originals g_orig[2]; static void** g_table[2];
-static CreateTexture2DFn g_createTexture; static CreateSrvFn g_createSrv; static CreateDeferredFn g_createDeferred;
+typedef HRESULT(STDMETHODCALLTYPE* CreateVertexShaderFn)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11VertexShader**);
+static CreateVertexShaderFn g_createVertexShader; static CreateTexture2DFn g_createTexture; static CreateSrvFn g_createSrv; static CreateDeferredFn g_createDeferred;
 
 // Which armor texture each context has bound, one bit per shader slot.
-struct State { std::atomic<Ctx*> ctx; uint8_t piece[8]; };
+// While something that bends is worn, also the numbers the game last wrote into its small constant buffers: where things are, and their bones.
+struct Numbers { UINT size = 0; uint32_t watch = 0; void* real = nullptr; std::unique_ptr<float[]> room; float* data = nullptr; };
+struct Moving { ID3D11Buffer* vb[2] = {}; uint64_t id = 0; };  // this context's copy of a bent model
+struct State { std::atomic<Ctx*> ctx; uint8_t piece[8]; std::unordered_map<void*, Numbers>* numbers; std::map<const Bent*, Moving>* moving; };
 static State g_states[64];
 static State& stateOf(Ctx* c) { for (State& s : g_states) { Ctx* x = s.ctx.load(std::memory_order_acquire); if (x == c) return s; if (!x) { Ctx* none = nullptr; if (s.ctx.compare_exchange_strong(none, c) || none == c) return s; } } static State spare; return spare; }
 static int pieceOf(const State& s) { uint64_t v; memcpy(&v, s.piece, 8); if (!v) return -1; for (uint8_t p : s.piece) if (p) return p - 1; return -1; }
@@ -153,6 +181,69 @@ static HRESULT STDMETHODCALLTYPE hkCreateSrv(ID3D11Device* dev, ID3D11Resource* 
     return hr;
 }
 
+// --- Following the bones ---------------------------------------------------------------------------------------------------------
+static HRESULT STDMETHODCALLTYPE hkCreateVertexShader(ID3D11Device* dev, const void* code, SIZE_T n, ID3D11ClassLinkage* l, ID3D11VertexShader** out) {
+    HRESULT hr = g_createVertexShader(dev, code, n, l, out); if (FAILED(hr) || !out || !*out) return hr;
+    int place = shader::slotOf(code, n, "g_InstanceVS_CB"), bones = shader::slotOf(code, n, "g_SkinningVS_CB"); setTag(*out, place >= 0 && place < 14 ? kShader | uint32_t(place) << 8 | uint32_t(bones >= 0 && bones < 14 ? bones + 1 : 0) : 0); return hr;
+}
+static UINT numbersIn(ID3D11Resource* r) {  // the size of a constant buffer that can hold one of the two, or 0
+    D3D11_RESOURCE_DIMENSION k; r->GetType(&k); if (k != D3D11_RESOURCE_DIMENSION_BUFFER) return 0;
+    D3D11_BUFFER_DESC d; ((ID3D11Buffer*)r)->GetDesc(&d); return (d.BindFlags & D3D11_BIND_CONSTANT_BUFFER) && ((d.ByteWidth >= 64 && d.ByteWidth <= 256) || (d.ByteWidth >= 2496 && d.ByteWidth <= 4096)) ? d.ByteWidth : 0;
+}
+static Numbers* numbersFor(State& s, ID3D11Resource* r, UINT size) {
+    if (!s.numbers) s.numbers = new std::unordered_map<void*, Numbers>();
+    if (s.numbers->size() > 4096) for (auto it = s.numbers->begin(); it != s.numbers->end();) it = it->second.real ? std::next(it) : s.numbers->erase(it);
+    Numbers& n = (*s.numbers)[r]; if (n.real) return nullptr;
+    if (n.size != size) { n.room = std::make_unique<float[]>(size / 4 + 4); n.data = (float*)((uintptr_t(n.room.get()) + 15) & ~uintptr_t(15)); n.size = size; } return &n;
+}
+static const float* numbersAt(Ctx* c, State& s, UINT slot, UINT least) {  // what the vertex shader finds in a slot
+    ID3D11Buffer* b = nullptr; c->VSGetConstantBuffers(slot, 1, &b); if (!b) return nullptr;
+    b->Release(); if (!s.numbers) return nullptr;
+    auto it = s.numbers->find(b); return it != s.numbers->end() && !it->second.real && it->second.watch == g_watching && it->second.size >= least ? it->second.data : nullptr;
+}
+static uint32_t shaderOf(Ctx* c) { ID3D11VertexShader* v = nullptr; c->VSGetShader(&v, nullptr, nullptr); uint32_t t = tagOf(v); if (v) v->Release(); return t & kShader ? t : 0; }
+static void watchBody(Ctx* c, UINT n, UINT start, INT base) {
+    if (!g_watching || t_ours || n >= g_counts.size() || !g_counts[n]) return;
+    const uint32_t t = shaderOf(c); if (!t) return;
+    State& s = stateOf(c); const float* place = numbersAt(c, s, t >> 8 & 15, 64); if (!place) return;
+    const float* bones = t & 15 ? numbersAt(c, s, (t & 15) - 1, 2496) : nullptr; bool exact = false; for (auto& d : g_bones.draws) exact = exact || (d.count == n && d.first == start && d.base == base);
+    for (auto& d : g_bones.draws) {
+        if (d.count != n || (d.hung < 0) != (bones != nullptr) || (exact && (d.first != start || d.base != base))) continue;
+        rig::Drawn x; x.frame = g_frame; x.draw = &d; x.place = rig::fromPlace(place); if (bones) for (size_t i = 0; i < d.bones.size(); i++) x.bones.push_back(rig::fromBone(bones + i * 12));
+        std::lock_guard<std::mutex> l(g_poseLock); g_poses.add(x);
+    }
+}
+static void write(const Bent& b, const rig::Solved& pose, Bent::Look& to) {
+    for (int i = 0; i < 2; i++) to.data[i] = b.rest[i];
+    const auto &pa = b.rig.pos, &na = b.rig.normal; const size_t ps = b.rest[pa.stream].size() / b.rig.rest.size(), ns = b.rest[na.stream].size() / b.rig.rest.size();
+    for (size_t i = 0; i < b.rig.rest.size(); i++) {
+        auto& r = b.rig.rest[i]; rig::P3 p, n; rig::bend({r[0], r[1], r[2]}, {r[3], r[4], r[5]}, b.rig.weights[i], pose.pose, p, n); p = p - b.rig.spot; const float v[4] = {float(p.x), float(p.y), float(p.z), 1};
+        uint8_t* q = &to.data[pa.stream][i * ps + pa.offset]; if (pa.type == 6) for (int k = 0; k < 4; k++) { uint16_t h = gsc::toHalf(v[k]); memcpy(q + k * 2, &h, 2); } else memcpy(q, v, pa.type == 4 ? 16 : 12);
+        q = &to.data[na.stream][i * ns + na.offset]; const double d[3] = {n.x, n.y, n.z}; for (int k = 0; k < 3; k++) q[k] = uint8_t(std::clamp(std::lround((d[k] + 1) * 127.5), 0L, 255L));
+    }
+}
+// This context's buffers with the model bent for the character it is about to be drawn on, or null to leave it as it is.
+template <int K> static ID3D11Buffer** bentFor(Ctx* c, const Shape& m) {
+    if (!m.bent || !g_watching) return nullptr;
+    const uint32_t t = shaderOf(c); State& s = stateOf(c); const float* place = t ? numbersAt(c, s, t >> 8 & 15, 64) : nullptr; if (!place) return nullptr;
+    static std::mutex lock; static uint64_t ids = 0; std::lock_guard<std::mutex> l(lock); Bent& b = *m.bent; const rig::M34 hung = rig::fromPlace(place); const uint32_t frame = g_frame; Bent::Look* look = nullptr;
+    for (auto& k : b.looks) if (k.frame == frame && !memcmp(&k.hung, &hung, sizeof hung)) look = &k;
+    if (!look || look->now < int(b.need.size())) {  // more of the body may have been drawn since
+        rig::Solved r; { std::lock_guard<std::mutex> g(g_poseLock); r = g_poses.solve(frame, b.rig.anchor, b.rig.spot, hung, b.need); }
+        if (!look) { look = &b.looks[b.next++ & 3]; look->now = -1; look->found = false; look->hung = hung; look->frame = frame; }
+        if (r.found && r.now > look->now) { write(b, r, *look); look->now = r.now; look->found = true; look->id = ++ids; static bool told; if (!told) { told = true; logLine("armor follows the bones: %d of %d there, %.4f off", r.now, r.needed, r.off); } }
+    }
+    if (!look->found) return nullptr;
+    if (!s.moving) s.moving = new std::map<const Bent*, Moving>();
+    Moving& v = (*s.moving)[&b]; if (v.id == look->id) return v.vb;
+    ID3D11Device* dev; c->GetDevice(&dev); bool ok = true;
+    for (int i = 0; i < 2; i++) if (!look->data[i].empty()) {
+        if (!v.vb[i]) { D3D11_BUFFER_DESC d{UINT(look->data[i].size()), D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0}; if (FAILED(dev->CreateBuffer(&d, nullptr, &v.vb[i]))) v.vb[i] = nullptr; }
+        D3D11_MAPPED_SUBRESOURCE to; if (v.vb[i] && SUCCEEDED(g_orig[K].Map(c, v.vb[i], 0, D3D11_MAP_WRITE_DISCARD, 0, &to))) { memcpy(to.pData, look->data[i].data(), look->data[i].size()); g_orig[K].Unmap(c, v.vb[i], 0); } else ok = false;
+    }
+    dev->Release(); v.id = ok ? look->id : 0; return ok ? v.vb : nullptr;
+}
+
 template <int K> static void STDMETHODCALLTYPE hkPSSetShaderResources(Ctx* c, UINT start, UINT n, ID3D11ShaderResourceView* const* views) {
     if (t_ours || !views || start >= 8) return g_orig[K].PSSetShaderResources(c, start, n, views);
     ID3D11ShaderResourceView* copy[8]; bool changed = false; State& s = stateOf(c);
@@ -182,14 +273,14 @@ template <int K> static bool drawPiece(Ctx* c, UINT start, UINT instances, UINT 
     const Shown* w = g_shown[piece]; if (!w || !w->visible) return done(true);
     const Shape* m = w->shape; if (!m || stride[0] != m->stride[0] || (vb[1] && m->vb[1] && stride[1] != m->stride[1] && stride[1] != 0)) return done(false);
     ID3D11Buffer* ib; DXGI_FORMAT f; UINT io; c->IAGetIndexBuffer(&ib, &f, &io);
-    ID3D11Buffer* mine[2] = {m->vb[0], m->vb[1] ? m->vb[1] : vb[1]}; UINT zero[2] = {0, m->vb[1] ? 0 : offset[1]}, st[2] = {m->stride[0], m->vb[1] ? m->stride[1] : stride[1]}; UINT n = vb[1] ? 2 : 1;
+    ID3D11Buffer** bent = bentFor<K>(c, *m); ID3D11Buffer* mine[2] = {bent ? bent[0] : m->vb[0], !m->vb[1] ? vb[1] : bent ? bent[1] : m->vb[1]}; UINT zero[2] = {0, m->vb[1] ? 0 : offset[1]}, st[2] = {m->stride[0], m->vb[1] ? m->stride[1] : stride[1]}; UINT n = vb[1] ? 2 : 1;
     c->IASetVertexBuffers(0, n, mine, st, zero); c->IASetIndexBuffer(m->ib, DXGI_FORMAT_R16_UINT, 0);
     if (instances) g_orig[K].DrawIndexedInstanced(c, m->count, instances, 0, 0, firstInstance); else g_orig[K].DrawIndexed(c, m->count, 0, 0);
     c->IASetVertexBuffers(0, n, vb, stride, offset); c->IASetIndexBuffer(ib, f, io); if (ib) ib->Release();
     return done(true);
 }
-template <int K> static void STDMETHODCALLTYPE hkDrawIndexed(Ctx* c, UINT n, UINT start, INT base) { if (!drawPiece<K>(c, start, 0, 0)) g_orig[K].DrawIndexed(c, n, start, base); }
-template <int K> static void STDMETHODCALLTYPE hkDrawIndexedInstanced(Ctx* c, UINT n, UINT inst, UINT start, INT base, UINT first) { if (!inst || !drawPiece<K>(c, start, inst, first)) g_orig[K].DrawIndexedInstanced(c, n, inst, start, base, first); }
+template <int K> static void STDMETHODCALLTYPE hkDrawIndexed(Ctx* c, UINT n, UINT start, INT base) { if (drawPiece<K>(c, start, 0, 0)) return; watchBody(c, n, start, base); g_orig[K].DrawIndexed(c, n, start, base); }
+template <int K> static void STDMETHODCALLTYPE hkDrawIndexedInstanced(Ctx* c, UINT n, UINT inst, UINT start, INT base, UINT first) { if (inst && drawPiece<K>(c, start, inst, first)) return; if (inst == 1) watchBody(c, n, start, base); g_orig[K].DrawIndexedInstanced(c, n, inst, start, base, first); }
 
 // Textures can also be filled after they are created.
 static bool textureDesc(ID3D11Resource* r, D3D11_TEXTURE2D_DESC& d) { D3D11_RESOURCE_DIMENSION k; r->GetType(&k); if (k != D3D11_RESOURCE_DIMENSION_TEXTURE2D) return false; ((ID3D11Texture2D*)r)->GetDesc(&d); return interesting(d); }
@@ -197,17 +288,23 @@ struct Mapped { ID3D11Resource* r; const uint8_t* p; D3D11_TEXTURE2D_DESC d; UIN
 template <int K> static HRESULT STDMETHODCALLTYPE hkMap(Ctx* c, ID3D11Resource* r, UINT sub, D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE* m) {
     HRESULT hr = g_orig[K].Map(c, r, sub, type, flags, m); D3D11_TEXTURE2D_DESC d;
     if (SUCCEEDED(hr) && r && m && m->pData && type != D3D11_MAP_READ && !t_ours && textureDesc(r, d) && sub < std::max(1u, d.MipLevels)) for (auto& x : t_mapped) if (!x.r) { x = {r, (const uint8_t*)m->pData, d, sub}; break; }
+    // The game gets ordinary memory to write to, because reading back what is meant for the graphics card is slow.
+    if (g_watching && SUCCEEDED(hr) && r && m && m->pData && type == D3D11_MAP_WRITE_DISCARD && !t_ours) if (UINT size = numbersIn(r)) if (Numbers* n = numbersFor(stateOf(c), r, size)) { n->real = m->pData; n->watch = g_watching; m->pData = n->data; }
     return hr;
 }
-template <int K> static void STDMETHODCALLTYPE hkUnmap(Ctx* c, ID3D11Resource* r, UINT sub) { for (auto& x : t_mapped) if (x.r && x.r == r && x.mip == sub) { if (firstRow(x.d, sub) >= 16) look(r, x.d, sub, x.p, firstRow(x.d, sub) >= 64); x.r = nullptr; } g_orig[K].Unmap(c, r, sub); }
+template <int K> static void STDMETHODCALLTYPE hkUnmap(Ctx* c, ID3D11Resource* r, UINT sub) { for (auto& x : t_mapped) if (x.r && x.r == r && x.mip == sub) { if (firstRow(x.d, sub) >= 16) look(r, x.d, sub, x.p, firstRow(x.d, sub) >= 64); x.r = nullptr; }
+    if (State& s = stateOf(c); s.numbers) if (auto it = s.numbers->find(r); it != s.numbers->end() && it->second.real) { memcpy(it->second.real, it->second.data, it->second.size); it->second.real = nullptr; }
+    g_orig[K].Unmap(c, r, sub);
+}
 template <int K> static void STDMETHODCALLTYPE hkUpdateSubresource(Ctx* c, ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const void* p, UINT row, UINT depth) {
     D3D11_TEXTURE2D_DESC d; if (r && p && !t_ours && (!box || (!box->left && !box->top)) && textureDesc(r, d) && sub < std::max(1u, d.MipLevels) && firstRow(d, sub) >= 16 && (!box || (box->right - box->left) >= std::min(32u, d.Width >> sub))) look(r, d, sub, (const uint8_t*)p, firstRow(d, sub) >= 64);
+    if (g_watching && r && p && !box && !t_ours) if (UINT size = numbersIn(r)) if (Numbers* n = numbersFor(stateOf(c), r, size)) { memcpy(n->data, p, size); n->watch = g_watching; }
     g_orig[K].UpdateSubresource(c, r, sub, box, p, row, depth);
 }
 template <int K> static void STDMETHODCALLTYPE hkCopyResource(Ctx* c, ID3D11Resource* to, ID3D11Resource* from) { if (uint32_t t = tagOf(from)) tagTexture(to, t); g_orig[K].CopyResource(c, to, from); }
 template <int K> static void STDMETHODCALLTYPE hkCopySubresourceRegion(Ctx* c, ID3D11Resource* to, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* from, UINT ss, const D3D11_BOX* b) { if (!x && !y && !b) if (uint32_t t = tagOf(from)) tagTexture(to, t); g_orig[K].CopySubresourceRegion(c, to, ds, x, y, z, from, ss, b); }
 template <int K> static void STDMETHODCALLTYPE hkClearState(Ctx* c) { memset(stateOf(c).piece, 0, 8); g_orig[K].ClearState(c); }
-template <int K> static HRESULT STDMETHODCALLTYPE hkFinishCommandList(Ctx* c, BOOL keep, ID3D11CommandList** l) { if (!keep) memset(stateOf(c).piece, 0, 8); return g_orig[K].FinishCommandList(c, keep, l); }
+template <int K> static HRESULT STDMETHODCALLTYPE hkFinishCommandList(Ctx* c, BOOL keep, ID3D11CommandList** l) { State& s = stateOf(c); if (!keep) memset(s.piece, 0, 8); if (s.moving) for (auto& m : *s.moving) m.second.id = 0; return g_orig[K].FinishCommandList(c, keep, l); }
 
 template <class F> static void swap(void** table, int i, F& original, void* mine) {
     if (table[i] == mine) return;
@@ -226,7 +323,7 @@ static HRESULT STDMETHODCALLTYPE hkCreateDeferred(ID3D11Device* d, UINT f, Ctx**
 void hookDevice(ID3D11Device* dev, ID3D11DeviceContext* context) {
     static std::mutex m; std::lock_guard<std::mutex> l(m); static bool done = false; if (done || !dev) return;
     done = true; loadKnown(); void** t = *(void***)dev;
-    swap(t, 5, g_createTexture, (void*)hkCreateTexture2D); swap(t, 7, g_createSrv, (void*)hkCreateSrv); swap(t, 27, g_createDeferred, (void*)hkCreateDeferred);
+    swap(t, 5, g_createTexture, (void*)hkCreateTexture2D); swap(t, 7, g_createSrv, (void*)hkCreateSrv); swap(t, 12, g_createVertexShader, (void*)hkCreateVertexShader); swap(t, 27, g_createDeferred, (void*)hkCreateDeferred);
     Ctx* c = context; if (c) c->AddRef(); else dev->GetImmediateContext(&c);
     hookContext<0>(c); c->Release();
     logLine("drawing hooks are in place");
@@ -237,13 +334,14 @@ void beforeOverlay(ID3D11Device* dev, ID3D11DeviceContext*) {
     t_ours = true; g_frame++;
     static uint32_t next; static int candidate = -1, steady; if (g_frame >= next) { next = g_frame + 3; int t = detectTool(); if (t == candidate) steady++; else { candidate = t; steady = 0; } if (steady >= 1 && g_tool != t) { g_tool = t; logLine("tool: %s", t < 0 ? "none" : sm::kSlotIds[t]); } }
     // Two sets of descriptions, so the game's threads never read one that is being written.
-    static Shown sets[4][models::PIECES]; static int turn; turn = (turn + 1) & 3; int frame = int(seconds() * 8) % models::kFrames;
+    static Shown sets[4][models::PIECES]; static int turn; turn = (turn + 1) & 3; int frame = int(seconds() * 8) % models::kFrames; bool bends = false;
     for (int p = 0; p < models::PIECES; p++) {
         Shown& w = sets[turn][p]; w = {}; int slot = models::kPieceSlot[p]; if (p == models::HAND && g_tool >= 0 && g_game.equipped[g_tool] >= 0) slot = g_tool;
         int i = g_game.enabled ? g_game.equipped[slot] : -1;
-        if (i >= 0 && g_armorSeen) { const auto& o = g_game.bag[size_t(i)]; const sm::ItemDef& d = *g_game.def(o.def); w.visible = true; w.skin = skinFor(dev, d, o.material, frame); w.shape = shapeFor(dev, d.id, p); }
+        if (i >= 0 && g_armorSeen) { const auto& o = g_game.bag[size_t(i)]; const sm::ItemDef& d = *g_game.def(o.def); w.visible = true; w.skin = skinFor(dev, d, o.material, frame); w.shape = shapeFor(dev, d.id, p); bends = bends || (w.shape && w.shape->bent); }
         g_shown[size_t(p)] = &w;
     }
+    if (!bends) g_watching = 0; else { if (!g_watching) g_watching = ++g_watches; std::lock_guard<std::mutex> l(g_poseLock); g_poses.forget(g_frame - 2); }
     t_ours = false;
 }
 }  // namespace scene

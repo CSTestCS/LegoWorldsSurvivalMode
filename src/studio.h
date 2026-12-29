@@ -5,7 +5,6 @@
 #include <mutex>
 #include "body.h"
 #include "content.h"
-#include "shape.h"
 #include "stb_image.h"
 #include "ufbx.h"
 
@@ -110,9 +109,8 @@ inline bool loadFbx(const std::string& bytes, Mesh& out, std::string& error) {
 }
 inline tex::Image loadPng(const std::string& png) { tex::Image im; int w, h, n; if (uint8_t* p = png.empty() ? nullptr : stbi_load_from_memory((const uint8_t*)png.data(), int(png.size()), &w, &h, &n, 4)) { im.w = w; im.h = h; im.px.assign(p, p + size_t(w) * h * 4); stbi_image_free(p); } return im; }
 
-// From the mannequin to the game: relative to the place it hangs from, shared corners merged, detail reduced if there is too much.
-inline gsc::Mesh toGame(const Mesh& m, const Mat& place, Vec origin, size_t most = 30000) {
-    std::vector<Vertex> t; t.reserve(m.size()); for (auto& v : m) { Vec p = apply(place, v.p) * kUnit, n = turn(place, v.n); t.push_back({{p.x - origin.x, p.y - origin.y, -p.z - origin.z}, {n.x, n.y, -n.z}, v.u, v.v}); }
+// Shared corners merged, detail reduced if there is too much.
+inline gsc::Mesh weld(const std::vector<Vertex>& t, size_t most = 30000) {
     Vec lo, hi; bounds(t, lo, hi); Vec size = hi - lo; float longest = std::max({size.x, size.y, size.z, 1e-6f});
     for (int grid = 0;; grid = grid ? grid * 3 / 4 : 400) {
         gsc::Mesh g; std::map<std::array<int, 8>, uint32_t> seen; float cell = longest / float(grid ? grid : 100000);
@@ -128,6 +126,11 @@ inline gsc::Mesh toGame(const Mesh& m, const Mat& place, Vec origin, size_t most
         if (g.verts.size() <= most || grid == 1) { if (g.idx.empty() && !g.verts.empty()) g.idx = {0, 0, 0}; return g; }
     }
 }
+// From the mannequin to the game: relative to the place it hangs from.
+inline gsc::Mesh toGame(const Mesh& m, const Mat& place, Vec origin, size_t most = 30000) {
+    std::vector<Vertex> t; t.reserve(m.size()); for (auto& v : m) { Vec p = apply(place, v.p) * kUnit, n = turn(place, v.n); t.push_back({{p.x - origin.x, p.y - origin.y, -p.z - origin.z}, {n.x, n.y, -n.z}, v.u, v.v}); }
+    return weld(t, most);
+}
 struct Hang { int piece, locator, layer; };
 inline std::vector<Hang> hangs(int slot) { switch (slot) { case sm::HEAD: return {{models::HEAD, 3, 13}}; case sm::TORSO: return {{models::TORSO, 9, 16}}; case sm::LEGS: return {{models::LEG_RIGHT, 30, 17}, {models::LEG_LEFT, 31, 17}}; } return {{models::HAND, 0, 25}}; }
 inline gsc::Mesh pieceMesh(const Mesh& m, const sm::ItemDef& d, const Hang& h) {
@@ -135,6 +138,51 @@ inline gsc::Mesh pieceMesh(const Mesh& m, const sm::ItemDef& d, const Hang& h) {
     Mesh half; for (size_t i = 0; i + 2 < m.size(); i += 3) { float x = apply(place, (m[i].p + m[i + 1].p + m[i + 2].p) * (1 / 3.f)).x; if ((x < 0) == (h.piece == models::LEG_RIGHT)) half.insert(half.end(), m.begin() + long(i), m.begin() + long(i) + 3); }
     if (half.empty()) half.assign(3, m.at(0));  // a one-legged model: nothing to see on the other side
     return toGame(half, place, locator(h.locator));
+}
+
+// --- Armor that bends ----------------------------------------------------------------------------------------------------------------
+struct Bones { rig::Skeleton skeleton; rig::Skin skin; bool ok() const { return !skeleton.bones.empty() && !skin.points.empty(); } };
+inline Bones bonesOf(const body::Body& b) {  // points all over the body, close enough together to follow every curve
+    Bones o; o.skeleton = b.skeleton; if (o.skeleton.bones.empty() || o.skeleton.draws.empty()) return o;
+    for (auto& p : b.pieces) if (p.weights.size() == p.mesh.verts.size()) for (size_t i = 0; i + 2 < p.mesh.idx.size(); i += 3) {
+        rig::P3 v[3]; rig::Weight w[3]; for (size_t k = 0; k < 3; k++) { uint32_t x = p.mesh.idx[i + k]; auto& q = p.mesh.verts[x].p; v[k] = {q.x, q.y, q.z}; w[k] = p.weights[x]; }
+        int n = std::clamp(int(std::max({rig::len(v[1] - v[0]), rig::len(v[2] - v[1]), rig::len(v[0] - v[2])}) / .009) + 1, 1, 24);
+        for (int a = 0; a <= n; a++) for (int c = 0; a + c <= n; c++) if (n > 1 || !(a + c)) { double k[3] = {1 - double(a + c) / n, double(a) / n, double(c) / n}; if (n == 1) k[0] = k[1] = k[2] = 1 / 3.; o.skin.add({v[0] * k[0] + v[1] * k[1] + v[2] * k[2], rig::blend(w, k, 3)}); }
+    }
+    return o;
+}
+inline rig::Use useFor(int slot) { return slot == sm::HEAD ? rig::ON_HEAD : slot == sm::LEGS ? rig::ON_LEGS : rig::ON_TORSO; }
+struct Bent { gsc::Mesh mesh; std::vector<rig::Weight> weights; };  // measured from the character's feet
+inline int anchorOf(const rig::Skeleton& s, int piece) { return s.find(piece == models::HEAD ? "Head" : piece == models::LEG_RIGHT ? "RightUpLeg" : piece == models::LEG_LEFT ? "LeftUpLeg" : "Spine2"); }
+// One bending model from a stiff one: edges cut in at the joints, then the weights of the body underneath.
+inline Bent bendable(const Mesh& m, const Mat& place, rig::Use use, const Bones& b, size_t most = 30000) {
+    rig::Soup s; s.reserve(m.size());
+    for (auto& v : m) { Vec p = apply(place, v.p) * kUnit, n = turn(place, v.n); s.push_back({{p.x, p.y, -p.z}, {n.x, n.y, -n.z}, v.u, v.v}); }
+    s = rig::withLoops(std::move(s), b.skeleton, use);
+    std::vector<Vertex> t; t.reserve(s.size());
+    for (auto& c : s) t.push_back({{float(c.p.x), float(c.p.y), float(c.p.z)}, {float(c.n.x), float(c.n.y), float(c.n.z)}, c.u, c.v});
+    Bent o; o.mesh = weld(t, most); const rig::Limbs limbs = rig::limbsFor(b.skeleton, b.skin, use);
+    // Corners in the same place count as one whatever way their own side faces, or hard edges would come apart.
+    std::map<std::array<long, 3>, uint32_t> spots; std::vector<uint32_t> which; std::vector<rig::P3> at; for (auto& v : o.mesh.verts) { auto r = spots.emplace(std::array<long, 3>{std::lround(v.p.x * 2e4), std::lround(v.p.y * 2e4), std::lround(v.p.z * 2e4)}, uint32_t(at.size())); if (r.second) at.push_back({v.p.x, v.p.y, v.p.z}); which.push_back(r.first->second); }
+    std::vector<uint32_t> idx; for (uint32_t i : o.mesh.idx) idx.push_back(which[i]);
+    auto w = rig::weigh(b.skeleton, limbs, at, idx); for (uint32_t i : which) o.weights.push_back(w[i]);
+    return o;
+}
+inline Bent bendable(const Mesh& m, const sm::ItemDef& d, const Bones& b) { return bendable(m, placeAt(fitFor(d.slot).anchor, d.pos, d.rot, d.scale), useFor(d.slot), b); }
+// A bone's movement, in the space of the preview.
+inline Mat inView(const rig::M34& g) { const double c[3] = {1. / kUnit, 1. / kUnit, -1. / kUnit}; Mat r = moveBy({0, 0, 0}); for (int i = 0; i < 4; i++) for (int j = 0; j < 3; j++) r.m[i][j] = float(g.m[i][j] * c[j] / (i < 3 ? c[i] : 1)); return r; }
+// Leg armor comes in two pieces, one on each leg.
+inline Bent legOf(const Bent& o, const rig::Skeleton& s, int piece) {
+    Bent half; std::vector<int> to(o.mesh.verts.size(), -1);  // one leg of it, with the same weights along the middle as the other
+    for (size_t i = 0; i + 2 < o.mesh.idx.size(); i += 3) { const uint32_t* k = &o.mesh.idx[i]; float x = 0; for (int c = 0; c < 3; c++) x += o.mesh.verts[k[c]].p.x; if ((x < 0) == (piece == models::LEG_RIGHT)) for (int c = 0; c < 3; c++) { int& n = to[k[c]]; if (n < 0) { n = int(half.mesh.verts.size()); half.mesh.verts.push_back(o.mesh.verts[k[c]]); half.weights.push_back(o.weights[k[c]]); } half.mesh.idx.push_back(uint32_t(n)); } }
+    if (half.mesh.idx.empty()) { Vec l = locator(piece == models::LEG_RIGHT ? 30 : 31); rig::Weight w; w.bone[0] = uint8_t(std::max(0, anchorOf(s, piece))); w.w[0] = 1; half.mesh.verts.assign(3, gsc::Vert{{l.x, l.y, l.z}, {0, 1, 0}, 0, 0}); half.mesh.idx = {0, 1, 2}; half.weights.assign(3, w); }  // a one-legged model
+    return half;
+}
+// The pieces for the game: the same mesh as a stiff one, plus what the mod needs to bend it.
+inline bool bentPiece(const Bent& all, const Hang& h, const Bones& b, const std::vector<gsc::Stream>& streams, gsc::Mesh& mesh, rig::Rigged& r) {
+    r = {}; r.anchor = anchorOf(b.skeleton, h.piece); if (all.weights.empty() || r.anchor < 0) return false;
+    bool where = false, way = false; for (size_t i = 0; i < streams.size() && i < 2; i++) for (auto& a : streams[i].attrs) { if (a.use == 0) { r.pos = {uint8_t(i), a.offset, a.type}; where = true; } if (a.use == 1) { r.normal = {uint8_t(i), a.offset, a.type}; way = true; } } if (!where || !way) return false;
+    Bent x = h.piece == models::LEG_RIGHT || h.piece == models::LEG_LEFT ? legOf(all, b.skeleton, h.piece) : all; Vec l = locator(h.locator); r.spot = {l.x, l.y, l.z}; r.weights = std::move(x.weights); mesh = std::move(x.mesh); for (auto& v : mesh.verts) { r.rest.push_back({v.p.x, v.p.y, v.p.z, v.n.x, v.n.y, v.n.z}); v.p = {v.p.x - l.x, v.p.y - l.y, v.p.z - l.z}; } return true;
 }
 
 }  // namespace studio
@@ -145,7 +193,7 @@ namespace studio {
 struct World {
     content::Files files; content::Catalog catalog; std::vector<sm::Material> materials = sm::defaultMaterials(); std::vector<std::string> biomes;
     std::map<std::string, int> materialPictures;                // file -> material, for the icons in the paint and build menus
-    std::vector<body::Piece> body; std::vector<std::string> notes;
+    std::vector<body::Piece> body; Bones rig; std::vector<std::string> notes;
     std::map<std::string, Mesh> bones;                          // the skeleton shapes of the body, per part
     std::unique_ptr<content::ModelFinder> finder;
     std::vector<content::Shade> colors, shades;                 // colors the game has a name for, and the ones its parts are tinted with
@@ -153,6 +201,17 @@ struct World {
 };
 // The model of one of the game's weapons or tools, ready to be colored.
 inline void gearShape(const World& w, const std::string& id, Mesh& mesh, tex::Image& sheet) { auto it = w.gearModels.find(id); if (it == w.gearModels.end()) throw content::Problem("this item isn't in the game files"); merge(readModel(w.files, it->second), mesh, sheet); }
+// The model of an item the player made: imported, taken from the game, or a plain stand-in. Unless it is replaced, the picture comes with it.
+inline void itemShape(const World* w, const fs::path& items, const sm::ItemDef& d, Mesh& mesh, tex::Image& sheet) {
+    mesh.clear(); sheet = {}; std::string err; if (d.game) { if (!w) throw content::Problem("the game's files aren't read yet"); gearShape(*w, d.id, mesh, sheet); return; }
+    if (d.custom) {
+        std::string id = d.id.compare(0, 7, "custom_") ? d.id : d.id.substr(7);
+        if (!d.model.empty()) { if (!w) throw content::Problem("the game's files aren't read yet"); gameShape(w->files, w->catalog, *w->finder, d.model, d.slot, mesh, sheet); }
+        else if (std::string f = sm::readFile(items / (id + ".fbx")); !f.empty() && !loadFbx(f, mesh, err)) throw content::Problem(err);
+        if (tex::Image own = loadPng(sm::readFile(items / (id + ".png"))); own.w) sheet = std::move(own);
+    }
+    if (mesh.empty()) mesh = simpleShape(d);
+}
 typedef std::function<void(const std::string&)> Progress;
 
 // --- The game's materials: names, colors, and which biomes they are found in ------------------------------------------------
@@ -219,7 +278,7 @@ inline void readMaterials(World& w, const Progress& say) {
 inline void readBody(World& w) {
     std::string why = "it isn't in the game files";
     for (auto& f : w.files.names) if (content::ends(f, "\\SUPER_MINIFIG_DX11.GHG")) try {
-        content::Bytes b = w.files.read(f); w.body = body::read(b);
+        content::Bytes b = w.files.read(f); body::Body all = body::read(b); w.rig = bonesOf(all); w.body = std::move(all.pieces); if (!w.rig.ok()) w.notes.push_back("Armor won't bend with the body, because the bones of the game's character model are laid out in an unknown way.");
         static const std::pair<const char*, const char*> bones[] = {{"BODY", "Body Front"}, {"LEFTARM", "Left Arm"}, {"RIGHTARM", "Right Arm"}, {"LEFTHAND", "Left Hand"}, {"RIGHTHAND", "Right Hand"}, {"HIPS", "Hips"}, {"LEFTLEG", "Left Leg"}, {"RIGHTLEG", "Right Leg"}};
         try {
             shape::File s(b); for (auto& o : s.objects()) for (auto& k : bones) if (content::upper(o) == std::string(k.first) + "_SKELETON_MESH" && !w.bones.count(k.second)) {
@@ -328,30 +387,35 @@ inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const
     auto people = loadCharacters(game); std::stable_partition(people.begin(), people.end(), [](auto& c) { return c.id == "survivor"; });
 
     say("Preparing models"); const content::Template base = content::findTemplate(w.files); auto items = allItems(game, &w);
-    auto shape = [&](const sm::ItemDef& d) { Mesh m; std::string err; if (d.custom) { std::string f = sm::readFile(mod / "items" / (d.id.substr(7) + ".fbx")); if (!f.empty() && !loadFbx(f, m, err)) rep.notes.push_back(d.name + ": " + err); } return m.empty() ? simpleShape(d) : m; };
+    auto shape = [&](const sm::ItemDef& d, tex::Image* picture = nullptr) { Mesh m; tex::Image im; try { itemShape(&w, mod / "items", d, m, im); } catch (std::exception& e) { rep.notes.push_back(d.name + ": " + e.what()); m = simpleShape(d); } if (picture) *picture = std::move(im); return m; };
+    auto save = [&](const std::string& name, const std::string& bytes) { if (!sm::writeFile(mod / "models" / name, bytes)) throw content::Problem("Windows wouldn't let me write to the game folder."); };
     std::set<std::string> keep; std::vector<content::ArmorModel> armor;
     for (auto& d : items) {
         if (d.game) { keep.insert(d.id + "." + models::kPieceIds[models::HAND] + ".mesh"); continue; }
-        Mesh m = shape(d);
+        tex::Image sheet; Mesh m = shape(d, &sheet); if (!d.model.empty() && sheet.w) { save(d.id + ".dds", [&] { auto b = tex::encodeDds(sheet, false); return std::string(b.begin(), b.end()); }()); keep.insert(d.id + ".dds"); }
+        const Bent bent = d.bends && w.rig.ok() ? bendable(m, d, w.rig) : Bent();
         for (auto& h : hangs(d.slot)) {
-            gsc::Mesh g = pieceMesh(m, d, h); base.orient(g); std::string n = d.id + "." + models::kPieceIds[h.piece] + ".mesh"; for (char& c : n) if (c == ':') c = '_';
-            keep.insert(n); if (!sm::writeFile(mod / "models" / n, models::toFile(models::pack(g, base.streams)))) throw content::Problem("Windows wouldn't let me write to the game folder.");
+            const std::string n = d.id + "." + models::kPieceIds[h.piece]; gsc::Mesh g; rig::Rigged r; bool bends = bentPiece(bent, h, w.rig, base.streams, g, r);
+            if (bends) { keep.insert(n + ".bend"); save(n + ".bend", rig::toFile(r)); } else g = pieceMesh(m, d, h);
+            base.orient(g); keep.insert(n + ".mesh"); save(n + ".mesh", models::toFile(models::pack(g, base.streams)));
             if (d.id == "helmet" || d.id == "chestplate" || d.id == "leggings" || d.id == "sword") armor.push_back({models::kPieceIds[h.piece], h.locator, h.layer, h.piece, g});
         }
     }
-    for (fs::directory_iterator it(mod / "models", ec), end; !ec && it != end; it.increment(ec)) if (std::string f = content::Files::name8(it->path().filename()); (it->path().extension() == ".mesh" && !keep.count(f)) || (it->path().extension() == ".dds" && !keep.count(f.substr(0, f.find('.')) + "." + models::kPieceIds[models::HAND] + ".mesh"))) { std::error_code e2; fs::remove(it->path(), e2); }
+    for (fs::directory_iterator it(mod / "models", ec), end; !ec && it != end; it.increment(ec)) if (std::string f = content::Files::name8(it->path().filename()); ((it->path().extension() == ".mesh" || it->path().extension() == ".bend") && !keep.count(f)) || (it->path().extension() == ".dds" && !keep.count(f) && !keep.count(f.substr(0, f.find('.')) + "." + models::kPieceIds[models::HAND] + ".mesh"))) { std::error_code e2; fs::remove(it->path(), e2); }
 
+    if (w.rig.ok()) save("body.rig", rig::toText(w.rig.skeleton)); else fs::remove(mod / "models" / "body.rig", ec);
     writeGear(w, game, base, items, rep, say);
 
     std::vector<content::Built> built; auto parts = loadParts(game);
     // A part the player made, as it is or the way one character wears it.
     auto build = [&](const content::NewPart& p, const content::Choice* c) {
         content::Built b; b.part = p; b.picture = loadPng(sm::readFile(mod / "parts" / (p.id + ".png"))); bool flat = !content::spotFor(p.pool);
+        if (flat && b.picture.w) { if (p.pool == "Body Front" && p.back != content::BACK_PLAIN) b.back = p.back == content::BACK_SAME ? b.picture : loadPng(sm::readFile(mod / "parts" / (p.id + ".back.png"))); if (b.back.w) b.back = content::printed(p, b.back, p.back == content::BACK_OWN); b.picture = content::printed(p, b.picture); }
         if (c) b.part.id = wornId(p.id, *c);
         if (c && b.picture.w) {
-            content::Choice k = *c; bool sheet = p.pool == "FaceTex" && b.picture.w >= 1024 && b.picture.w == b.picture.h;
+            content::Choice k = *c; bool face = p.pool == "FaceTex";
             if (!flat) { k.scale = 1; std::fill_n(k.pos, 3, 0.f); std::fill_n(k.rot, 3, 0.f); }  // its model moves instead
-            content::change(b.picture, k, sheet);
+            content::change(b.picture, k, face, content::isSheet(b.picture)); if (b.back.w) content::change(b.back, k, false);
         } else if (c && c->recolor) { b.picture.w = b.picture.h = 8; for (int i = 0; i < 256; i++) b.picture.px.push_back(i % 4 == 3 ? 255 : uint8_t(std::clamp(c->color[i % 4], 0.f, 1.f) * 255 + .5f)); }
         if (auto* s = content::spotFor(p.pool)) { Mesh m; std::string err; if (!loadFbx(sm::readFile(mod / "parts" / (p.id + ".fbx")), m, err)) throw content::Problem(err); Mat at = placeAt(fitFor(p.pool).anchor, p.pos, p.rot, p.scale); if (c) at = mul(at, adjusted(*c, pivotOf(p.pool, s->locator))); b.mesh = toGame(m, at, locator(s->locator)); }
         built.push_back(b);
@@ -367,9 +431,7 @@ inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const
     for (auto& k : held) {
         size_t bar = k.find('|'); int mat = std::max(0, sm::findMaterial(w.materials, bar == k.npos ? "Stone" : k.substr(bar + 1))); const sm::ItemDef* d = nullptr; for (auto& i : items) if (i.id == k.substr(0, bar)) d = &i;
         if (!d) { rep.notes.push_back("A weapon used by one of your characters no longer exists."); continue; }
-        content::Built b; b.part.id = heldId(k); b.part.name = d->name; b.part.pool = "Hand"; Mesh m; tex::Image im; if (d->game) try { gearShape(w, d->id, m, im); } catch (std::exception& e) { rep.notes.push_back(d->name + ": " + e.what()); continue; }
-        b.mesh = pieceMesh(d->game ? m : shape(*d), *d, hangs(d->slot)[0]);
-        if (!d->game) im = d->custom ? loadPng(sm::readFile(mod / "items" / (d->id.substr(7) + ".png"))) : tex::Image();
+        content::Built b; b.part.id = heldId(k); b.part.name = d->name; b.part.pool = "Hand"; tex::Image im; Mesh m = shape(*d, &im); b.mesh = pieceMesh(m, *d, hangs(d->slot)[0]);
         b.picture = models::skin(im.w ? &im : nullptr, w.materials[size_t(mat)], d->custom || d->game ? d->materialTint : 1, 0); built.push_back(b);
     }
 
