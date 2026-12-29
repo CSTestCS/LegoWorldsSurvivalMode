@@ -12,6 +12,7 @@
 #include <tlhelp32.h>
 #include <atomic>
 #include <cstdio>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include "imgui.h"
@@ -20,6 +21,7 @@
 #define STBI_ONLY_PNG
 #include "stb_image.h"
 #include "ingame.h"
+#include "crash.h"
 
 extern "C" __declspec(dllexport) const char LWSM_MOD_MARKER[] = "LWSM_SURVIVAL_MOD";  // Forge looks for this
 
@@ -27,6 +29,7 @@ static HMODULE g_real, g_self;
 sm::fs::path g_dir;
 std::mutex g_lock;   // guards g_game and the detection state below; game threads and the render thread both use them
 sm::Survival g_game;
+int g_care;
 
 double seconds() { static LARGE_INTEGER f, a; LARGE_INTEGER t; static bool once = (QueryPerformanceFrequency(&f), QueryPerformanceCounter(&a), true); (void)once; QueryPerformanceCounter(&t); return double(t.QuadPart - a.QuadPart) / double(f.QuadPart); }
 void logLine(const char* fmt, ...) {
@@ -243,6 +246,7 @@ static LRESULT CALLBACK windowProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_RBUTTONDBLCLK:
         case WM_MBUTTONDOWN: case WM_MBUTTONUP: return 0;
     }
+    if (m == WM_CLOSE || m == WM_DESTROY) crash::closed();
     if (input::windowMessage(m, wp)) return 0;
     return IsWindowUnicode(w) ? CallWindowProcW(g_oldProc, w, m, wp, lp) : CallWindowProcA(g_oldProc, w, m, wp, lp);
 }
@@ -437,6 +441,7 @@ static void drawMenu() {
             row("Your character", g_playerSeen != 0, "recognised", "not recognised yet, take some damage once");
             row("Stud counter", g_studsObject != 0, "recognised", "not recognised yet, pick up a few studs");
             row("Armor models", scene::armorSeen(), "loaded", "not seen yet. Play as the Survivor, or put on the survival helmet and chestplate in the character editor");
+            if (g_care) ImGui::TextWrapped("The game crashed while starting, so %s. \"Install again\" in Survival Forge turns everything on again.", crash::kCare[g_care]);
             row("Menu pictures", scene::seenPictures() > 0, "recognised", scene::knownPictures() ? "none on screen yet" : "not known. Press Install in Survival Forge again");
             row("Materials", !sm::gBiomes.empty(), "read from your game", "the built-in list is used. Press Install in Survival Forge again to read your game's own");
             row("Tool controls", input::active, "working", "no tool use seen yet");
@@ -557,6 +562,7 @@ static void drawFrame(IDXGISwapChain* chain) {
     { std::lock_guard<std::mutex> l(g_lock); scene::beforeOverlay(g_device, g_context); }
     back->Release();
     if (!view) return;
+    { static const double shown = seconds(); crash::alive(seconds() - shown); }
     input::hook(); input::frame(g_window);
     readInput();
     ImGui_ImplDX11_NewFrame();
@@ -649,14 +655,14 @@ extern "C" HRESULT WINAPI Proxy_D3D11CreateDevice(IDXGIAdapter* a, D3D_DRIVER_TY
     auto fn = (PFN_D3D11_CREATE_DEVICE)real("D3D11CreateDevice");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(a, t, s, f, l, n, v, d, o, c);
-    if (SUCCEEDED(hr) && d && inGame()) { terrain::install(); hookPresent(); hookFactory(*d); scene::hookDevice(*d, c ? *c : nullptr); }
+    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); hookPresent(); hookFactory(*d); scene::hookDevice(*d, c ? *c : nullptr); }
     return hr;
 }
 extern "C" HRESULT WINAPI Proxy_D3D11CreateDeviceAndSwapChain(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE s, UINT f, const D3D_FEATURE_LEVEL* l, UINT n, UINT v, const DXGI_SWAP_CHAIN_DESC* sd, IDXGISwapChain** sc, ID3D11Device** d, D3D_FEATURE_LEVEL* o, ID3D11DeviceContext** c) {
     auto fn = (PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)real("D3D11CreateDeviceAndSwapChain");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(a, t, s, f, l, n, v, sd, sc, d, o, c);
-    if (SUCCEEDED(hr) && d && inGame()) { terrain::install(); hookPresent(); hookFactory(*d); if (sc) hookChain(*sc); scene::hookDevice(*d, c ? *c : nullptr); }
+    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); hookPresent(); hookFactory(*d); if (sc) hookChain(*sc); scene::hookDevice(*d, c ? *c : nullptr); }
     return hr;
 }
 // The rest are passed through untouched. None takes more than ten arguments, and all are integers or pointers.
@@ -673,13 +679,25 @@ FORWARD(D3D11CoreRegisterLayers)
 FORWARD(CreateDirect3D11DeviceFromDXGIDevice)
 FORWARD(CreateDirect3D11SurfaceFromDXGISurface)
 
+// The game hasn't opened its files yet. "Install again" in Survival Forge makes this one anew.
+static void setContentAside() {
+    std::error_code ec; const sm::fs::path game = g_dir.parent_path();
+    for (int i = 0; i < 100; i++) {
+        const sm::fs::path p = game / (i ? L"PATCH" + std::to_wstring(i - 1) + L".DAT" : std::wstring(L"PATCH.DAT")); char b[12] = {}; { std::ifstream f(p, std::ios::binary); if (!f.read(b, 12) || memcmp(b + 8, "LWSM", 4)) continue; }
+        sm::fs::remove(g_dir / L"content.off", ec); sm::fs::rename(p, g_dir / L"content.off", ec); logLine(ec ? "the added game files couldn't be set aside" : "the added game files are set aside");
+    }
+}
 BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_self = self;
         DisableThreadLibraryCalls(self);
         wchar_t p[MAX_PATH]; GetModuleFileNameW(self, p, MAX_PATH);
         g_dir = sm::fs::path(p).parent_path() / L"SurvivalMode";
-        CreateDirectoryW(g_dir.c_str(), nullptr); if (inGame()) { logLine("mod file opened by the game"); input::early(self); }
-    }
+        CreateDirectoryW(g_dir.c_str(), nullptr); if (inGame()) {
+            g_care = crash::begin(g_dir); logLine("mod file opened by the game"); if (g_care) logLine("the game crashed while starting before, so for now %s", crash::kCare[g_care]);
+            if (g_care < crash::NOTHING) input::early(self);
+            else { setContentAside(); if (HANDLE t = CreateThread(nullptr, 0, [](void*) -> DWORD { Sleep(90000); crash::closed(); return 0; }, nullptr, 0, nullptr)) CloseHandle(t); }
+        }
+    } else if (reason == DLL_PROCESS_DETACH) crash::closed();
     return TRUE;
 }

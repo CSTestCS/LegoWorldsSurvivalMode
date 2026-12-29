@@ -14,6 +14,7 @@ extern sm::Survival g_game;
 extern std::atomic<bool> g_menuOpen;
 void logLine(const char* fmt, ...);
 double seconds();
+extern int g_care;               // crash::Care: what to leave out because the game crashed while starting
 
 namespace scene {
 void loadKnown();                                                   // before the game creates its first texture

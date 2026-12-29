@@ -27,7 +27,21 @@ loader() {  # the small file that brings the mod in, in the DirectX 11 game and 
     (cd "$d" && timeout 60 $WINE LEGO_Worlds.exe 9)
 }
 loader > "$T/5" 2>&1 & C=$!
-status=0; if grep -aqiE 'https?:|www\.|gnu\.org|org/bugs' build/d3d11.dll build/dinput8.dll dist/SurvivalForge.exe; then echo 'FAIL: a web address in the programs'; status=1; fi; wait $A || status=1; wait $B || status=1; wait $C || status=1; wait $P || status=1; wait $Q || status=1; wait $R || status=1
-cat "$T/1" "$T/2" "$T/3" "$T/4" "$T/6" "$T/5"
+crash() {  # a game that keeps crashing at the start gets less of the mod each time, until it is only watching
+    local d="$T/crash" m="$T/crash/SurvivalMode"; mkdir -p "$m"; cp build/d3d11.dll build/LEGO_Worlds_DX11.exe "$d/"; printf '12345678LWSM' > "$d/PATCH0.DAT"; printf '12345678xxxx' > "$d/PATCH.DAT"
+    (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe crash); grep -q 'error C0000005 at LEGO_Worlds_DX11.exe+.*writing 30' "$m/crash.txt" && [ -f "$m/starting.txt" ] || { echo "FAIL: crash not written down"; return 1; }
+    (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe crash); grep -q "armor doesn't bend" "$m/log.txt" && [ -f "$d/PATCH0.DAT" ] && [ -s "$m/crash_before.txt" ] || { echo "FAIL: second start"; return 1; }
+    (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe loading) || return 1
+    grep -q 'are off' "$m/log.txt" && ! grep -q 'hooks' "$m/log.txt" && [ ! -f "$d/PATCH0.DAT" ] && [ -f "$m/content.off" ] && [ -f "$d/PATCH.DAT" ] && [ ! -f "$m/starting.txt" ] || { echo "FAIL: third start"; cat "$m/log.txt"; return 1; }
+}
+crash > "$T/7" 2>&1 & D=$!
+loading() {  # shaders, volumes and buffers that come and go while a level loads
+    local d="$T/loading"; mkdir -p "$d/SurvivalMode"; cp build/d3d11.dll build/LEGO_Worlds_DX11.exe "$d/"
+    (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe loading) || return 1
+    grep -q 'the game went on after that' "$d/SurvivalMode/crash.txt" && [ ! -f "$d/SurvivalMode/starting.txt" ] || { echo "FAIL: a harmless error"; return 1; }
+}
+loading > "$T/8" 2>&1 & E=$!
+status=0; if grep -aqiE 'https?:|www\.|gnu\.org|org/bugs' build/d3d11.dll build/dinput8.dll dist/SurvivalForge.exe; then echo 'FAIL: a web address in the programs'; status=1; fi; wait $A || status=1; wait $B || status=1; wait $C || status=1; wait $D || status=1; wait $E || status=1; wait $P || status=1; wait $Q || status=1; wait $R || status=1
+cat "$T/1" "$T/2" "$T/3" "$T/4" "$T/6" "$T/5" "$T/7" "$T/8"
 [ $status = 0 ] && echo "ALL TESTS PASSED" || echo "TESTS FAILED"
 exit $status

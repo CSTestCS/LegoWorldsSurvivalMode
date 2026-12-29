@@ -33,7 +33,7 @@ static int failed;
 #define CHECK(x) do { if (!(x)) { failed++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 
 int main(int argc, char** argv) {
-    bool unknownVersion = argc > 1 && !strcmp(argv[1], "unknown-version"), interactive = argc > 1 && !strcmp(argv[1], "show");
+    bool unknownVersion = argc > 1 && !strcmp(argv[1], "unknown-version"), interactive = argc > 1 && !strcmp(argv[1], "show"), stress = argc > 1 && !strcmp(argv[1], "loading"), crashes = argc > 1 && !strcmp(argv[1], "crash");
     char* base = (char*)GetModuleHandleW(nullptr);
     if (!(bigData < base + 0x2AB3750 && base + 0x2B04978 < bigData + sizeof bigData)) { printf("layout\n"); return 2; }
     if (unknownVersion) for (char* p : {(char*)game_setHealth, (char*)game_setStuds}) {  // same behaviour, different bytes
@@ -105,6 +105,28 @@ int main(int argc, char** argv) {
     auto frame = [&](int n) { for (int i = 0; i < n; i++) { MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
         const float c[4] = {.35f, .6f, .85f, 1}; ctx->OMSetRenderTargets(1, &rtv, nullptr); ctx->ClearRenderTargetView(rtv, c); scene();
         ID3D11RenderTargetView* now = nullptr; sc->Present(0, 0); ctx->OMGetRenderTargets(1, &now, nullptr); CHECK(now == rtv); if (now) now->Release(); Sleep(10); } };
+
+    // Loading a level: shaders come and go, and other things take their places in memory.
+    if (stress) {
+        ID3DBlob* code = nullptr; D3DCompile(moving, sizeof moving - 1, nullptr, nullptr, nullptr, "placed", "vs_4_0", 0, 0, &code, nullptr); std::vector<ID3D11VertexShader*> gone; std::vector<uint8_t> dots(16 * 16 * 16 * 4, 90);
+        for (int round = 0; round < 40; round++) {
+            for (int i = 0; i < 300; i++) { ID3D11VertexShader* v = nullptr; dev->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &v); if (v) gone.push_back(v); }
+            ctx->VSSetShader(nullptr, nullptr, 0); for (auto* v : gone) v->Release();
+            gone.clear(); std::vector<IUnknown*> kept;
+            for (int i = 0; i < 60; i++) {
+                D3D11_TEXTURE3D_DESC d{16, 16, 16, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0}; D3D11_SUBRESOURCE_DATA r{dots.data(), 64, 1024}; ID3D11Texture3D *a = nullptr, *b = nullptr; ID3D11ShaderResourceView* v = nullptr;
+                dev->CreateTexture3D(&d, &r, &a); dev->CreateTexture3D(&d, &r, &b); if (a && b) { ctx->CopyResource(b, a); dev->CreateShaderResourceView(b, nullptr, &v); kept.push_back(a); kept.push_back(b); } if (v) { ctx->PSSetShaderResources(1, 1, &v); kept.push_back(v); }
+                D3D11_BUFFER_DESC q{256, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0, 0}; ID3D11Buffer *e = nullptr, *g = nullptr; dev->CreateBuffer(&q, nullptr, &e); dev->CreateBuffer(&q, nullptr, &g); if (e && g) { ctx->CopyResource(e, g); D3D11_SHADER_RESOURCE_VIEW_DESC w{}; w.Format = DXGI_FORMAT_R32_FLOAT; w.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; w.Buffer.NumElements = 64; v = nullptr; dev->CreateShaderResourceView(e, &w, &v); if (v) { ctx->PSSetShaderResources(1, 1, &v); kept.push_back(v); } kept.push_back(e); kept.push_back(g); }
+            }
+            ID3D11ShaderResourceView* none = nullptr; ctx->PSSetShaderResources(1, 1, &none); for (auto* k : kept) k->Release();
+            frame(1);
+        }
+        // An error the game expects and deals with isn't a crash.
+        AddVectoredExceptionHandler(0, [](EXCEPTION_POINTERS* e) -> LONG { if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION) return EXCEPTION_CONTINUE_SEARCH; e->ContextRecord->Rip += 2; return EXCEPTION_CONTINUE_EXECUTION; });
+        asm volatile("ud2"); for (int i = 0; i < 65; i++) { Sleep(100); frame(1); }
+        frame(3); fake::end(); printf(failed ? "%d FAILED\n" : "loading: all passed\n", failed); fflush(stdout); return failed;
+    }
+    if (crashes) { SetUnhandledExceptionFilter([](EXCEPTION_POINTERS*) -> LONG { TerminateProcess(GetCurrentProcess(), 3); return 0; }); volatile uintptr_t nowhere = 0x30; *(volatile int*)nowhere = 1; }
 
     static Health player, enemy, other, marked;
     player.hp() = 12; enemy.hp() = 100; other.hp() = 50;

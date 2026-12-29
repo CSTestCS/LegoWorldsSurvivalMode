@@ -74,6 +74,9 @@ with the app, switch to another one first.
   bones are the same, and otherwise stays in one piece.
 - **Something not working?** The Status page in the F8 menu shows what the mod found. If the game version doesn't match,
   the affected features stay off. **Save problem report** in the app collects the details, including every part and item it couldn't read.
+- If the game crashes while it is starting, the mod writes down where and does less the next time: first armor stops bending, after
+  a second crash the mod and everything made with the app stay out. **Install again** turns it all back on. The problem report includes
+  the crash and what Windows recorded about it.
 
 ## For developers
 

@@ -19,6 +19,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 #include "settings.h"
+#include "crash.h"
 #include <tlhelp32.h>
 #include <fstream>
 #include "studio.h"
@@ -381,7 +382,7 @@ static bool writeLoader() {
 }
 
 // Whether the game runs, and how the mod is doing in it.
-struct Seen { bool running = false, dx9 = false; double seconds = 0; bool loaded = false, ready = false, opened = false; int directX = 0; double at = -99; };
+struct Seen { bool running = false, dx9 = false; double seconds = 0; bool loaded = false, ready = false, opened = false, crashed = false; int care = 0; int directX = 0; double at = -99; };
 static Seen g_seen;
 static void lookAtGame() {
     if (g_game.empty() || ImGui::GetTime() - g_seen.at < 1.5) return;
@@ -397,6 +398,7 @@ static void lookAtGame() {
     WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW((g_game / L"SurvivalMode" / L"log.txt").c_str(), GetFileExInfoStandard, &d) && (!s.running || num(d.ftLastWriteTime) > num(began) - 2)) {
         std::string log = sm::readFile(g_game / L"SurvivalMode" / L"log.txt"); s.loaded = log.find("mod file opened") != log.npos; s.ready = log.find("overlay ready") != log.npos; s.opened = log.find("menu opened") != log.npos;
     }
+    s.care = crash::careIn(modDir(g_game)); if (!s.running) s.crashed = isThere(modDir(g_game) / L"starting.txt");
     g_seen = s;
 }
 static void gameStatus() {
@@ -406,8 +408,10 @@ static void gameStatus() {
     else if (s.running && s.ready) ImGui::TextColored(good, "LEGO Worlds is running with Survival Mode. Press F8 or Insert in the game%s.", s.opened ? "" : " (Fn + F8 on many laptops)");
     else if (s.running && (s.loaded || s.seconds < 25)) ImGui::TextColored(good, "LEGO Worlds is starting.");
     else if (s.running) ImGui::TextColored(warn, "LEGO Worlds is running without Survival Mode. Close it, press \"Install again\", then start it from Steam. If it still says this, save a problem report.");
+    else if (s.crashed) ImGui::TextColored(warn, "The game stopped while it was starting the last time. Next time the mod does less so it can start, until you press Install again. Please save a problem report first.");
     else if (s.ready) ImGui::TextDisabled("Survival Mode was running the last time you played.");
     else ImGui::TextDisabled("Not played with Survival Mode yet. This line tells you if it works while the game is running.");
+    if (s.care && !s.crashed) ImGui::TextColored(warn, "The game crashed while starting before, so for now %s. \"Install again\" turns everything on.", crash::kCare[s.care]);
     ImGui::PopTextWrapPos();
     if (s.directX && s.directX != 11 && !(s.running && s.ready)) { ImGui::TextColored(warn, "The game is set to DirectX %d. Survival Mode needs DirectX 11.", s.directX); ImGui::SameLine(); if (ImGui::SmallButton("Set to DirectX 11")) { settings::setDirectX(11); g_seen.at = -99; } }
 }
@@ -428,7 +432,7 @@ static void renewIcons() {  // items saved by an older version have one icon per
     if (any) newItem();
 }
 static void install() {
-    std::error_code ec; sm::fs::create_directories(itemsDir(), ec); renewIcons(); saveSettings();
+    std::error_code ec; sm::fs::create_directories(itemsDir(), ec); renewIcons(); saveSettings(); for (auto* f : {L"careful.txt", L"starting.txt", L"content.off"}) { std::error_code e2; sm::fs::remove(modDir(g_game) / f, e2); }
     if (ec || !sm::writeFile(g_game / L"d3d11.dll", embeddedMod()) || !writeLoader()) say("Windows wouldn't let me write to the game folder. Close LEGO Worlds and try again.", true);
     else {
         int was = settings::directX(); if (was && was != 11) sm::writeFile(modDir(g_game) / L"directx.txt", std::to_string(was)); settings::setDirectX(11); g_seen.at = -99;
@@ -490,13 +494,44 @@ static std::string checkEverything(const World& w, const Progress& say) {  // wh
     for (auto& i : c.items.all) if (i.gear()) test("item " + i.id, [&] { return w.finder->item(i, c.items.folders); });
     o << good << " fine, " << bad << " not\n"; return o.str();
 }
-static void saveReport() {  // names, sizes and the mod's own log; no game files and no personal folders
+// What Windows itself wrote down about the game's crashes: the time, the file that failed, and where in it.
+static std::string windowsRecord() {
+    std::ostringstream o; HANDLE h = OpenEventLogW(nullptr, L"Application"); if (!h) return "  Windows' list can't be read\n";
+    std::vector<DWORD> room(0x40000 / 4); DWORD got, need; int found = 0, looked = 0; FILETIME ft; GetSystemTimeAsFileTime(&ft); const uint64_t now = ((uint64_t(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) / 10000000) - 11644473600ull;
+    while (found < 6 && looked < 60000 && ReadEventLogW(h, EVENTLOG_SEQUENTIAL_READ | EVENTLOG_BACKWARDS_READ, 0, room.data(), DWORD(room.size() * 4), &got, &need) && got) {
+        const uint8_t *p = (const uint8_t*)room.data(), *end = p + got; bool old = false;
+        while (p + sizeof(EVENTLOGRECORD) <= end && found < 6) {
+            const auto& r = *(const EVENTLOGRECORD*)p; if (r.Length < sizeof r || p + r.Length > end) break;
+            looked++; if (r.TimeGenerated + 14 * 86400ull < now) { old = true; break; }
+            const DWORD id = r.EventID & 0xffff; std::wstring source = (const wchar_t*)(p + sizeof r);
+            if ((id == 1000 && source == L"Application Error") || (id == 1002 && source == L"Application Hang")) {
+                std::vector<std::string> v; const wchar_t *s = (const wchar_t*)(p + r.StringOffset), *stop = (const wchar_t*)(p + r.Length); for (int i = 0; i < r.NumStrings && s < stop; i++) { v.push_back(utf8(s)); s += wcslen(s) + 1; }
+                if (!v.empty() && lower(v[0]).find("lego_worlds") != std::string::npos) {
+                    time_t t = r.TimeGenerated; char when[40] = ""; if (tm* l = localtime(&t)) strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", l);
+                    o << "  " << when << "  " << v[0]; if (id == 1002) o << " stopped responding\n"; else if (v.size() > 7) o << ": error " << v[6] << " in " << v[3] << " " << v[4] << " at " << v[7] << "\n"; else o << " crashed\n";
+                    found++;
+                }
+            }
+            p += r.Length;
+        }
+        if (old) break;
+    }
+    CloseEventLog(h); return found ? o.str() : "  none in the last two weeks\n";
+}
+static std::string ourFiles() {  // what the app has put into the game
+    std::ostringstream o; for (auto& p : content::Files::patches(g_game)) if (content::Files::isOurs(p.second)) try { dat::Archive a(p.second.c_str(), true); o << utf8(p.second.filename().wstring()) << ":\n"; for (auto& f : a.names) o << "  " << f << "\n"; } catch (std::exception& e) { o << "  " << e.what() << "\n"; }
+    for (auto& d : {partsDir(), peopleDir(), itemsDir()}) { std::error_code ec; for (sm::fs::directory_iterator it(d, ec), end; !ec && it != end; it.increment(ec)) if (it->path().extension() == L".txt") { std::string t = sm::readFile(it->path()); for (char& c : t) if (c == '\n') c = ';'; o << "  " << utf8(it->path().stem().wstring()) << ": " << t.substr(0, 1500) << "\n"; } }
+    return o.str();
+}
+static void saveReport() {  // names, sizes, settings, the mod's own logs and Windows' list of the game's crashes; no game files and no personal folders
     path to; if (!pickFile(L"Save problem report", L"Text file\0*.txt\0", true, L"txt", to)) return;
     std::ostringstream o; std::error_code ec;
     o << "Survival Mode report\nmod state: " << modState() << "\n\nGame folder:\n";
     for (sm::fs::directory_iterator it(g_game, ec), end; !ec && it != end; it.increment(ec)) { std::error_code e2; o << "  " << utf8(it->path().filename().wstring()) << "  " << (it->is_directory(e2) ? 0 : it->file_size(e2)) << "\n"; }
     o << "\nLast problems:\n" << g_worldError << "\n"; for (auto& n : g_notes) o << n << "\n";
     o << "\nLog from the last time the game ran:\n" << sm::readFile(g_game / L"SurvivalMode" / L"log.txt");
+    for (auto& f : {std::pair{L"crash.txt", "Errors seen that time"}, std::pair{L"log_before.txt", "Log from the time before"}, std::pair{L"crash_before.txt", "Errors seen the time before"}, std::pair{L"careful.txt", "Careful start"}}) if (std::string t = sm::readFile(g_game / L"SurvivalMode" / f.first); !t.empty()) o << "\n" << f.second << ":\n" << t << "\n";
+    o << "\nCrashes Windows wrote down:\n" << windowsRecord() << "\nMade with the app:\n" << ourFiles();
     lookAtGame(); o << "\nDirectX setting: " << g_seen.directX << "\nLoader: " << (ourLoader() ? "there" : isThere(g_game / L"dinput8.dll") ? "another mod's file" : "missing") << "\nGame running: " << (g_seen.running ? g_seen.dx9 ? "yes, DirectX 9" : "yes, DirectX 11" : "no") << "\n";
     if (!busy() && g_worldError.empty()) startJob(false, "Report saved.", to, o.str()); else say(sm::writeFile(to, o.str()) ? "Report saved." : "Couldn't save the report there.", false);
 }

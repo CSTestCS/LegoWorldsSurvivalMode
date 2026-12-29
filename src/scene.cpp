@@ -3,6 +3,7 @@
 // Forge adds armor models to the game whose textures start with a marker. When the game draws one of them, the mod puts
 // the equipped item's texture and shape in its place, or skips the draw. Tools are recognised by the menu pictures on screen.
 #include "ingame.h"
+#include "crash.h"
 #include "rig.h"
 #include "shader.h"
 #include <array>
@@ -14,8 +15,8 @@
 
 namespace scene {
 // --- A small lock-free table from Direct3D objects to what they are ----------------------------------------------------
-// 1..PIECES: an armor texture. kPicture + n: known menu picture n. kShader + slots: a vertex shader that places or bends things.
-static constexpr uint32_t kPicture = 256, kShader = 1u << 30; static constexpr size_t kTable = 1 << 15;
+// 1..PIECES: an armor texture. kPicture + n: known menu picture n.
+static constexpr uint32_t kPicture = 256; static constexpr size_t kTable = 1 << 15;
 struct Tag { std::atomic<void*> object; std::atomic<uint32_t> tag; };
 static Tag g_tags[kTable]; static std::atomic<size_t> g_tagCount;
 static uint32_t tagOf(void* p) { if (!p) return 0; for (size_t i = (uintptr_t(p) >> 4) * 0x9E3779B1u & (kTable - 1);; i = (i + 1) & (kTable - 1)) { void* o = g_tags[i].object.load(std::memory_order_acquire); if (o == p) return g_tags[i].tag.load(std::memory_order_relaxed); if (!o) return 0; } }
@@ -182,9 +183,12 @@ static HRESULT STDMETHODCALLTYPE hkCreateSrv(ID3D11Device* dev, ID3D11Resource* 
 }
 
 // --- Following the bones ---------------------------------------------------------------------------------------------------------
+static const GUID kSlots = {0x6b1f7c52, 0x3d0e, 0x4a7b, {0x9c, 0x21, 0x5e, 0x88, 0x0d, 0x4f, 0xa3, 0x16}};
 static HRESULT STDMETHODCALLTYPE hkCreateVertexShader(ID3D11Device* dev, const void* code, SIZE_T n, ID3D11ClassLinkage* l, ID3D11VertexShader** out) {
     HRESULT hr = g_createVertexShader(dev, code, n, l, out); if (FAILED(hr) || !out || !*out) return hr;
-    int place = shader::slotOf(code, n, "g_InstanceVS_CB"), bones = shader::slotOf(code, n, "g_SkinningVS_CB"); setTag(*out, place >= 0 && place < 14 ? kShader | uint32_t(place) << 8 | uint32_t(bones >= 0 && bones < 14 ? bones + 1 : 0) : 0); return hr;
+    int place = shader::slotOf(code, n, "g_InstanceVS_CB"), bones = shader::slotOf(code, n, "g_SkinningVS_CB"); 
+    // Kept inside the shader itself, so it is gone when the shader is. An address can belong to something else later.
+    if (place >= 0 && place < 14) { const uint32_t slots = 1u << 16 | uint32_t(place) << 8 | uint32_t(bones >= 0 && bones < 14 ? bones + 1 : 0); (*out)->SetPrivateData(kSlots, sizeof slots, &slots); } return hr;
 }
 static UINT numbersIn(ID3D11Resource* r) {  // the size of a constant buffer that can hold one of the two, or 0
     D3D11_RESOURCE_DIMENSION k; r->GetType(&k); if (k != D3D11_RESOURCE_DIMENSION_BUFFER) return 0;
@@ -201,7 +205,9 @@ static const float* numbersAt(Ctx* c, State& s, UINT slot, UINT least) {  // wha
     b->Release(); if (!s.numbers) return nullptr;
     auto it = s.numbers->find(b); return it != s.numbers->end() && !it->second.real && it->second.watch == g_watching && it->second.size >= least ? it->second.data : nullptr;
 }
-static uint32_t shaderOf(Ctx* c) { ID3D11VertexShader* v = nullptr; c->VSGetShader(&v, nullptr, nullptr); uint32_t t = tagOf(v); if (v) v->Release(); return t & kShader ? t : 0; }
+static uint32_t shaderOf(Ctx* c) { ID3D11VertexShader* v = nullptr; c->VSGetShader(&v, nullptr, nullptr); if (!v) return 0;
+    uint32_t t = 0; UINT n = sizeof t; if (FAILED(v->GetPrivateData(kSlots, &n, &t)) || n != sizeof t) t = 0;
+    v->Release(); return t; }
 static void watchBody(Ctx* c, UINT n, UINT start, INT base) {
     if (!g_watching || t_ours || n >= g_counts.size() || !g_counts[n]) return;
     const uint32_t t = shaderOf(c); if (!t) return;
@@ -248,9 +254,9 @@ template <int K> static void STDMETHODCALLTYPE hkPSSetShaderResources(Ctx* c, UI
     if (t_ours || !views || start >= 8) return g_orig[K].PSSetShaderResources(c, start, n, views);
     ID3D11ShaderResourceView* copy[8]; bool changed = false; State& s = stateOf(c);
     for (UINT i = 0; i < n && start + i < 8; i++) {
-        uint32_t t = tagOf(views[i]); s.piece[start + i] = t && t < kPicture ? uint8_t(t) : 0;
-        if (t >= kPicture) g_pictureFrame[t - kPicture].store(g_frame, std::memory_order_relaxed);
-        else if (t) { const Shown* w = g_shown[t - 1]; if (w && w->visible && w->skin && n <= 8) { if (!changed) memcpy(copy, views, n * sizeof *views); changed = true; copy[i] = w->skin; } }
+        uint32_t t = tagOf(views[i]); s.piece[start + i] = t <= models::PIECES ? uint8_t(t) : 0;
+        if (t >= kPicture && t - kPicture < g_pictureFrame.size()) g_pictureFrame[t - kPicture].store(g_frame, std::memory_order_relaxed);
+        else if (t && t <= models::PIECES) { const Shown* w = g_shown[t - 1]; if (w && w->visible && w->skin && n <= 8) { if (!changed) memcpy(copy, views, n * sizeof *views); changed = true; copy[i] = w->skin; } }
     }
     g_orig[K].PSSetShaderResources(c, start, n, changed ? copy : views);
 }
@@ -323,7 +329,7 @@ static HRESULT STDMETHODCALLTYPE hkCreateDeferred(ID3D11Device* d, UINT f, Ctx**
 void hookDevice(ID3D11Device* dev, ID3D11DeviceContext* context) {
     static std::mutex m; std::lock_guard<std::mutex> l(m); static bool done = false; if (done || !dev) return;
     done = true; loadKnown(); void** t = *(void***)dev;
-    swap(t, 5, g_createTexture, (void*)hkCreateTexture2D); swap(t, 7, g_createSrv, (void*)hkCreateSrv); swap(t, 12, g_createVertexShader, (void*)hkCreateVertexShader); swap(t, 27, g_createDeferred, (void*)hkCreateDeferred);
+    swap(t, 5, g_createTexture, (void*)hkCreateTexture2D); swap(t, 7, g_createSrv, (void*)hkCreateSrv); if (g_care < crash::NO_BENDING) swap(t, 12, g_createVertexShader, (void*)hkCreateVertexShader); swap(t, 27, g_createDeferred, (void*)hkCreateDeferred);
     Ctx* c = context; if (c) c->AddRef(); else dev->GetImmediateContext(&c);
     hookContext<0>(c); c->Release();
     logLine("drawing hooks are in place");
@@ -341,7 +347,7 @@ void beforeOverlay(ID3D11Device* dev, ID3D11DeviceContext*) {
         if (i >= 0 && g_armorSeen) { const auto& o = g_game.bag[size_t(i)]; const sm::ItemDef& d = *g_game.def(o.def); w.visible = true; w.skin = skinFor(dev, d, o.material, frame); w.shape = shapeFor(dev, d.id, p); bends = bends || (w.shape && w.shape->bent); }
         g_shown[size_t(p)] = &w;
     }
-    if (!bends) g_watching = 0; else { if (!g_watching) g_watching = ++g_watches; std::lock_guard<std::mutex> l(g_poseLock); g_poses.forget(g_frame - 2); }
+    if (!bends || g_care >= crash::NO_BENDING) g_watching = 0; else { if (!g_watching) g_watching = ++g_watches; std::lock_guard<std::mutex> l(g_poseLock); g_poses.forget(g_frame - 2); }
     t_ours = false;
 }
 }  // namespace scene
