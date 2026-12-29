@@ -47,7 +47,7 @@ class Model {
     Bytes d_;
     struct Buf { size_t at = 0, end = 0, count = 0; bool ref = false, little = true; Stream s; };
     struct Part { size_t at = 0, ibAt = 0, ibEnd = 0, tail = 0; std::vector<Buf> vb; Buf ib; };
-    std::vector<Part> parts_; size_t meshAt_ = 0, meshEnd_ = 0;
+    std::vector<Part> parts_; size_t sizeAt_ = 0;  // sizeAt_: where the file says how long the model is. The game reads that much and no more.
     uint32_t u32(size_t p) const { if (p + 4 > d_.size()) throw Bad("model file is cut short"); return uint32_t(d_[p]) << 24 | d_[p + 1] << 16 | d_[p + 2] << 8 | d_[p + 3]; }
     float f32(size_t p) const { uint32_t v = u32(p); float f; memcpy(&f, &v, 4); return f; }
     static void be(Bytes& o, uint32_t v) { for (int i = 3; i >= 0; i--) o.push_back(uint8_t(v >> (8 * i))); }
@@ -57,7 +57,8 @@ public:
     explicit Model(Bytes b) : d_(std::move(b)) {
         static const char tag[] = "HSEM"; auto it = std::search(d_.begin(), d_.end(), tag, tag + 4);
         if (it == d_.end()) throw Bad("no mesh in this model");
-        size_t p = meshAt_ = size_t(it - d_.begin()) + 4; if (u32(p) != 0xaf) throw Bad("unknown mesh version");
+        sizeAt_ = size_t(u32(0)) + 4; if (sizeAt_ > size_t(it - d_.begin()) || sizeAt_ + 4 + u32(sizeAt_) > d_.size()) throw Bad("unexpected model file");
+        size_t p = size_t(it - d_.begin()) + 4; if (u32(p) != 0xaf) throw Bad("unknown mesh version");
         uint32_t n = u32(p + 4); p += 8; if (!n || n > 512) throw Bad("unexpected mesh");
         for (uint32_t i = 0; i < n; i++) {
             Part a; a.at = p; uint32_t k = u32(p + 4); p += 8; if (!k || k > 8) throw Bad("unexpected mesh");
@@ -78,7 +79,7 @@ public:
             else { a.ib.little = u32(p + 4) & 0x100; a.ib.count = u32(p + 8); if (u32(p + 12) != 2) throw Bad("unexpected index data"); p += 16; a.ib.at = p; p += size_t(a.ib.count) * 2; }
             a.ibEnd = p; a.tail = p; p += 70; u32(p); parts_.push_back(a);
         }
-        meshEnd_ = p;
+        if (p > sizeAt_ + 4 + u32(sizeAt_)) throw Bad("this model ends in the middle of its mesh");
         if (streams.empty() || streams[0].attrs.empty() || streams[0].attrs[0].use != 0) throw Bad("unexpected vertex layout");
     }
     size_t partCount() const { return parts_.size(); }
@@ -128,7 +129,7 @@ public:
                 if (b.ref) continue;
                 size_t head = 12 + 12 + b.s.attrs.size() * 3 + 6;
                 copyTo(b.at - head); size_t w = o.size(); copyTo(b.at);
-                                patchTail(w + 4, u32(b.at - head + 4) | 0x100); patchTail(w + 8, uint32_t(m.verts.size()));
+                patchTail(w + 4, u32(b.at - head + 4) | 0x100); patchTail(w + 8, uint32_t(m.verts.size()));
                 Bytes v = packStream(m, b.s); o.insert(o.end(), v.begin(), v.end()); from = b.end;
             }
             if (!a.ib.ref) {
@@ -153,11 +154,13 @@ public:
             else if (is(oc[0] + oe[0], oc[1] + oe[1], oc[2] + oe[2])) n = mx;
             else if (is(oe[0], oe[1], oe[2])) { n = e; tail = near_(v[3], oldR); }
             else if (is(oc[0], oc[1], oc[2]) && near_(v[3], oldR)) { n = c; tail = true; }
+            else if (is(oc[0], oc[1], oc[2]) && !memcmp(&d_[p - 8], "ROTV\0\0\0\1", 8) && p + 36 <= d_.size() && near_(f32(p + 24), oe[0]) && near_(f32(p + 28), oe[1]) && near_(f32(p + 32), oe[2])) n = c;  // with how far away it is drawn
             if (!n) continue;
             for (int k = 0; k < 3; k++) put(&o[shift + (p - base) + 4 * k], n[k]);
             if (tail) put(&o[shift + (p - base) + 12], r);
             p += 11;
         }
+        patchTail(sizeAt_, uint32_t(u32(sizeAt_) + o.size() - d_.size()));
         return o;
     }
 };

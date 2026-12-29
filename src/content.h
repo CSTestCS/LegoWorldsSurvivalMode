@@ -38,7 +38,12 @@ class Files {
 public:
     std::set<std::string> names; std::vector<std::string> skipped; int archives = 0;
     static constexpr const char* kTag = "LWSM";
+    static constexpr const char* kTitle = " Survival Forge 2";  // a new number when older files have to be made again
     static bool isOurs(const fs::path& p) { std::ifstream f(p, std::ios::binary); char b[12] = {}; f.read(b, 12); return f && !memcmp(b + 8, kTag, 4); }
+    static bool outdated(const fs::path& dir) {  // files of ours made by an earlier version
+        for (auto& p : patches(dir)) if (isOurs(p.second)) { std::ifstream f(p.second, std::ios::binary); char b[64] = {}; f.read(b, 63); if (std::string(b + 12) != kTitle) return true; }
+        return false;
+    }
     // -1: not a patch. PATCH.DAT counts as 0, PATCH0.DAT as 1, and so on.
     static int patchNumber(const std::string& n) { std::string u = upper(n); if (u.compare(0, 5, "PATCH") || !ends(u, ".DAT")) return -1; u = u.substr(5, u.size() - 9); if (u.empty()) return 0; if (u.size() > 3 || u.find_first_not_of("0123456789") != u.npos) return -1; return std::stoi(u) + 1; }
     static std::string patchName(int n) { return n ? "PATCH" + std::to_string(n - 1) + ".DAT" : "PATCH.DAT"; }

@@ -438,7 +438,7 @@ inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const
     writePictures(w, game, say); sm::writeFile(mod / "materials.txt", sm::materialsToText(w.materials, w.biomes)); say("Building the new game files");
     content::Builder b(w.files, w.catalog, built, armor); content::Result r = b.build(people, {noFlying});
     for (auto& n : r.notes) rep.notes.push_back(n);
-    rep.characters = r.added.size(); content::Bytes data = r.files.build(" Survival Forge");
+    rep.characters = r.added.size(); content::Bytes data = r.files.build(content::Files::kTitle);
     say("Writing the new game files"); fs::path tmp = mod / "patch.tmp"; if (!sm::writeFile(tmp, std::string(data.begin(), data.end()))) throw content::Problem("Windows wouldn't let me write to the game folder.");
     removePatch(game); int n = 0; for (auto& p : content::Files::patches(game)) if (p.first == n) n++;  // the first free number
     rep.file = content::Files::patchName(n); fs::rename(tmp, game / rep.file, ec); if (ec) throw content::Problem("Windows wouldn't let me write to the game folder. Close LEGO Worlds and try again.");

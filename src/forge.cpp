@@ -362,7 +362,7 @@ enum ModState { NOT_INSTALLED, INSTALLED, OUTDATED, FOREIGN };
 static ModState modState() {
     if (!isThere(g_game / L"d3d11.dll")) return NOT_INSTALLED;
     std::string have = sm::readFile(g_game / L"d3d11.dll");
-    if (have == embeddedMod()) return INSTALLED;
+    if (have == embeddedMod()) return content::Files::outdated(g_game) ? OUTDATED : INSTALLED;
     return have.find("LWSM_SURVIVAL_MOD") != have.npos ? OUTDATED : FOREIGN;
 }
 static ModState g_state; static void clearHero();
@@ -1127,7 +1127,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         ImGui::SetNextWindowPos({0, 0}); ImGui::SetNextWindowSize(io.DisplaySize);
         ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus);
         if (g_job.running && g_job.finished) {
-            g_job.worker.join(); g_job.running = false; g_lookChanged = true; if (g_job.built) refreshItems();
+            g_job.worker.join(); g_job.running = false; g_lookChanged = true; if (g_job.built) { refreshItems(); g_state = modState(); }
             static const void* shown; if (g_world && shown != g_world.get()) { shown = g_world.get(); sm::gMaterials = g_world->materials; sm::gBiomes = g_world->biomes; g_bones = g_world->rig.ok() ? g_world->rig.skeleton : rig::Skeleton(); g_pose.clear(); g_posing = 0; buildBody(g_world->body); }
             if (g_world) { dressHero(); if (!g_job.built) g_notes = g_world->notes; }
             if (!g_job.error.empty()) { say(g_job.error, true); if (!g_world) g_worldError = g_job.error; }

@@ -24,12 +24,30 @@ static Bytes person(const std::string& look, cd::Color skin) {
     cd::Attachment h; h.type = 0; h.locator = 3; h.layer = 13; h.file = "Chars\\Super_Character\\Hat\\Cap"; h.object = "cap"; d.list("Attachment")->push_back(attachment(h)); return d.build();
 }
 static const uint8_t kId[16] = {9, 8, 7, 6, 5, 4, 3, 2, 1, 2, 3, 4, 5, 6, 7, 8};
-static Bytes model() {  // one triangle, facing its normals
-    Out o; o.t("\0\0\0\1LBTN\0\0\0\0default_string\0thing\0", 33); o.b.insert(o.b.end(), kId, kId + 16); o.t("HSEM", 4).be(0xaf).be(1).be(0).be(2);
+static Bytes model() {  // one triangle, facing its normals. Like the game's files it says how long it is, and has 128 more bytes after that.
+    Out o; o.be(8).t(".CC4HSER", 8).be(0).be(1).t("\0\0\0\1LBTN\0\0\0\0default_string\0thing\0", 33); o.b.insert(o.b.end(), kId, kId + 16); o.t("HSEM", 4).be(0xaf).be(1).be(0).be(2);
     const float p[3][3] = {{0, 0, 0}, {.1f, 0, 0}, {0, .1f, 0}};
     o.be(1).be(0x100).be(3).t("DXTV", 4).be(0xa9).be(1).t("\0\6\0", 3).zero(6); for (auto& v : p) for (int k = 0; k < 4; k++) { uint16_t h = gsc::toHalf(k < 3 ? v[k] : 1); o.b.push_back(uint8_t(h)); o.b.push_back(uint8_t(h >> 8)); } o.zero(4);
     o.be(1).be(0x100).be(3).t("DXTV", 4).be(0xa9).be(3).t("\1\10\0\2\11\4\5\5\10", 9).zero(6); for (int i = 0; i < 3; i++) o.t("\200\200\377\377\377\377\377\377\0\0\0\0", 12); o.zero(4);
-    o.be(0).be(1).be(0x100).be(3).be(2).t("\0\0\1\0\2\0", 6); size_t t = o.b.size(); o.zero(70); auto put = [&](size_t at, uint32_t v) { for (int i = 0; i < 4; i++) o.b[t + at + size_t(i)] = uint8_t(v >> (24 - 8 * i)); }; put(4, 3); put(14, 3); return o.zero(24).b;
+    o.be(0).be(1).be(0x100).be(3).be(2).t("\0\0\1\0\2\0", 6); size_t t = o.b.size(); o.zero(70); auto put = [&](size_t at, uint32_t v) { for (int i = 0; i < 4; i++) o.b[t + at + size_t(i)] = uint8_t(v >> (24 - 8 * i)); }; put(4, 3); put(14, 3); auto vec = [&](size_t at, float x, float y, float z, float w) { Out v; v.f(x).f(y).f(z).f(w); std::copy(v.b.begin(), v.b.end(), o.b.begin() + long(at)); }; vec(t + 34, .05f, .05f, 0, 1); vec(t + 50, .05f, .05f, .01f, 0);
+    o.t("ROTV", 4).be(1).f(.05f).f(.05f).f(0).f(600).t("ROTV", 4).be(1).f(.05f).f(.05f).f(.01f).f(std::sqrt(.0051f)); uint32_t size = uint32_t(o.b.size() - 16); for (int i = 0; i < 4; i++) o.b[12 + size_t(i)] = uint8_t(size >> (24 - 8 * i)); return o.zero(128).b;
+}
+// Reads a model the way the game does: from start to end, one mesh field after the other, and never past the size the file states.
+static bool gameReads(const Bytes& d, size_t rest) {  // rest: what follows the mesh in the file the model was made from
+    auto u = [&](size_t p) { return p + 4 > d.size() ? 0xffffffffu : uint32_t(d[p]) << 24 | uint32_t(d[p + 1]) << 16 | uint32_t(d[p + 2]) << 8 | d[p + 3]; };
+    size_t head = size_t(u(0)) + 4, end = head + 4 + u(head); if (end + 128 != d.size()) return false;
+    const char tag[] = "HSEM"; size_t p = size_t(std::search(d.begin(), d.end(), tag, tag + 4) - d.begin()) + 4; if (u(p) != 0xaf) return false; uint32_t n = u(p + 4); p += 8;
+    while (n--) {
+        if (u(p) >= 0x40000000) return false; uint32_t buffers = u(p + 4), verts = 0; p += 8;
+        while (buffers--) {
+            if (u(p) != 1) return false; verts = u(p + 8); if (memcmp(&d[p + 12], "DXTV", 4)) return false; uint32_t c = u(p + 20), stride = 0; p += 24;
+            for (; c--; p += 3) { int t = d[p + 1]; stride += t <= 4 ? uint32_t(t) * 4 : t == 6 ? 8 : 4; }
+            p += 6 + size_t(stride) * verts + 4; if (p > end) return false;
+        }
+        if (u(p) || u(p + 4) != 1 || u(p + 16) != 2) return false; uint32_t count = u(p + 12); p += 20; for (uint32_t i = 0; i < count; i++) if (p + i * 2 + 2 > end || uint32_t(d[p + i * 2] | d[p + i * 2 + 1] << 8) >= verts) return false;
+        p += size_t(count) * 2; if (p + 70 > end || u(p) || u(p + 4) != count || u(p + 14) != verts || u(p + 22) || u(p + 26)) return false; p += 70;  // the last two: bones and shapes, none
+    }
+    return p + rest == end;
 }
 static tex::Image flat(int s, uint8_t r, uint8_t g, uint8_t b) { tex::Image i; i.w = i.h = s; for (int k = 0; k < s * s; k++) i.px.insert(i.px.end(), {r, g, b, 255}); return i; }
 static Bytes textures(const tex::Image& im) { Out o; o.t("\0\0\0\0.CC4TSXTROTV", 16).be(1); o.b.insert(o.b.end(), kId, kId + 16); o.zero(3).be(5, 2).t("thing", 5).zero(9); add(o.b, tex::encodeDds(im, false)); return o.zero(4).b; }
@@ -229,8 +247,9 @@ int main() {
         std::string tpl = get("chars\\templatecharacters\\minifigtemplate_standard.txt"), cus = get("chars\\minifig\\custom\\custom_01.txt"); CHECK(tpl.find("// Survival Mode: Ability \"JetpackFlight\"") == 0 && tpl.find("\nAbility \"Walks\"") != tpl.npos && cus.find("// Survival Mode: Ability") != cus.npos);
         CHECK(get("abilities\\lwsm_characters.txt").find("AggressiveBehaviour") != std::string::npos); CHECK(get("stuff\\text\\patch.csv").find("Rai'der") != std::string::npos);
         Bytes g = p.read("chars\\super_character\\survival\\lwsm_helmet_dx11.gsc"); gsc::Mesh m = gsc::Model(g).firstMesh(); CHECK(m.idx.size() > 100); int wrong = 0; for (size_t i = 0; i + 2 < m.idx.size(); i += 3) wrong += Template::facing(m, i) < -1e-9f; CHECK(!wrong);
+        int models = 0; for (auto& n : p.names) if (n.size() > 4 && !n.compare(n.size() - 4, 4, ".gsc") && n.find("lwsm_") != n.npos) { models++; CHECK(gameReads(p.read(n), 48)); } { auto f = [&](size_t back, int k) { uint32_t v = 0; for (int i = 0; i < 4; i++) v = v << 8 | g[g.size() - 128 - back + size_t(k * 4 + i)]; float x; memcpy(&x, &v, 4); return x; }; for (int k = 0; k < 3; k++) CHECK(f(40, k) == f(48 + 36, k) && f(16, k) == f(48 + 20, k)); CHECK(f(40, 3) == 600 && std::abs(f(16, 0) - .05f) > .001f && f(16, 3) > .02f); } CHECK(models >= 6 && gameReads(model(), 48));
         gsc::Textures t(p.read("chars\\super_character\\survival\\lwsm_helmet_dx11.nxg_textures")); CHECK(models::findMark(&t.d[t.list[0].dds + 128]) == models::HEAD); CHECK(std::search(g.begin(), g.end(), kId, kId + 16) == g.end());
-        auto r = studio::rebuild(dir, *w, false, quiet); dat::Archive q((dir / r.file).string(), true); CHECK(!q.has("chars\\templatecharacters\\minifigtemplate_standard.txt"));  // flying stays when asked
+        auto r = studio::rebuild(dir, *w, false, quiet); dat::Archive q((dir / r.file).string(), true); CHECK(!Files::outdated(dir)); CHECK(!q.has("chars\\templatecharacters\\minifigtemplate_standard.txt"));  // flying stays when asked
     } catch (std::exception& e) { CHECK(!"no exception"); printf("  %s\n", e.what()); }
     try { studio::removePatch(dir); } catch (std::exception&) { CHECK(!"patch removal"); }
     CHECK(!fs::exists(dir / "PATCH0.DAT") && sm::readFile(dir / "PATCH.DAT") == theirs); std::error_code ec; fs::remove_all(dir, ec);
