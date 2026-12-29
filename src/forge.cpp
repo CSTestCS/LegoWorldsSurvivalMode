@@ -53,12 +53,14 @@ static Mat perspective(float fovDeg, float aspect, float n, float f) {
     return {{{h / aspect, 0, 0, 0}, {0, h, 0, 0}, {0, 0, f / (n - f), -1}, {0, 0, n * f / (n - f), 0}}};
 }
 
-struct Constants { Mat mvp, world; float color[4], material[4], opts[4], eye[4]; };
+struct Constants { Mat mvp, world; float color[4], halo[4], opts[4], eye[4]; };
+static const char* const kArmorNames[] = {"Helmet", "Chest armor", "Leg armor"};
 static const char kShader[] = R"(
-cbuffer C : register(b0) { row_major float4x4 mvp, world; float4 color, material, opts, eye; };
+cbuffer C : register(b0) { row_major float4x4 mvp, world; float4 color, halo, opts, eye; };
 Texture2D tex : register(t0); SamplerState smp : register(s0);
 struct V { float4 pos : SV_Position; float3 w : W; float3 n : N; float2 uv : T; float4 c : C; };
-V vs(float3 p : P, float3 n : N, float2 uv : T, float4 c : C) { V o; o.c = c; o.pos = mul(float4(p, 1), mvp); o.w = mul(float4(p, 1), world).xyz; o.n = mul(float4(n, 0), world).xyz; o.uv = uv; return o; }
+V vs(float3 p : P, float3 n : N, float2 uv : T, float4 c : C) { V o; o.c = c; if (halo.x > 0) { float3 d = mul(float4(n, 0), world).xyz; p += n * halo.x / max(dot(d, d), 1e-8) * length(n) * length(d); } o.pos = mul(float4(p, 1), mvp); if (halo.x > 0) { float w = o.pos.w; o.pos.z = w * 1.00025 * (1 - .05 / (w + .6)); } o.w = mul(float4(p, 1), world).xyz; o.n = mul(float4(n, 0), world).xyz; o.uv = uv; return o; }
+float facing0(float3 n, float3 e) { return saturate(dot(normalize(n), e)); }
 float4 ps(V i) : SV_Target {
     if (eye.w < 0.5 && fmod(floor(i.pos.x) + floor(i.pos.y), 2) < 1) discard;  // glass
     float3 base = color.rgb;
@@ -70,11 +72,12 @@ float4 ps(V i) : SV_Target {
     float light = 0.42 + 0.62 * saturate(dot(n, l)) + 0.12 * saturate(dot(n, float3(-0.7, 0.1, 0.3)));
     float spec = pow(saturate(dot(n, normalize(l + e))), 40) * opts.z;
     if (opts.y > 0.5) {  // made of one of the game's materials
-        float amount; float3 glow, c = made(tex.Sample(smp, i.uv), i.uv, amount, glow); float metal = madeMetal * amount, facing = saturate(dot(n, e)); float3 r = reflect(-e, n);
+        float amount; float3 glow, c = made(tex.Sample(smp, i.uv), i.w, amount, glow); if (halo.x > 0) { clip(dot(normalize(i.n), e)); return float4(sqrt(saturate(glow)) * halo.y * pow(facing0(i.n, e), 2), 0); } float metal = madeMetal * amount, facing = saturate(dot(n, e)); float3 r = reflect(-e, n);
         float3 around = lerp(float3(.08, .09, .12), float3(.95, 1, 1.05), smoothstep(-.35, .75, r.y)); around *= around;
         float edge = lerp(.04, .8, metal) + pow(1 - facing, 4) * .35 * madeShine * amount; float3 lit = c * light; lit *= lit * lerp(1, .35, metal);
         lit += (around * lerp(.35, 1, madeShine) + pow(saturate(dot(n, normalize(l + e))), lerp(12, 90, madeShine)) * 1.4) * edge * madeShine * lerp(1, c * c * 1.6, metal) + glow;
-        return float4(sqrt(saturate(lit / (1 + max(0, lit - 1) * .25))), 1);
+        float top = max(lit.r, max(lit.g, lit.b)); if (top > 1) lit = lerp(lit / top, 1, saturate((top - 1) * .02));  // brighter than the screen can show: the color stays
+        return float4(sqrt(saturate(lit)), 1);
     }
     if (color.a < 0.5) { float a = tex.Sample(smp, i.uv).a; clip(a - 0.004); return float4(saturate(base * light + spec * a), a); }  // a face: only its lines, over the head
     return float4(saturate(base * light + spec), 1);
@@ -260,6 +263,7 @@ static void render(Target& t, Vec eye, Vec at, float fov, const std::vector<Draw
     g_ctx->VSSetShader(g_vs, nullptr, 0); g_ctx->PSSetShader(g_ps, nullptr, 0); g_ctx->GSSetShader(nullptr, nullptr, 0);
     g_ctx->VSSetConstantBuffers(0, 1, &g_cb); g_ctx->PSSetConstantBuffers(0, 1, &g_cb); g_ctx->PSSetConstantBuffers(13, 1, &g_madeCb); g_ctx->PSSetSamplers(0, 1, &g_sampler);
     Mat vpMat = mul(lookAt(eye, at), perspective(fov, 1, .05f, 200));
+    std::vector<std::pair<Drawn, Constants>> glowing;
     for (const Drawn& it : things) {
         Drawn d = it; if (!g_pose.empty()) {
             if (d.soft && !d.soft->weights.empty()) { follow(*d.soft); d.mesh = &d.soft->now; d.world = moveBy({0, 0, 0}); }
@@ -267,9 +271,16 @@ static void render(Target& t, Vec eye, Vec at, float fov, const std::vector<Draw
         }
         if (!d.mesh->vb) continue;
         g_ctx->OMSetBlendState(d.face ? g_over : nullptr, nullptr, ~0u); const bool gear = d.material >= 0 && d.tex; if (gear) { const look::Made k = look::madeFrom(madeOf(d.material), float(std::fmod(ImGui::GetTime(), 3600)), true); g_ctx->UpdateSubresource(g_madeCb, 0, nullptr, &k, 0, 0); }
-        Constants c{mul(d.world, vpMat), d.world, {d.color[0], d.color[1], d.color[2], d.face ? 0.f : 1.f}, {1, 1, 1, 1}, {d.tex ? 1.f : 0.f, gear ? 1.f : 0.f, d.shine, d.print ? 1.f : 0.f}, {eye.x, eye.y, eye.z, d.glass ? 0.f : 1.f}};
+        Constants c{mul(d.world, vpMat), d.world, {d.color[0], d.color[1], d.color[2], d.face ? 0.f : 1.f}, {}, {d.tex ? 1.f : 0.f, gear ? 1.f : 0.f, d.shine, d.print ? 1.f : 0.f}, {eye.x, eye.y, eye.z, d.glass ? 0.f : 1.f}};
         g_ctx->UpdateSubresource(g_cb, 0, nullptr, &c, 0, 0); g_ctx->PSSetShaderResources(0, 1, &d.tex);
         UINT stride = sizeof(Vertex), off = 0; g_ctx->IASetVertexBuffers(0, 1, &d.mesh->vb, &stride, &off); g_ctx->Draw(d.mesh->count, 0);
+        if (gear && sm::glowOf(madeOf(d.material)) > 0) glowing.push_back({d, c});
+    }
+    // Light around what glows: thin shells, each a little bigger than the one before.
+    g_ctx->OMSetBlendState(g_over, nullptr, ~0u);
+    for (auto& [d, c] : glowing) {
+        const look::Made k = look::madeFrom(madeOf(d.material), float(std::fmod(ImGui::GetTime(), 3600)), true); g_ctx->UpdateSubresource(g_madeCb, 0, nullptr, &k, 0, 0); g_ctx->PSSetShaderResources(0, 1, &d.tex); UINT stride = sizeof(Vertex), off = 0; g_ctx->IASetVertexBuffers(0, 1, &d.mesh->vb, &stride, &off);
+        for (int i = 1; i <= 12; i++) { c.halo[0] = .022f * float(i); c.halo[1] = .085f * (1 - float(i) / 13); g_ctx->UpdateSubresource(g_cb, 0, nullptr, &c, 0, 0); g_ctx->Draw(d.mesh->count, 0); }
     }
     ID3D11ShaderResourceView* none = nullptr; g_ctx->PSSetShaderResources(0, 1, &none); g_ctx->OMSetBlendState(nullptr, nullptr, ~0u);
 }
@@ -834,7 +845,7 @@ static void dressUp(Dressed& to, const content::NewCharacter& who) {
         else if (!who.weapon.compare(0, 5, "game:")) holdItem(to, who.weapon.substr(5));
         else if (const content::Character* w = cat.find(who.weapon)) for (auto& l : content::lines(w->items)) { auto v = content::words(l); if (v.size() > 1 && content::same(v[0], "default_item")) { holdItem(to, v[1]); break; } }
     });
-    for (int k = 0; k < sm::WEAPON; k++) if (const std::string& a = who.armor[k]; !a.empty()) tryTo(sm::kSlotNames[k], [&] { size_t bar = a.find('|'); wearItem(to, k, a.substr(0, bar), std::max(0, sm::findMaterial(bar == a.npos ? "Stone" : a.substr(bar + 1)))); });
+    for (int k = 0; k < sm::WEAPON; k++) if (const std::string& a = who.armor[k]; !a.empty()) tryTo(kArmorNames[k], [&] { size_t bar = a.find('|'); wearItem(to, k, a.substr(0, bar), std::max(0, sm::findMaterial(bar == a.npos ? "Stone" : a.substr(bar + 1)))); });
 }
 static void clearHero() { g_hero.clear(); }
 static void dressHero() {
@@ -1101,8 +1112,8 @@ static void peopleTab() {
         std::string& a = g_who.armor[k]; std::vector<const sm::ItemDef*> v; for (auto& d : g_items) if (d.slot == k) v.push_back(&d);
         std::string shown = v.empty() ? std::string("Nothing (make one on the first tab)") : "Nothing"; if (!a.empty()) { shown = "Missing"; for (auto* d : v) if (d->id == a.substr(0, a.find('|'))) shown = d->name; }
         ImGui::PushID(k); const float all = ImGui::GetContentRegionAvail().x - 130; ImGui::SetNextItemWidth(a.empty() ? all : all * .58f - 4);
-        if (pick(a.empty() ? sm::kSlotNames[k] : "##armor", shown, v.size() + 1, [&](size_t q) { return q ? v[q - 1]->name : std::string("Nothing"); }, i)) { size_t bar = a.find('|'); a = i ? v[i - 1]->id + "|" + (bar == a.npos ? madeOf(metal()).id : a.substr(bar + 1)) : ""; look = true; }
-        else if (!a.empty()) { ImGui::SameLine(0, 4); ImGui::SetNextItemWidth(all * .42f); look |= madeField(sm::kSlotNames[k], a); }
+        if (pick(a.empty() ? kArmorNames[k] : "##armor", shown, v.size() + 1, [&](size_t q) { return q ? v[q - 1]->name : std::string("Nothing"); }, i)) { size_t bar = a.find('|'); a = i ? v[i - 1]->id + "|" + (bar == a.npos ? madeOf(metal()).id : a.substr(bar + 1)) : ""; look = true; }
+        else if (!a.empty()) { ImGui::SameLine(0, 4); ImGui::SetNextItemWidth(all * .42f); look |= madeField(kArmorNames[k], a); }
         ImGui::PopID();
     }
     if (!hero) {
