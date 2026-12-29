@@ -21,13 +21,20 @@ inline std::vector<std::string> words(const std::string& l) {
 inline std::string slashes(std::string p) { for (char& c : p) if (c == '/') c = '\\'; if (!p.compare(0, 3, "..\\")) p.erase(0, 3); return upper(p); }
 
 struct GameItems {
-    std::vector<GameItem> all; std::vector<std::string> folders; std::string main;  // main: the file that lists the rest
+    std::vector<GameItem> all; std::vector<std::string> folders; std::string main; int listed = 0;  // main: the file that lists the rest. listed: how many items that has, the extra content's not counted
     const GameItem* find(const std::string& id) const { for (auto& i : all) if (same(i.id, id)) return &i; return nullptr; }
+
+    std::vector<const GameItem*> basis(const GameItem& like) const { std::vector<const GameItem*> from{&like}; while (from.size() < 8 && !from.back()->reference.empty()) { const GameItem* b = find(from.back()->reference); if (!b || std::find(from.begin(), from.end(), b) != from.end()) break; from.push_back(b); } return from; }
+    // Whether the game lets the player have one, without rules of its own about when.
+    bool collectable(const GameItem& i) const {
+        bool can = false; for (auto* b : basis(i)) for (auto& raw : b->block) { const std::string l = upper(noComment(raw)); can = can || l.find("ITEMCANBECOLLECTED") != l.npos; for (const char* x : {"ITEMDEFAULTCOLLECTED", "GOLDBRICKSUNLOCKITEM", "DONT_SHOW_ITEM_INVENTORY", "ENTITLEMENTID", "FIRST_PERSON_ITEM_TYPE"}) if (l.find(x) != l.npos) return false; }
+        return can;
+    }
 
     // A new item that is used exactly like an existing one: its lines, with what it builds on written out, and its own name, model
     // and picture. Only the mod's own chest loot hands it out.
     std::string variant(const GameItem& like, const std::string& type, const std::string& scene, const std::string& object, const std::string& label, const std::string& icon, int price) const {
-        std::vector<const GameItem*> from{&like}; while (from.size() < 8 && !from.back()->reference.empty()) { const GameItem* b = find(from.back()->reference); if (!b || std::find(from.begin(), from.end(), b) != from.end()) break; from.push_back(b); }
+        const auto from = basis(like);
         std::string o = "item_type " + type + "\r\n{\r\n";
         for (size_t i = from.size(); i--;) { int level = 0; for (size_t k = 1; k < from[i]->block.size(); k++) {
             const std::string l = noComment(from[i]->block[k]); if (l.empty()) continue;
@@ -71,6 +78,7 @@ struct GameItems {
         std::vector<std::string> roots; if (f.has("CHARS\\ITEMS.TXT")) roots.push_back(main = "CHARS\\ITEMS.TXT");
         for (auto& n : f.names) if (ends(n, "\\CHARS\\ITEMS.TXT")) roots.push_back(n);
         std::set<std::string> done; for (auto& r : roots) try { read(f, r, r.substr(0, r.size() - 15), done, 0); } catch (std::exception& e) { notes.push_back(e.what()); }
+        for (auto& i : all) listed += i.package.empty();
         // The game keeps the first item of a name. An item can build on another one.
         std::map<std::string, size_t> at; std::vector<GameItem> once; for (auto& i : all) if (at.emplace(upper(i.id), once.size()).second) once.push_back(i); all = std::move(once);
         for (auto& i : all) { std::string from = i.reference; for (int k = 0; k < 8 && !from.empty(); k++) { auto p = at.find(upper(from)); if (p == at.end() || &all[p->second] == &i) break; const GameItem& b = all[p->second]; if (i.object.empty()) i.object = b.object; if (i.scene.empty()) i.scene = b.scene; if (i.label.empty()) i.label = b.label; if (!i.price) i.price = b.price; if (!i.damage) i.damage = b.damage; if (!i.blast) i.blast = b.blast; i.flags.insert(b.flags.begin(), b.flags.end()); from = b.reference; } }

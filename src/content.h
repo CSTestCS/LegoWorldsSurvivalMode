@@ -274,8 +274,12 @@ inline NewPart partFromText(const std::string& id, const std::string& t) {
 // What the app hands over for each new model or picture. Meshes are in game units, relative to the locator they hang from.
 inline bool isSheet(const tex::Image& im) { return im.w >= 1024 && im.w == im.h; }  // a face with all its expressions
 struct Built { NewPart part; gsc::Mesh mesh; tex::Image picture, back; int mark = 0; std::vector<std::string> wornBy, changedBy; };  // back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. changedBy: characters that have a recolored or moved copy of it
-// An item of the game's own kind for a weapon or piece of armor: a stand-in the in-game mod draws in the right shape and material.
-struct NewItem { std::string type, label; const GameItem* like = nullptr; int mark = 0; gsc::Mesh mesh; tex::Image icon; };
+// The mod's items in the game's list. Any of the places can become any weapon or piece of armor while the game runs. The models give
+// them their shape, and the in-game mod draws those in the right material. Patterns are for what the game's own item isn't fit for.
+struct NewItems {
+    struct Place { std::string type; int mark; }; struct Model { std::string file; int mark; gsc::Mesh mesh; }; struct Pattern { std::string type; const GameItem* like; };
+    const GameItem* usual = nullptr; std::vector<Place> places; std::vector<Model> models; std::vector<Pattern> patterns;
+};
 
 struct Spot { const char* pool; int locator, layer, id; const char* dir; };
 inline const Spot* spotFor(const std::string& pool) {
@@ -392,7 +396,7 @@ inline Template findTemplate(const Files& f) {
 }
 
 class Builder {
-    const Files& f_; const Catalog& c_; Result r_; std::map<std::string, std::string> text_; std::vector<Built> built_; std::vector<NewItem> items_;
+    const Files& f_; const Catalog& c_; Result r_; std::map<std::string, std::string> text_; std::vector<Built> built_; NewItems items_;
     std::string newXml_, collect_, spawns_, csv_, abilities_; std::vector<cd::Entry> minifigs_, faces_;
     std::map<std::string, std::map<size_t, std::vector<int>>> linked_;  // xml file -> insert position -> hashes
     std::map<std::string, std::string> fresh_;                          // pool -> new <resource> elements
@@ -546,20 +550,18 @@ class Builder {
     }
     void addItems() {
         const std::string dir = itemFolder(); if (c_.items.main.empty() || dir.empty()) { note("The game's list of items has an unexpected layout, so weapons and armor can't be added to the backpack."); return; }
-        std::string add = "\r\n\r\n// Survival Forge\r\n"; int n = 0;
-        for (auto& i : items_) {
-            const std::string at = "LWSM\\" + i.type; tex::Image grey; grey.w = grey.h = 32; grey.px.assign(32 * 32 * 4, 190); for (size_t k = 3; k < grey.px.size(); k += 4) grey.px[k] = 255;
-            uint8_t id[16]; models::mark(i.mark, id); addModel(dir + at, i.mesh, tex::encodeDds(grey, false, id)); std::string icon;
-            if (i.icon.w) { icon = "LWSM\\" + i.type; tex::Image im = i.icon.w == 64 ? i.icon : tex::resize(i.icon, 64, 64); models::mark(i.mark | models::kIcon, id); r_.files.add("ICONS\\" + icon + "_DX11.TEX", tex::encodeDds(im, true, id)); }
-            add += c_.items.variant(*i.like, i.type, at, object_, clean(i.label), icon, 0); n++;
-        }
-        edit(c_.items.main, "") += add; r_.items = n;
+        std::string add = "\r\n\r\n// Survival Forge\r\n"; uint8_t id[16];
+        tex::Image grey, clear; grey.w = grey.h = 32; grey.px.assign(32 * 32 * 4, 190); for (size_t k = 3; k < grey.px.size(); k += 4) grey.px[k] = 255; clear.w = clear.h = 64; clear.px.assign(64 * 64 * 4, 0);
+        for (auto& m : items_.models) { models::mark(m.mark, id); addModel(dir + upper(m.file), m.mesh, tex::encodeDds(grey, false, id)); }
+        for (auto& p : items_.patterns) add += c_.items.variant(*p.like, p.type, items_.models[0].file, object_, "Survival Mode", "", 0);
+        for (auto& p : items_.places) { models::mark(p.mark | models::kIcon, id); const std::string icon = "LWSM\\" + p.type; r_.files.add("ICONS\\" + icon + "_DX11.TEX", tex::encodeDds(clear, true, id)); add += c_.items.variant(*items_.usual, p.type, items_.models[0].file, object_, "Survival Mode", icon, 0); }
+        edit(c_.items.main, "") += add; r_.items = int(items_.places.size());
     }
     void own(const Part& p, int hash) { if (std::find(p.owners.begin(), p.owners.end(), hash) == p.owners.end()) linked_[p.xml][p.end].push_back(hash); }
     static std::string clean(std::string s) { for (char& c : s) if (c == '"' || uint8_t(c) < 32) c = '\''; return s; }
 
 public:
-    Builder(const Files& f, const Catalog& c, std::vector<Built> parts, std::vector<NewItem> items) : f_(f), c_(c), built_(std::move(parts)), items_(std::move(items)) {}
+    Builder(const Files& f, const Catalog& c, std::vector<Built> parts, NewItems items) : f_(f), c_(c), built_(std::move(parts)), items_(std::move(items)) {}
 
     void addCharacter(const NewCharacter& n) {
         const std::string id = "LWSM_" + n.id; const int hash = cd::nameHash(id); if (c_.byHash.count(hash)) throw Problem(n.name + ": please pick a different name.");
@@ -623,9 +625,9 @@ public:
             const bool open = who.empty(); if (open) who.push_back(cd::nameHash("LWSM_survivor"));
             addPart(b, who, open);
         };
-        if (!built_.empty() || !items_.empty()) { base_ = findTemplate(f_); object_ = base_->object; }
+        if (!built_.empty() || !items_.places.empty()) { base_ = findTemplate(f_); object_ = base_->object; }
         for (auto it = built_.begin(); it != built_.end();) try { add(*it); ++it; } catch (std::exception& e) { note(it->part.name + ": " + e.what()); it = built_.erase(it); }
-        if (!items_.empty()) addItems();
+        if (!items_.places.empty() && !items_.models.empty()) addItems();
         for (auto& p : people) try { addCharacter(p); } catch (std::exception& e) { note(p.name + ": " + e.what()); }
 
         for (auto& x : linked_) {  // existing parts learn about the characters that use them

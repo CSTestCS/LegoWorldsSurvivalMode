@@ -43,7 +43,7 @@ static void readTaught() {
     while (std::getline(in, line)) { std::istringstream s(line); int k; std::string n; if (s >> k && k >= 0 && k <= sm::SLOT_COUNT && std::getline(s >> std::ws, n)) g_taught[size_t(k)].insert(n); }
 }
 void loadKnown() {
-    sm::applyMaterials(sm::readFile(g_dir / L"materials.txt")); sm::standsFromText(sm::readFile(g_dir / L"standins.txt"), &g_looks);
+    sm::applyMaterials(sm::readFile(g_dir / L"materials.txt")); g_looks = sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")).looks;
     std::istringstream in(sm::readFile(g_dir / L"pictures.txt")); std::string line; std::map<std::string, uint32_t> ids;
     while (std::getline(in, line)) { std::istringstream s(line); uint64_t f; std::string n; if (!(s >> std::hex >> f >> n)) continue; auto it = ids.find(n); if (it == ids.end()) { it = ids.emplace(n, uint32_t(g_pictures.size())).first; g_pictures.push_back(n); } g_known[f] = kPicture + it->second; }
     g_pictureFrame = std::vector<std::atomic<uint32_t>>(g_pictures.size()); readTaught();
@@ -444,11 +444,12 @@ void beforeOverlay(ID3D11Device* dev, ID3D11DeviceContext*) {
         auto w = std::make_unique<Shown>(); w->def = id; w->material = material; w->piece = piece; if (piece < 0) w->skin = iconFor(dev, *d, material); else { w->skin = skinFor(dev, *d, material); w->shape = shapeFor(dev, id, piece); } return (g_made[key] = std::move(w)).get();
     };
     if (g_armorSeen) {
-        auto show = [&](int number, const std::string& id, int material, int piece) {
-            for (int icon : {0, models::kIcon}) { const int n = number | icon; if (!g_want[n] || (icon && piece < 0)) continue; const Shown* have = g_show[n]; if (have && have->def == id && have->material == material) { bends = bends || (have->shape && have->shape->bent); continue; } if (const Shown* w = make(id, material, icon ? -1 : piece)) g_show[n] = w; }
+        auto show = [&](int number, const std::string& id, int material, int piece, int icon) {
+            { const int n = number | icon; if (!g_want[n]) return; const Shown* have = g_show[n]; if (have && have->def == id && have->material == material) { bends = bends || (have->shape && have->shape->bent); return; } if (const Shown* w = make(id, material, icon ? -1 : piece)) g_show[n] = w; }
         };
-        for (auto* list : {&g_game.bag, &g_game.waiting}) for (auto& o : *list) if (o.stand > 0) if (const sm::ItemDef* d = g_game.def(o.def)) show(o.stand, o.def, o.material, d->slot < sm::WEAPON ? models::LOOSE : models::HAND);
-        for (auto& l : g_looks) show(l.first, l.second.def, l.second.material, l.second.piece);
+        for (auto* list : {&g_game.bag, &g_game.waiting}) for (auto& o : *list) if (o.stand > 0) show(o.stand, o.def, o.material, models::LOOSE, models::kIcon);
+        for (auto& s : g_game.shown()) if (const sm::ItemDef* d = g_game.def(s.second->def)) show(s.first, d->id, s.second->material, d->slot < sm::WEAPON ? models::LOOSE : models::HAND, 0);
+        for (auto& l : g_looks) for (int icon : {0, models::kIcon}) show(l.first, l.second.def, l.second.material, l.second.piece, icon);
     }
     for (int p = 0; p < models::PIECES; p++) {
         const Shown* w = nullptr; const int slot = models::kPieceSlot[p], i = g_game.enabled && slot < sm::WEAPON ? g_game.equipped[slot] : -1;

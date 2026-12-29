@@ -75,8 +75,11 @@ with the app, switch to another one first.
 - **Placed things** are counted, not told apart: picking up a chair lets you place one thing of any kind.
 - **Your own armor and weapons** are in the app's lists of parts. In the game's own character editor, helmets are among the hats
   and chest armor among the back items. It has no list for leg armor and weapons, so give those to a character in the app.
-- **How many of a kind:** the game's list of items can't grow while it runs, so you can have up to six of each of your own
-  items at once and up to four of each of the game's weapons, each in its own material.
+- **How many of a kind:** as many as you like. The game numbers its items in blocks of 1,000 for everything it has, so
+  the mod adds a shared set of up to 900 places, and each place can be any weapon or piece of armor in any material. If
+  you own more than there are places, the rest stay in the F8 menu, where "Take out" swaps them in. F8 > Status shows
+  how many places there are. At the same time you can see each of your own items in up to four materials, and each of the
+  game's weapons in two.
 - **See-through bricks** make shiny gear, but you can't look through it.
 - **The backpack part** belongs to the last Steam version of the game, like the terrain part. In another version, or if something in it
   fails, it switches itself off and the F8 menu is used to wield and wear things.

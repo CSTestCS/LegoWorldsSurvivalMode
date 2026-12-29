@@ -1,7 +1,8 @@
 // The game's own side of the mod's gear: the backpack, the chests, who the player is, and what the player's character wears.
 //
-// Forge adds a few items of each kind to the game's list (standins.txt). The rules decide which of them the player owns and what
-// each is made of. This file passes that on: owned items are in the backpack under their name, the rest are out of sight.
+// Forge adds places to the game's list of items (standins.txt), as many as the game has numbers for. The rules decide what is in
+// which. This file passes that on: it turns a place into the item it holds, with the function the game itself has for making one
+// kind of item from another, and shows it in the backpack under its name. Empty places are out of sight.
 // Taking an item out of the backpack arms the player or puts armor on, and chests give items like these.
 //
 // The places below belong to the last Steam version of the game. If the code there is different, nothing is touched. Should one
@@ -22,8 +23,10 @@ static constexpr struct { uint32_t at; uint8_t start[5]; } kUsed[] = {
     {0x6F5010, {0x48, 0x8B, 0x41, 0x20, 0x4C}}, {0x1391D60, {0x48, 0x89, 0x5C, 0x24, 0x08}}, {0x0B0170, {0x48, 0x89, 0x74, 0x24, 0x18}}, {0x1392200, {0x40, 0x53, 0x48, 0x83, 0xEC}},
     {0x696870, {0x89, 0x54, 0x24, 0x10, 0x48}}, {0x6A1BD0, {0x48, 0x85, 0xD2, 0x74, 0x49}}, {0x6E68D0, {0x40, 0x55, 0x56, 0x48, 0x83}}, {0xD34350, {0x48, 0x8B, 0x81, 0xE8, 0x00}},
     {0xA08DC0, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0xD22950, {0x40, 0x57, 0x48, 0x83, 0xEC}}, {0xD24F70, {0x4C, 0x8B, 0xDC, 0x57, 0x48}}, {0xD2F1E0, {0x48, 0x89, 0x5C, 0x24, 0x10}},
+    {0x75D350, {0x48, 0x8B, 0xC4, 0x57, 0x41}}, {0x789070, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x1153D0, {0x48, 0x83, 0xEC, 0x38, 0x48}}, {0x109230, {0x40, 0x57, 0x48, 0x83, 0xEC}},
+    {0x12C390, {0x48, 0x89, 0x5C, 0x24, 0x08}}, {0x0F79E0, {0x48, 0x85, 0xD2, 0x0F, 0x84}},
 };
-static constexpr uint32_t kItems = 0x2AA0880, kOwned = 0x2AA1B48, kPeople = 0x2AADE80;  // global variables
+static constexpr uint32_t kItems = 0x2AA0880, kOwned = 0x2AA1B48, kPeople = 0x2AADE80, kTags = 0x2AAF1D4;  // global variables
 static constexpr int kNotForSale = 0x7FFFFF00;                                          // an extra the player doesn't have: the game leaves it out of the backpack
 
 // --- Going on when something fails ----------------------------------------------------------------------------------------------
@@ -54,8 +57,9 @@ static uint8_t* typeOf(const std::string& name) { auto it = g_types.find(name); 
 static int stateOf(uint8_t* list, const char* name, uint8_t** entry = nullptr) { uint8_t* e = call<uint8_t*>(0x6958E0, list, name); if (entry) *entry = e; return e ? call<int>(0x6A74D0, e, 0) : 0; }
 static uint8_t* carried(uint8_t* who, uint8_t* type) { uint8_t* m = at<uint8_t*>(who, 0x780); return m ? call<uint8_t*>(0x696870, m, at<int>(type, 0x448), 0, uintptr_t(1), uintptr_t(0)) : nullptr; }
 static void putAway(uint8_t* who, uint8_t* entry) { uint8_t* m = at<uint8_t*>(who, 0x780); call(0x6A1BD0, m, entry); call(0x6E68D0, m, entry, 0x21); }
+static std::unordered_map<uint8_t*, std::string> g_named, g_is;  // the name of each place now, and what it is
 static void show(uint8_t* type, const std::string& label) {
-    static std::unordered_map<uint8_t*, std::string> now; std::string& have = now[type]; if (have != label) { call(0x0B0170, type + 0x58, label.c_str()); have = label; }
+    std::string& have = g_named[type]; if (have != label) { call(0x0B0170, type + 0x58, label.c_str()); have = label; }
     *(int*)(type + 0x47C) = -1;
 }
 static void takeAway(uint8_t* list, uint8_t* who, uint8_t* type) {
@@ -65,6 +69,37 @@ static void takeAway(uint8_t* list, uint8_t* who, uint8_t* type) {
     }
     *(int*)(type + 0x47C) = kNotForSale;
 }
+// The game's own way to get and give back memory, for what a kind of item owns.
+static uint8_t* memory() { return call<uint8_t*>(0x109230, call<uint8_t*>(0x1153D0)); }
+static void replace(uint8_t* type, size_t where, const uint8_t* with, size_t bytes, int align) {
+    uint8_t *old = at<uint8_t*>(type, where), *mine = nullptr; if (with && bytes) { mine = call<uint8_t*>(0x12C390, memory(), bytes, align, 1, "", uintptr_t(0)); if (mine) memcpy(mine, with, bytes); }
+    *(uint8_t**)(type + where) = mine; if (old) call(0x0F79E0, memory(), old, uintptr_t(0));
+}
+// Turns a place into something that is used like another item, with a model file of its own. This is what the game does when its list
+// says that one item is like another (its "reference"). A place keeps its name, number and picture file.
+static bool become(uint8_t* type, const std::string& like, const std::string& model) {
+    std::string& is = g_is[type]; const std::string want = like + "|" + model; if (is == want) return true;
+    uint8_t* from = typeOf(like); if (!from || from == type) return false;
+    alignas(16) uint8_t as[0x490]; memcpy(as, from, sizeof as);
+    const char* object = at<const char*>(type, 0x430); const std::string mine = object ? object : ""; const int pictures = at<int>(type, 0x46C) >> 3 & 7;
+    std::vector<std::string> files; std::vector<uint8_t> rows(size_t(pictures) * 0x90 + 1); const uint8_t* have = at<const uint8_t*>(type, 0x440);
+    for (int i = 0; i < pictures; i++) { const char* f = have ? at<const char*>(have, size_t(i) * 0x90) : nullptr; files.push_back(f ? f : ""); }
+    for (int i = 0; i < pictures; i++) { const char* f = files[size_t(i)].c_str(); memcpy(&rows[size_t(i) * 0x90], &f, 8); }
+    auto put = [&](size_t where, const void* p) { memcpy(as + where, &p, 8); }; put(0x428, model.c_str()); put(0x430, mine.c_str()); put(0x438, nullptr); put(0x440, rows.data());
+    *(int*)(as + 0x46C) = (at<int>(as, 0x46C) & ~0x3F) | pictures << 3;
+    call(0x789070, type); call(0x75D350, type, as);
+    for (size_t held : {0x250, 0x268, 0x280}) from[held] = as[held];  // the game may have started using these
+    // The game fills these in itself after that.
+    int last = -1; for (int t = 0, all = std::min(at<int>(g_base, kTags), 112); t < all; t++) if (from[0x208 + t / 8] >> (t & 7) & 1) last = std::max(last, from[0x216 + t / 8] - 7 + (t & 7));
+    replace(type, 0x200, at<const uint8_t*>(from, 0x200), size_t(last + 1) * 2, 4); memcpy(type + 0x208, from + 0x208, 0x1C);
+    last = -1; for (size_t k = 0; k < 10; k++) { const int8_t row = int8_t(from[0x460 + k]); type[0x460 + k] = uint8_t(row < 0 ? -1 : row); last = std::max(last, int(row)); }
+    replace(type, 0x450, at<const uint8_t*>(from, 0x450), size_t(last + 1) * 20, 16);
+    memcpy(type + 0x88, from + 0x88, 4); memcpy(type + 0xA0, from + 0xA0, 16); memcpy(type + 0x1F0, from + 0x1F0, 4); memcpy(type + 0x23C, from + 0x23C, 4); type[0x244] = from[0x244];
+    g_named.erase(type); is = want; return true;
+}
+// The game keeps a thousand records of what the player has in each of its saved games. The places stay out of that: like anything
+// that belongs to no part of the game, which is what -1 says here, they aren't counted or saved. The mod has its own list.
+static void keepOut(uint8_t* entry) { if (entry && at<int>(entry, 0x1C) == 0) *(int*)(entry + 0x1C) = -1; }
 static uint8_t* inHand(uint8_t* who) {
     uint8_t* m = at<uint8_t*>(who, 0x780); int left = 64;
     for (uint8_t* e = m ? at<uint8_t*>(m, 0xD0) : nullptr; e && left--; e = at<uint8_t*>(e, 8)) for (uint8_t* c = e; c && left--; c = at<uint8_t*>(c, 0x80)) if (c[0x94] == 3) if (uint8_t* item = at<uint8_t*>(c, 0x20)) return at<uint8_t*>(item, 0x1D0);
@@ -89,13 +124,15 @@ static void cover(uint8_t* who, bool head, bool back) {
 }
 
 // --- A few times a second ---------------------------------------------------------------------------------------------------------
-struct Item { int number, state; std::string type, label; };  // state: 0 not there, 1 handed out by a chest, 2 owned
+struct Item { int number, state; std::string type, label, like, model; };  // state: 0 not there, 1 handed out by a chest, 2 owned
 static void tick(uint8_t* who) {
-    std::vector<Item> items; std::set<std::string> people, unlocked; std::vector<int> picked; int held = -1, there = 0; bool head, back; const int request = g_request.exchange(-1);
+    std::vector<Item> items; std::set<std::string> people, unlocked, patterns; std::vector<int> picked; int held = -1, there = 0; int lost = 0; bool head, back; int request = g_request.exchange(-1);
     {
         std::lock_guard<std::mutex> l(g_lock); if (g_game.stands.empty()) return;
         std::unordered_map<int, std::pair<int, const sm::Owned*>> have; if (g_game.enabled) { for (auto& o : g_game.waiting) have[o.stand] = {1, &o}; for (auto& o : g_game.bag) have[o.stand] = {2, &o}; }
-        for (auto& s : g_game.stands) { auto h = have.find(s.number); if (h != have.end()) if (const sm::ItemDef* d = g_game.def(s.def); d && g_game.locked(*d)) h = have.end(); items.push_back({s.number, h == have.end() ? 0 : h->second.first, s.type, h == have.end() ? "" : g_game.label(*h->second.second)}); }
+        for (auto& s : g_game.stands) { auto h = have.find(s.number); if (h != have.end()) if (const sm::ItemDef* d = g_game.def(h->second.second->def); d && g_game.locked(*d)) h = have.end();
+            if (h == have.end()) items.push_back({s.number, 0, s.type, "", "", ""}); else { const sm::Owned& o = *h->second.second; const sm::Shape* m = g_game.shapeOf(o.shape); auto k = g_game.like.find(o.def); items.push_back({s.number, m && k != g_game.like.end() ? h->second.first : 0, s.type, g_game.label(o), k != g_game.like.end() ? k->second : "", m ? m->file : ""}); } }
+        patterns = g_game.patterns;
         for (auto& d : g_game.defs) people.insert(d.owners.begin(), d.owners.end());
         head = g_game.enabled && scene::wearing(models::HEAD); back = g_game.enabled && scene::wearing(models::TORSO);
     }
@@ -103,16 +140,20 @@ static void tick(uint8_t* who) {
     uint8_t* hand = inHand(who);
     for (auto& i : items) {
         uint8_t* type = typeOf(i.type); if (!type) continue;
-        there++; if (!i.state) { takeAway(list, who, type); continue; }
-        show(type, i.label); const bool owned = stateOf(list, (const char*)type + 0x10) >= 2;
+        there++; if (!i.state) { takeAway(list, who, type); uint8_t* entry = nullptr; stateOf(list, (const char*)type + 0x10, &entry); keepOut(entry); continue; }
+        if (type == hand && g_is[type] != i.like + "|" + i.model) { if (g_is[type].empty() && i.state == 2) request = i.number; if (uint8_t* c = carried(who, type); c && c[0x94] == 3) putAway(who, c); hand = nullptr; }  // what was in this place is gone, or the game kept it in hand from last time
+        if (!become(type, i.like, i.model)) { takeAway(list, who, type); lost++; continue; }
+        uint8_t* entry = nullptr; show(type, i.label); const bool owned = stateOf(list, (const char*)type + 0x10, &entry) >= 2; keepOut(entry);
         if (i.state == 1) { if (owned) picked.push_back(i.number); }
-        else if (!owned) { call(0x138F9B0, list, type, uintptr_t(0), uintptr_t(0)); call(0x1392200, list, type); }
+        else if (!owned) { call(0x138F9B0, list, type, uintptr_t(0), uintptr_t(0)); call(0x1392200, list, type); stateOf(list, (const char*)type + 0x10, &entry); keepOut(entry); }
         if (type == hand) held = i.number;
         if (i.number == request && i.state == 2) ((void (*)(void*, void*, uintptr_t))(g_base + 0xB7EF40))(who, type, 1);
     }
+    for (auto& p : patterns) if (uint8_t* type = typeOf(p)) { uint8_t* entry = nullptr; stateOf(list, p.c_str(), &entry); keepOut(entry); *(int*)(type + 0x47C) = kNotForSale; }
     if (folk) for (auto& p : people) if (stateOf(folk, p.c_str()) >= 2) unlocked.insert(p);
     cover(who, head, back);
-    static bool told; if (!told) { told = true; logLine("the game's backpack is in use: %d of %zu items there, %zu of %zu characters with gear unlocked", there, items.size(), unlocked.size(), people.size()); }
+    static bool told; if (!told) { told = true; logLine("the game's backpack is in use: %d of %zu places there, %zu of %zu characters with gear unlocked", there, items.size(), unlocked.size(), people.size()); }
+    static bool missed; if (lost && !missed) { missed = true; logLine("%d items have nothing to be like in this game", lost); }
     std::lock_guard<std::mutex> l(g_lock); if (folk) { g_game.unlocked = unlocked; g_game.locksKnown = true; }
     for (int n : picked) g_game.pickedUp(n);
     g_game.held(held);
@@ -134,7 +175,7 @@ typedef uintptr_t (*TakeFn)(uint8_t*, uint8_t*, uintptr_t); static TakeFn g_take
 static uintptr_t hkTake(uint8_t* who, uint8_t* type, uintptr_t keep) {
     if (g_on && type && who == player()) {
         const std::string name((const char*)type + 0x10, strnlen((const char*)type + 0x10, 32)); std::lock_guard<std::mutex> l(g_lock);
-        for (auto& s : g_game.stands) if (s.type == name) { const sm::ItemDef* d = g_game.def(s.def); if (d && d->slot < sm::WEAPON) { g_game.toggleWorn(g_game.indexOf(s.number)); return 0; } break; }
+        for (auto& s : g_game.stands) if (s.type == name) { const int i = g_game.indexOf(s.number); const sm::ItemDef* d = i < 0 ? nullptr : g_game.def(g_game.bag[size_t(i)].def); if (d && d->slot < sm::WEAPON) { g_game.toggleWorn(i); return 0; } if (d) g_game.held(s.number); break; }
     }
     return g_take(who, type, keep);
 }
@@ -142,14 +183,14 @@ static uintptr_t hkTake(uint8_t* who, uint8_t* type, uintptr_t keep) {
 typedef uint8_t* (*LootFn)(uint8_t*, uintptr_t, uintptr_t, uintptr_t); static LootFn g_loot;
 static uint8_t* hkLoot(uint8_t* list, uintptr_t b, uintptr_t c, uintptr_t d) {
     uint8_t* theirs = g_loot(list, b, c, d); if (!g_on) return theirs;
-    const std::string name = theirs ? std::string((const char*)theirs + 0x10, strnlen((const char*)theirs + 0x10, 32)) : ""; std::string type, label;
+    const std::string name = theirs ? std::string((const char*)theirs + 0x10, strnlen((const char*)theirs + 0x10, 32)) : ""; std::string type, label, like, model;
     {
         std::lock_guard<std::mutex> l(g_lock); bool gear = false; for (auto& x : g_game.defs) gear = gear || (x.game && x.source == name);
         if (theirs && !gear && rand() % 100 >= 45) return theirs;
         const int n = g_game.chestLoot(rand(), rand() % 1000); if (n < 0) return theirs;
-        const sm::Stand* s = g_game.standOf(n); type = s->type; label = g_game.label(g_game.waiting.back());
+        const sm::Stand* s = g_game.standOf(n); type = s->type; const sm::Owned& o = g_game.waiting.back(); label = g_game.label(o); like = g_game.like[o.def]; if (const sm::Shape* m = g_game.shapeOf(o.shape)) model = m->file;
     }
-    uint8_t* mine = nullptr; safely("A chest", [&] { mine = typeOf(type); if (!mine) return; takeAway(list, player(), mine); show(mine, label); });
+    uint8_t* mine = nullptr; safely("A chest", [&] { mine = typeOf(type); if (!mine) return; takeAway(list, player(), mine); if (!become(mine, like, model)) { mine = nullptr; return; } show(mine, label); });
     static int told; if (mine && told < 10) { told++; logLine("a chest gives a %s", label.c_str()); }
     return mine ? mine : theirs;
 }

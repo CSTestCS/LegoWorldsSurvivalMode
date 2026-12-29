@@ -334,7 +334,7 @@ static void drawMenu() {
         if (ImGui::BeginTabItem("My gear")) {
             ImGui::BeginChild("list");
             if (g_game.bag.empty()) ImGui::TextWrapped("Nothing here yet. Make something in the Workshop, or look in chests.");
-            for (int i = 0; i < (int)g_game.bag.size(); i++) {
+            ImGuiListClipper rows; rows.Begin(int(g_game.bag.size())); while (rows.Step()) for (int i = rows.DisplayStart; i < rows.DisplayEnd; i++) {
                 sm::Owned& o = g_game.bag[i];
                 const sm::ItemDef& d = *g_game.def(o.def);
                 bool worn = g_game.equipped[d.slot] == i;
@@ -347,7 +347,7 @@ static void drawMenu() {
                 ImGui::EndGroup();
                 ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 320));
                 if (d.slot == sm::WEAPON && native::active()) {  // the game decides what is in hand
-                    ImGui::BeginDisabled(worn || o.stand < 0); if (ImGui::Button(worn ? "In hand" : "Take out", {80, 0})) native::hold(o.stand);
+                    ImGui::BeginDisabled(worn || (o.stand < 0 && !g_game.fits(d))); if (ImGui::Button(worn ? "In hand" : "Take out", {80, 0}) && g_game.bring(i)) native::hold(o.stand);
                     ImGui::EndDisabled();
                 } else if (ImGui::Button(worn ? "Take off" : "Equip", {80, 0})) { if (worn) g_game.unequip(d.slot); else g_game.equip(i); }
                 int cost = g_game.repairPrice(o), bricks = g_game.repairBricks(o);
@@ -394,10 +394,10 @@ static void drawMenu() {
                 ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 325));
                 int cost = sm::statsFor(d, mat).price, bricks = sm::statsFor(d, mat).bricks;
                 char make[40]; snprintf(make, sizeof make, "Make (%d bricks)", bricks);
-                const bool room = g_game.room(d); ImGui::BeginDisabled(!room || !g_game.known[size_t(mat)] || g_game.bricks(mat) < bricks);
+                ImGui::BeginDisabled(!g_game.known[size_t(mat)] || g_game.bricks(mat) < bricks);
                 if (ImGui::Button(make, {180, 0})) g_game.craft(d, mat);
-                ImGui::EndDisabled(); if (!room) ImGui::SetItemTooltip("You can't carry any more of these"); ImGui::SameLine();
-                ImGui::BeginDisabled(!room || !g_game.known[size_t(mat)] || g_studs < cost);
+                ImGui::EndDisabled(); ImGui::SameLine();
+                ImGui::BeginDisabled(!g_game.known[size_t(mat)] || g_studs < cost);
                 char label[40]; snprintf(label, sizeof label, "Buy (%d)", cost);
                 if (ImGui::Button(label, {120, 0}) && spendStuds(cost)) g_game.add(d, mat);
                 ImGui::EndDisabled();
@@ -431,7 +431,7 @@ static void drawMenu() {
             row("Your character", g_playerSeen != 0, "recognised", "not recognised yet, take some damage once");
             row("Stud counter", g_studsObject != 0, "recognised", "not recognised yet, pick up a few studs");
             row("Backpack code", native::active(), "found", "not found in this game version, so weapons and armor only work from this menu");
-            row("Items", !g_game.stands.empty(), "added to the game", "not added yet. Press Install in Survival Forge again");
+            char places[64]; snprintf(places, sizeof places, "room for %zu in the backpack, %zu in use", g_game.stands.size(), size_t(std::count_if(g_game.bag.begin(), g_game.bag.end(), [](const sm::Owned& o) { return o.stand >= 0; }))); row("Items", !g_game.stands.empty(), places, "not added yet. Press Install in Survival Forge again");
             row("Item models", scene::armorSeen(), "loaded", "none seen yet. Take something out of your backpack");
             if (g_care) ImGui::TextWrapped("The game crashed while starting, so %s. \"Install again\" in Survival Forge turns everything on again.", crash::kCare[g_care]);
             row("Menu pictures", scene::seenPictures() > 0, "recognised", scene::knownPictures() ? "none on screen yet" : "not known. Press Install in Survival Forge again");
@@ -522,7 +522,7 @@ static void drawFrame(IDXGISwapChain* chain) {
         auto custom = sm::loadItems(g_dir / L"items");
         auto gear = sm::gearFromText(sm::readFile(g_dir / L"gear.txt")); sm::addGear(g_game.defs, gear);
         g_game.defs.insert(g_game.defs.end(), custom.begin(), custom.end());
-        sm::applyOwners(sm::readFile(g_dir / L"owners.txt"), g_game.defs); g_game.stands = sm::standsFromText(sm::readFile(g_dir / L"standins.txt"));
+        sm::applyOwners(sm::readFile(g_dir / L"owners.txt"), g_game.defs); g_game.places(sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")));
         g_game.fromText(sm::readFile(g_dir / L"save.txt"));
         if (g_game.enabled && !g_game.toolsGiven) g_game.setEnabled(true);  // a save from before tools existed
         srand(GetTickCount());

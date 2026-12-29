@@ -192,14 +192,22 @@ inline std::string starterWeapon(const std::vector<ItemDef>& defs) {
     return best ? best->id : "sword";
 }
 
-struct Owned { std::string def; int material = 0; int durability = 1, stand = -1; };  // stand: the number of the game item that is this one
-struct Stand { int number = 0; std::string type, def; };                              // type: its name in the game's list of items
+struct Owned { std::string def; int material = 0; int durability = 1, stand = -1, shape = -1; };  // stand: its place in the backpack. shape: the game model that shows it
+struct Stand { int number = 0; std::string type; unsigned last = 0; };                 // a place in the backpack: an item in the game's list that can be anything. last: when it was given to something
+struct Shape { int number = 0; std::string file, def; };                               // a model file of the game's kind
 struct FixedLook { int material = 0, piece = 0; std::string def; };                    // what one of the player's own characters always carries or wears
-// standins.txt: "item <number> <type> <def>" for those, "look <number> <material> <def> <piece>" for the characters'.
-inline std::vector<Stand> standsFromText(const std::string& text, std::map<int, FixedLook>* looks = nullptr) {
-    std::vector<Stand> v; std::istringstream in(text);
-    for (std::string l; std::getline(in, l);) { std::istringstream s(l); std::string k, a, b; int n; if (!(s >> k >> n >> a) || n < 1 || n > 65535) continue; int piece = 0; if (!(s >> b)) continue; if (k == "item") v.push_back({n, a, b}); else if (k == "look" && looks && s >> piece) { int m = findMaterial(a); if (m >= 0 && piece >= 0 && piece < 5) (*looks)[n] = {m, piece, b}; } }
-    return v;
+struct Standins { std::vector<Stand> stands; std::vector<Shape> shapes; std::map<std::string, std::string> like; std::set<std::string> patterns; std::map<int, FixedLook> looks; };
+// standins.txt: "slot <number> <type>" for the places, "model <number> <file> <def>" for the models, "like <def> <type>" for the item in the game's list
+// that is used the way this one is, "pattern <type>" for those of them that are the mod's, "look <number> <material> <def> <piece>" for the characters'.
+inline Standins standinsFromText(const std::string& text) {
+    Standins r; std::istringstream in(text); auto fine = [](int n) { return n > 0 && n < 0x8000; };
+    for (std::string l; std::getline(in, l);) {
+        std::istringstream s(l); std::string k, a, b; int n = 0, piece = 0; if (!(s >> k)) continue;
+        if (k == "slot") { if (s >> n >> a && fine(n)) r.stands.push_back({n, a, 0}); } else if (k == "model") { if (s >> n >> a >> b && fine(n)) r.shapes.push_back({n, a, b}); }
+        else if (k == "like") { if (s >> a >> b) r.like[a] = b; } else if (k == "pattern") { if (s >> a) r.patterns.insert(a); }
+        else if (k == "look" && s >> n >> a >> b >> piece && fine(n) && piece >= 0 && piece < 5) if (int m = findMaterial(a); m >= 0) r.looks[n] = {m, piece, b};
+    }
+    return r;
 }
 // owners.txt: "<item> <character> <character> ..."
 inline void applyOwners(const std::string& text, std::vector<ItemDef>& defs) { std::istringstream in(text); for (std::string l; std::getline(in, l);) { std::istringstream s(l); std::string id, who; if (!(s >> id)) continue; for (auto& d : defs) if (d.id == id) { d.owners.clear(); while (s >> who) d.owners.push_back(who); break; } } }
@@ -208,7 +216,7 @@ struct Survival {
     bool enabled = false, toolsGiven = false;
     std::vector<ItemDef> defs = builtinItems();
     std::vector<Owned> bag, waiting;  // waiting: handed out by a chest, but not picked up yet
-    std::vector<Stand> stands; std::set<std::string> unlocked; bool locksKnown = false;  // unlocked: the player's own characters that have been unlocked in the game
+    std::vector<Stand> stands; std::vector<Shape> shapes; std::map<std::string, std::string> like; std::set<std::string> patterns, unlocked; bool locksKnown = false;  // unlocked: the player's own characters that have been unlocked in the game
     int equipped[SLOT_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
     std::vector<int64_t> cells = std::vector<int64_t>(gMaterials.size());  // per material, in the game's smallest pieces: one stud wide, one plate high
     std::vector<char> known = std::vector<char>(gMaterials.size());  // materials collected at least once: gear can be made of them
@@ -218,7 +226,7 @@ struct Survival {
     std::vector<std::string> messages;  // drained by the overlay
     bool dirty = false;
     double takenCarry = 0, dealtCarry = 0, studCarry = 0, nextWear = 0, nextRefusal = 0;
-    int mendClock = 0;
+    int mendClock = 0; unsigned clock = 0;
 
     const ItemDef* def(const std::string& id) const {
         for (auto& d : defs) if (d.id == id) return &d;
@@ -226,22 +234,33 @@ struct Survival {
     }
     bool locked(const ItemDef& d) const { if (d.owners.empty() || !locksKnown) return false; for (auto& o : d.owners) if (unlocked.count(o)) return false; return true; }
     bool offered(const ItemDef& d) const { return !d.hidden && !locked(d); }
-    // Every weapon and piece of armor is an item of the game itself. The game's list of items can't grow while it runs, so Forge
-    // adds a few of each kind, and the mod decides what each is made of when it is made or found.
+    // Every weapon and piece of armor is an item of the game itself. Forge adds as many places for them to the game's list of items as it
+    // has numbers for. Any place can be anything, any number of times: what an item is gets decided when it is made or found. What the
+    // player has beyond that is kept here and gets a place when one is free, or when the player asks for it.
+    void places(const Standins& p) { stands = p.stands; shapes = p.shapes; like = p.like; patterns = p.patterns; }
     const Stand* standOf(int number) const { for (auto& s : stands) if (s.number == number) return &s; return nullptr; }
-    int freeStand(const std::string& id) const {
-        for (auto& s : stands) if (s.def == id) { bool used = false; for (auto& o : bag) used = used || o.stand == s.number; for (auto& o : waiting) used = used || o.stand == s.number; if (!used) return s.number; }
-        return -1;
+    const Shape* shapeOf(int number) const { for (auto& s : shapes) if (s.number == number) return &s; return nullptr; }
+    bool fits(const ItemDef& d) const { if (d.slot > WEAPON || !like.count(d.id)) return false; for (auto& s : shapes) if (s.def == d.id) return true; return false; }
+    // The place that has been empty the longest, since the game may still show what was in one a moment ago.
+    Stand* freeStand() { std::set<int> used; for (auto* l : {&bag, &waiting}) for (auto& o : *l) used.insert(o.stand); Stand* best = nullptr; for (auto& s : stands) if (!used.count(s.number) && (!best || s.last < best->last)) best = &s; return best; }
+    bool settle(Owned& o) {
+        const ItemDef* d = def(o.def); if (!d || !fits(*d)) return false;
+        if (o.stand < 0) { Stand* s = freeStand(); if (!s) return false; o.stand = s->number; s->last = ++clock; dirty = true; }
+        // There are a few models of everything, so that some in different materials can be seen at the same time.
+        size_t least = SIZE_MAX; o.shape = -1; for (auto& s : shapes) if (s.def == o.def) { size_t n = 1; for (auto* l : {&bag, &waiting}) for (auto& x : *l) if (&x != &o && x.shape == s.number && x.stand >= 0) { if (x.material == o.material) { o.shape = s.number; return true; } n++; } if (n < least) { least = n; o.shape = s.number; } }
+        return true;
     }
-    bool room(const ItemDef& d) const { if (stands.empty() || d.slot > WEAPON) return true; if (freeStand(d.id) >= 0) return true; for (auto& o : waiting) if (o.def == d.id) return true; return false; }
-    int takeStand(const ItemDef& d) {
-        if (stands.empty() || d.slot > WEAPON) return -1;
-        if (int n = freeStand(d.id); n >= 0) return n;
-        for (size_t i = 0; i < waiting.size(); i++) if (waiting[i].def == d.id) { int n = waiting[i].stand; waiting.erase(waiting.begin() + long(i)); return n; }  // it was never picked up
-        return -1;
+    // Makes an item that isn't in use give up its place: the one that got it first.
+    bool vacate() {
+        Owned* first = nullptr; unsigned when = 0; for (size_t i = 0; i < bag.size(); i++) { const Stand* s = standOf(bag[i].stand); if (!s || (first && s->last >= when)) continue; bool worn = false; for (int e : equipped) worn = worn || e == int(i); if (!worn) { first = &bag[i]; when = s->last; } }
+        if (!first) return false;
+        first->stand = first->shape = -1; dirty = true; return true;
     }
+    bool bring(int index) { if (index < 0 || index >= int(bag.size())) return false; Owned& o = bag[size_t(index)]; const ItemDef* d = def(o.def); return o.stand >= 0 || (d && fits(*d) && (settle(o) || (vacate() && settle(o)))); }
+    // What each of the game's models shows: what is in hand, or else what a chest gave last, or else what the player got last.
+    std::map<int, const Owned*> shown() const { std::map<int, const Owned*> m; for (auto* l : {&bag, &waiting}) for (auto& o : *l) if (o.stand >= 0 && o.shape >= 0) m[o.shape] = &o; if (int i = equipped[WEAPON]; i >= 0 && bag[size_t(i)].shape >= 0) m[bag[size_t(i)].shape] = &bag[size_t(i)]; return m; }
     int indexOf(int stand) const { for (size_t i = 0; i < bag.size(); i++) if (stand >= 0 && bag[i].stand == stand) return int(i); return -1; }
-    void giveStands() { for (auto& o : bag) if (o.stand < 0) if (const ItemDef* d = def(o.def); d && d->slot <= WEAPON && freeStand(o.def) >= 0) { o.stand = freeStand(o.def); dirty = true; } }
+    void giveStands() { for (auto& o : bag) if ((o.stand < 0 || o.shape < 0) && def(o.def) && fits(*def(o.def)) && !settle(o)) break; }
     // What the player really has in hand, as the game says: one of these items, or -1 for anything else.
     void held(int stand) { int i = indexOf(stand); if (i >= 0 && def(bag[size_t(i)].def)->slot != WEAPON) i = -1; if (equipped[WEAPON] != i) { equipped[WEAPON] = i; dirty = true; } }
     // Puts armor on, or takes it off when it is worn already.
@@ -254,7 +273,7 @@ struct Survival {
         const ItemDef* d = def(o.def);
         return gMaterials[(size_t)o.material].name + " " + (d ? d->name : o.def);
     }
-    void add(const ItemDef& d, int material) { bag.push_back({d.id, material, statsFor(d, material).durability, takeStand(d)}); dirty = true; }
+    void add(const ItemDef& d, int material) { bag.push_back({d.id, material, statsFor(d, material).durability}); settle(bag.back()); dirty = true; }
 
     void setEnabled(bool on) {
         enabled = on; dirty = true;
@@ -274,7 +293,7 @@ struct Survival {
     void remove(int index) {
         bag.erase(bag.begin() + index);
         for (int& e : equipped) { if (e == index) e = -1; else if (e > index) e--; }
-        dirty = true;
+        giveStands(); dirty = true;
     }
     void wear(int slot, int amount) {
         int i = equipped[slot];
@@ -374,7 +393,7 @@ struct Survival {
     // Finished gear made from the local material, somewhat used.
     const ItemDef* anyGear(int pick, bool chest) const {
         // There are far more weapons than armor and building tools, so first pick what it is. The player's own things come up more often.
-        std::vector<const ItemDef*> kinds[3]; for (auto& x : defs) if (offered(x) && room(x) && !(chest && x.slot > WEAPON)) kinds[x.slot > WEAPON ? 2 : x.slot < WEAPON || x.custom ? 1 : 0].push_back(&x);
+        std::vector<const ItemDef*> kinds[3]; for (auto& x : defs) if (offered(x) && !(chest && !fits(x))) kinds[x.slot > WEAPON ? 2 : x.slot < WEAPON || x.custom ? 1 : 0].push_back(&x);
         static const int order[10] = {1, 0, 0, 1, 2, 0, 1, 0, 2, 0}; auto* from = &kinds[order[pick % 10]]; for (int k = 0; k < 3 && from->empty(); k++) from = &kinds[k];
         return from->empty() ? nullptr : (*from)[(size_t)(pick / 10) % from->size()];
     }
@@ -384,15 +403,17 @@ struct Survival {
         const ItemDef* d = anyGear(pick, true); if (!d) return -1;
         double all = 0; for (auto& m : gMaterials) all += 1 / (.4 + m.price);
         double at = all * roll1000 / 1000; int kind = lastDug >= 0 && pick % 3 == 0 ? lastDug : 0; if (!(lastDug >= 0 && pick % 3 == 0)) for (size_t i = 0; i < gMaterials.size(); i++) if ((at -= 1 / (.4 + gMaterials[i].price)) < 0) { kind = int(i); break; }
-        int n = takeStand(*d); if (n < 0) return -1;
-        waiting.push_back({d->id, kind, std::max(1, statsFor(*d, kind).durability * (50 + pick / 7 % 51) / 100), n}); dirty = true; return n;
+        if (waiting.size() >= 40) waiting.erase(waiting.begin());  // never picked up
+        waiting.push_back({d->id, kind, std::max(1, statsFor(*d, kind).durability * (50 + pick / 7 % 51) / 100)}); dirty = true;
+        if (!settle(waiting.back()) && !(vacate() && settle(waiting.back()))) { waiting.pop_back(); return -1; }
+        return waiting.back().stand;
     }
     // The player picked up what a chest gave.
     void pickedUp(int stand) {
         for (size_t i = 0; i < waiting.size(); i++) if (waiting[i].stand == stand) { bag.push_back(waiting[i]); waiting.erase(waiting.begin() + long(i)); messages.push_back("You found a " + label(bag.back()) + "!"); discover(bag.back().material); dirty = true; return; }
     }
     void findGear(int kind, int pick) {
-        if (!enabled || kind < 0 || bag.size() >= 900) return;
+        if (!enabled || kind < 0 || bag.size() >= 5000) return;
         const ItemDef* found = anyGear(pick, false); if (!found) return;
         const ItemDef& d = *found; add(d, kind);
         Owned& o = bag.back(); o.durability = std::max(1, o.durability * (40 + pick / 7 % 61) / 100);
@@ -422,7 +443,7 @@ struct Survival {
     }
     bool craft(const ItemDef& d, int material) {
         int n = statsFor(d, material).bricks;
-        if (!known[(size_t)material] || bricks(material) < n || !offered(d) || !room(d)) return false;
+        if (!known[(size_t)material] || bricks(material) < n || !offered(d)) return false;
         gain(material, -int64_t(n) * kBrick); add(d, material); return true;
     }
     int repairBricks(const Owned& o) const {
@@ -479,7 +500,7 @@ struct Survival {
             }
             else if (key == "waiting") {
                 Owned o; std::string mat; if (!(s >> o.def >> mat >> o.durability >> o.stand)) continue;
-                o.material = findMaterial(mat); const Stand* at = standOf(o.stand); if (o.material >= 0 && at && at->def == o.def && def(o.def)) waiting.push_back(o);
+                o.material = findMaterial(mat); bool taken = !standOf(o.stand) || indexOf(o.stand) >= 0; for (auto& w : waiting) taken = taken || w.stand == o.stand; if (o.material >= 0 && !taken && def(o.def) && fits(*def(o.def))) waiting.push_back(o);
             }
             else if (key == "item") {
                 Owned o; std::string mat; s >> o.def >> mat >> o.durability;
@@ -488,7 +509,7 @@ struct Survival {
                 if (!s || m < 0 || !d) { remap.push_back(-1); continue; }
                 if (version < 2 && kit && m == 0 && o.def == starterWeapon(defs)) { kit = false; remap.push_back(-1); dirty = true; continue; }  // earlier versions gave everyone a set of wooden gear
                 if (!(s >> o.stand)) o.stand = -1;
-                if (const Stand* at = standOf(o.stand); !at || at->def != o.def || indexOf(o.stand) >= 0) o.stand = -1;
+                if (!standOf(o.stand) || indexOf(o.stand) >= 0 || !fits(*d)) o.stand = -1;
                 o.material = m; known[(size_t)m] = 1;
                 o.durability = std::clamp(o.durability, 1, statsFor(*d, m).durability);
                 remap.push_back((int)bag.size());
@@ -498,6 +519,7 @@ struct Survival {
                     if (e >= 0 && e < (int)remap.size() && remap[e] >= 0 && def(bag[remap[e]].def)->slot == slot) equipped[slot] = remap[e];
             }
         }
+        for (auto* l : {&bag, &waiting}) for (auto& o : *l) if (o.stand >= 0) { for (auto& s : stands) if (s.number == o.stand) s.last = ++clock; settle(o); }
         giveStands(); dirty = version < 2;
     }
 };

@@ -1,5 +1,6 @@
 // A stand-in for the game: a Direct3D 11 window whose health and stud setters are the exact machine code listed in the
 // published tables. It proves the hooks, rules, overlay and saving work together. It can't prove the real game matches.
+#include <array>
 #include <windows.h>
 #include <d3d11.h>
 #include <cstdint>
@@ -59,7 +60,7 @@ int main(int argc, char** argv) {
     for (const char* f : {"custom_helmet.helmet", "custom_helmet.item", "custom_sword.weapon"}) sm::writeFile(std::string("SurvivalMode/models/") + f + ".mesh", models::toFile(swapped));
     { struct { const char *id, *name; int slot, power, lasts; } made[] = {{"helmet", "Helmet", sm::HEAD, 12, 120}, {"chest", "Chestplate", sm::TORSO, 20, 320}, {"legs", "Leggings", sm::LEGS, 14, 280}, {"sword", "Sword", sm::WEAPON, 50, 80}, {"secret", "Secret", sm::WEAPON, 60, 80}};
       for (auto& m : made) { sm::ItemDef d; d.name = m.name; d.slot = m.slot; d.power = m.power; d.durability = m.lasts; sm::writeFile(std::string("SurvivalMode/items/") + m.id + ".txt", sm::itemToText(d)); } }
-    sm::writeFile("SurvivalMode/standins.txt", "item 1 LWSM_helm_0 custom_helmet\nitem 2 LWSM_chest_0 custom_chest\nitem 3 LWSM_legs_0 custom_legs\nitem 4 LWSM_sword_0 custom_sword\nitem 5 LWSM_sword_1 custom_sword\nitem 6 LWSM_secret_0 custom_secret\nlook 7 VariedColWood custom_helmet 0\nitem 8 LWSM_helm_1 custom_helmet\n");
+    { std::string t = "look 7 VariedColWood custom_helmet 0\npattern LWSM_like_001\n"; int m = 100; for (int i = 1; i <= 60; i++) { char n[40]; snprintf(n, sizeof n, "slot %d LWSM_place_%03d\n", i, i); t += n; } for (const char* d : {"custom_helmet", "custom_chest", "custom_legs", "custom_sword", "custom_secret"}) { t += std::string("like ") + d + (strstr(d, "helmet") ? " Hat\n" : " Sword\n"); for (int k = 0; k < 2; k++) { m++; t += "model " + std::to_string(m) + " LWSM\\M" + std::to_string(m) + " " + d + "\n"; } } sm::writeFile("SurvivalMode/standins.txt", t); }
     sm::writeFile("SurvivalMode/owners.txt", "custom_secret LWSM_kai\n");
     {   // the helmet bends: all of it follows the second bone of this "body"
         rig::Skeleton k; k.bones = {{"Root", -1, {}}, {"Head", 0, {}}, {"Tip", 1, {.7, .7, 0}}}; k.draws = {{3, 3, 0, {1, 2}, -1, {}}}; sm::writeFile("SurvivalMode/models/body.rig", rig::toText(k));
@@ -202,11 +203,11 @@ int main(int argc, char** argv) {
         auto until = [&](auto&& f) { return wait(120, [&] { draw(); return f(); }); };
         CHECK(until([&] { return look(54).c[3] == 192; })); const Spot wood = look(54), other = look(9); CHECK(wood.c[0] > wood.c[1] && wood.c[1] > wood.c[2] && wood.light > .01f && wood.light < .6f && other.c[3] != 192);  // brown and lit, on the player and nobody else
         CHECK(until([] { return !fake::hat.mask; }) && fake::cape.mask == 0x0F && !fake::handles);                                 // no hat under a helmet. The chestplate has no model here, so the cape stays
-        fake::pick("LWSM_helm_1"); CHECK(until([&] { return look(54).c[3] == 64; })); const Spot lava = look(54); printf("wood %.3f (%d %d %d), lava %.3f (%d %d %d)\n", wood.light, wood.c[0], wood.c[1], wood.c[2], lava.light, lava.c[0], lava.c[1], lava.c[2]); CHECK(lava.light > 1 && lava.c[0] > 200 && lava.c[2] < 80);  // gives off light
+        fake::pick("LWSM_place_008"); CHECK(until([&] { return look(54).c[3] == 64; })); const Spot lava = look(54); printf("wood %.3f (%d %d %d), lava %.3f (%d %d %d)\n", wood.light, wood.c[0], wood.c[1], wood.c[2], lava.light, lava.c[0], lava.c[1], lava.c[2]); CHECK(lava.light > 1 && lava.c[0] > 200 && lava.c[2] < 80);  // gives off light
         { std::set<int> seen; for (int i = 0; i < 12; i++) { until([] { return true; }); Sleep(120); seen.insert(look(54).c[1]); } CHECK(seen.size() > 3); }                                   // and flows
         pass = psh; draw(); CHECK(!look(54).c[3]); pass = nullptr; draw(); pass = firstPs;                                          // not in the passes that add light
-        fake::pick("LWSM_helm_1"); CHECK(until([&] { return !look(54).c[3]; })); CHECK(wait(200, [] { return fake::hat.mask == 0xFF; }));
-        fake::pick("LWSM_helm_0"); away = 1; CHECK(wait(5, [] { return false; }) == false); draw(); CHECK(!look(54).c[3]); away = 0;   // that body isn't where the player is
+        fake::pick("LWSM_place_008"); CHECK(until([&] { return !look(54).c[3]; })); CHECK(wait(200, [] { return fake::hat.mask == 0xFF; }));
+        fake::pick("LWSM_place_001"); away = 1; CHECK(wait(5, [] { return false; }) == false); draw(); CHECK(!look(54).c[3]); away = 0;   // that body isn't where the player is
         const std::string l = sm::readFile("SurvivalMode/log.txt"); CHECK(l.find("with the game's light: solid") != l.npos && l.find("the material shaders are ready") != l.npos);
     };
     // Nothing is identified yet: other objects must be left alone even though a weapon is equipped.
@@ -224,13 +225,17 @@ int main(int argc, char** argv) {
     }
     // The game's own backpack, chests and characters. Nothing happens until the player has been there for a while.
     auto log = [] { return sm::readFile("SurvivalMode/log.txt"); }; auto wait = [&](int most, auto&& until) { for (int i = 0; i < most; i++) { CHECK(fake::step() == 42); frame(1); if (until()) return true; } return false; };
-    CHECK(wait(20, [] { return true; }) && fake::label("LWSM_helm_0").empty()); CHECK(wait(900, [] { return fake::have("LWSM_helm_0") == 2; }));
-    CHECK(fake::label("LWSM_helm_0") == "Wood Helmet" && fake::label("LWSM_helm_1") == "Lava Helmet" && fake::have("LWSM_helm_1") == 2 && fake::have("LWSM_sword_0") == 2 && fake::visible("LWSM_sword_0") && fake::label("LWSM_sword_0") == "Wood Sword");
-    CHECK(!fake::have("LWSM_sword_1") && !fake::visible("LWSM_sword_1") && !fake::visible("LWSM_secret_0") && fake::have("Apple") == 2 && fake::visible("Apple") && fake::visible("Sword"));  // what the player doesn't own is out of sight, and the game's own things are left alone
+    CHECK(wait(20, [] { return true; }) && fake::label("LWSM_place_001").empty()); CHECK(wait(900, [] { return fake::have("LWSM_place_001") == 2; }));
+    CHECK(fake::label("LWSM_place_001") == "Wood Helmet" && fake::label("LWSM_place_008") == "Lava Helmet" && fake::have("LWSM_place_008") == 2 && fake::have("LWSM_place_004") == 2 && fake::visible("LWSM_place_004") && fake::label("LWSM_place_004") == "Wood Sword");
+    CHECK(!fake::have("LWSM_place_005") && !fake::visible("LWSM_place_005") && !fake::visible("LWSM_place_006") && !fake::visible("LWSM_like_001") && fake::have("Apple") == 2 && fake::visible("Apple") && fake::visible("Sword"));  // what the player doesn't own is out of sight, and the game's own things are left alone
+    // The places are what the player has now, with their own names, pictures and models, and stay out of the game's saved games.
+    CHECK(fake::likeSword("LWSM_place_004") && fake::cleared == 5 && fake::text("LWSM_place_004", 0x428) == "LWSM\\M107" && fake::text("LWSM_place_004", 0x430) == "item" && fake::picture("LWSM_place_004") == "Icons/LWSM_place_004" && fake::text("LWSM_place_001", 0x428) != fake::text("LWSM_place_008", 0x428) && fake::text("Sword", 0x428) == "LWSM\\M100" && fake::blocks == 6);
+    for (const char* n : {"LWSM_place_001", "LWSM_place_004", "LWSM_place_008"}) CHECK(fake::owned[n].package == -1);
+    CHECK(fake::owned["Apple"].package == 0);
     enemy.hp() = 100; for (int i = 0; i < 8; i++) enemy.set(enemy.hp() - 1); CHECK(enemy.hp() == 92);  // empty hands
-    fake::pick("LWSM_sword_0"); CHECK(fake::inHand() == "LWSM_sword_0"); wait(60, [] { return false; });
-    fake::pick("LWSM_helm_0"); player.hp() = 12; { int lost = 0; for (int i = 0; i < 12; i++) { player.hp() = 12; player.set(11); lost += 12 - player.hp(); } CHECK(lost == 9 || lost == 10); if (failed) printf("lost %d\n", lost); }  // off: 17% less instead of 23%
-    fake::pick("LWSM_helm_0"); CHECK(fake::inHand() == "LWSM_sword_0" && log().find("backpack is in use: 7 of 7 items there, 0 of 1 characters") != std::string::npos);
+    fake::pick("LWSM_place_004"); CHECK(fake::inHand() == "LWSM_place_004"); wait(60, [] { return false; });
+    fake::pick("LWSM_place_001"); player.hp() = 12; { int lost = 0; for (int i = 0; i < 12; i++) { player.hp() = 12; player.set(11); lost += 12 - player.hp(); } CHECK(lost == 9 || lost == 10); if (failed) printf("lost %d\n", lost); }  // off: 17% less instead of 23%
+    fake::pick("LWSM_place_001"); CHECK(fake::inHand() == "LWSM_place_004" && log().find("backpack is in use: 60 of 60 places there, 0 of 1 characters") != std::string::npos);
     if (!interactive) worn(wait);
     // The save file for this run starts with survival on and the Wood set: 23% protection, +25% damage.
     int lost = 0; notified = 0;
@@ -244,7 +249,8 @@ int main(int argc, char** argv) {
     path(0x2B04970, {0x7C8, 0xA0, 0x98, 0x0, 0x8, 0x28, 0x930}, (char*)&studs.real);
     game_setStuds(&studs, 5000); CHECK(studs.real == 5000 && studs.shown == 5000);
     CHECK(studs.state == 2); studs.state = 7; game_setStuds(&studs, 5010); CHECK(studs.state == 7);  // flags survive the hook
-    if (!interactive) {
+    const bool chests = argc > 1 && !strcmp(argv[1], "chests");
+    if (!interactive && !chests) {
         // Everything that digs, blasts, builds or paints, with the exact number of cells it changes.
         using namespace fake; CHECK(memcmp(before, image, 0x1200000)); static Column col[8]; for (auto& c : col) { std::vector<uint8_t> v(4096, AIR); for (int y = 0; y < 100; y++) v[size_t(y)] = y < 90 ? STONE : GRASS; store(c, v); }
         auto on = [&](int n, int base, int height, uint8_t type) { Palette p; for (int i = 0; i < n; i++) p.push_back({&col[i], base, height, type}); return p; };
@@ -276,19 +282,29 @@ int main(int argc, char** argv) {
         showPicture = false; frame(20); CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON));
         // What a character always has on doesn't wear out. The player's helmet does, and is gone from the backpack.
         for (int i = 0; i < 40; i++) { player.hp() = 12; player.set(11); }
-        frame(3); CHECK(sky(left) && brown(right)); CHECK(wait(60, [] { return !fake::have("LWSM_helm_0"); }) && !fake::visible("LWSM_helm_0"));
+        frame(3); CHECK(sky(left) && brown(right)); CHECK(wait(60, [] { return !fake::have("LWSM_place_001"); }) && !fake::visible("LWSM_place_001"));
+    }
+    if (chests) {
         // Chests: gear among other things, never what belongs to someone who hasn't been unlocked.
-        auto openAll = [&](const char* want) { std::set<std::string> got; for (int i = 0; i < 400; i++) got.insert(fake::open()); CHECK(got.count("Apple") && !got.count("LWSM_helm_1")); return got.count(want) > 0; };
-        CHECK(!openAll("LWSM_secret_0")); CHECK(openAll("LWSM_sword_1") && fake::visible("LWSM_sword_1")); wait(60, [] { return false; }); CHECK(!fake::have("LWSM_sword_1"));  // seen in the chest, not picked up yet
-        fake::owned["LWSM_sword_1"] = {"LWSM_sword_1", 3}; wait(60, [] { return false; }); frame(130); CHECK(sm::readFile("SurvivalMode/save.txt").find("item custom_sword") != sm::readFile("SurvivalMode/save.txt").rfind("item custom_sword") && fake::have("LWSM_sword_1"));
-        fake::people["LWSM_kai"].state = 2; wait(60, [] { return false; }); CHECK(openAll("LWSM_secret_0")); fake::chest = "Sword"; CHECK(fake::open() != ""); fake::chest = "";
-        fake::first = nullptr; memset(fake::bag, 0, sizeof fake::bag); fake::pick("LWSM_sword_1"); CHECK(fake::inHand() == "LWSM_sword_1");
+        auto openAll = [&](const char* want) { std::string last; bool apple = false; for (int i = 0; i < 400; i++) { const std::string n = fake::open(), l = fake::label(n.c_str()); apple = apple || n == "Apple"; CHECK(n != "LWSM_place_008" && n != "LWSM_place_004"); if (l.size() > strlen(want) && l.find(want) == l.size() - strlen(want)) last = n; } CHECK(apple); return last; };
+        auto swords = [&] { frame(130); const std::string t = sm::readFile("SurvivalMode/save.txt"); int n = 0; for (size_t at = 0; (at = t.find("\nitem custom_sword", at)) != t.npos; at++) n++; return n; };
+        CHECK(openAll(" Secret").empty()); std::string got = openAll(" Sword"); CHECK(!got.empty() && fake::visible(got.c_str())); wait(60, [] { return false; }); CHECK(!fake::have(got.c_str()));  // seen in the chest, not picked up yet
+        fake::owned[got] = {got.c_str(), 3}; wait(60, [] { return false; }); CHECK(swords() == 2 && fake::have(got.c_str()) && fake::likeSword(got.c_str()));
+        fake::people["LWSM_kai"].state = 2; wait(60, [] { return false; }); CHECK(!openAll(" Secret").empty()); fake::chest = "Sword"; CHECK(fake::open() != ""); fake::chest = "";
+        fake::first = nullptr; memset(fake::bag, 0, sizeof fake::bag); fake::pick(got.c_str()); CHECK(fake::inHand() == got);
+        // A model of a place shows what is in hand, and a picture what is in its place: the player's wooden sword, then the one from the chest.
+        { auto marked = [&](int n) { uint8_t m[16]; models::mark(n, m); return makeView(tex::encodeDds(grey, false, m), false); }; auto usual = armorView; auto color = [&](const std::string& place) { fake::pick(place.c_str()); wait(40, [] { return false; }); const std::string f = fake::text(place.c_str(), 0x428); armorView = marked(atoi(f.c_str() + 6)); frame(40); return std::array<int, 3>{right[0], right[1], right[2]}; };
+          fake::pick("LWSM_place_004"); if (fake::inHand() != "LWSM_place_004") fake::pick("LWSM_place_004"); wait(40, [] { return false; }); armorView = marked(atoi(fake::text("LWSM_place_004", 0x428).c_str() + 6)); frame(40); CHECK(sky(left) && brown(right)); const std::array<int, 3> before{right[0], right[1], right[2]}; const auto next = color(got); CHECK(sky(left) && (next != before || fake::label(got.c_str()) == "Wood Sword"));  // whatever material the chest had
+           printf("%s: %d %d %d\n", fake::label(got.c_str()).c_str(), next[0], next[1], next[2]); armorView = usual; fake::pick(got.c_str()); }
+        // Picking up one after the other: no kind has a limit of its own.
+        fake::chest = "Apple"; { std::set<std::string> mine; for (int i = 0; i < 1500 && mine.size() < 9; i++) { const std::string n = fake::open(); if (fake::label(n.c_str()).find(" Sword") == std::string::npos) continue; fake::owned[n] = {n.c_str(), 3}; if (wait(40, [&] { return fake::owned[n].package == -1; }) && fake::have(n.c_str())) mine.insert(n); } CHECK(mine.size() == 9 && swords() >= 11); for (auto& n : mine) CHECK(fake::have(n.c_str()) && fake::owned[n].package == -1); }
         // One of the game's functions fails: the game goes on without this part.
         fake::broken = true; wait(60, [] { return false; }); CHECK(log().find("The backpack failed") != std::string::npos); fake::chest = "Apple"; CHECK(fake::open() == "Apple" && fake::step() == 42);
     }
-    fake::end(); frame(interactive ? 1 : 130);  // long enough for the once-a-second save
+    if (!interactive) fake::end();
+    frame(interactive ? 1 : 130);  // long enough for the once-a-second save
     if (interactive) { static fake::Column hill; std::vector<uint8_t> v(4096, fake::AIR); std::fill(v.begin(), v.begin() + 900, uint8_t(fake::STONE)); fake::store(hill, v); fake::direct(0x1070290, {{&hill, 300, 600, fake::AIR}}); }
-    if (interactive) { for (int i = 0; i < 6; i++) { player.hp() = 12; player.set(11); } printf("ready\n"); fflush(stdout); for (int i = 0; i < 2500 && !(GetAsyncKeyState(VK_F10) & 0x8000); i++) frame(1); printf("studs %lld\n", (long long)studs.real); }
+    if (interactive) { for (int i = 0; i < 6; i++) { player.hp() = 12; player.set(11); } printf("ready\n"); fflush(stdout); for (int i = 0; i < 2500 && !(GetAsyncKeyState(VK_F10) & 0x8000); i++) { fake::step(); frame(1); } fake::end(); printf("studs %lld\n", (long long)studs.real); }
     printf(failed ? "%d FAILED\n" : "fake game: all passed\n", failed);
     return failed;
 }
