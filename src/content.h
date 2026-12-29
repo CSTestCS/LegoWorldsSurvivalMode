@@ -36,9 +36,9 @@ class Files {
     struct Source { std::unique_ptr<dat::Archive> dat; std::string name; };
     std::vector<Source> src_; fs::path dir_;
 public:
-    std::set<std::string> names; std::vector<std::string> skipped; int archives = 0;
+    std::set<std::string> names; std::vector<std::string> skipped, packages; int archives = 0;  // packages: where the extra content of each DLC is, as "ADDITIONALCONTENT\\<name>\\"
     static constexpr const char* kTag = "LWSM";
-    static constexpr const char* kTitle = " Survival Forge 2";  // a new number when older files have to be made again
+    static constexpr const char* kTitle = " Survival Forge 3";  // a new number when older files have to be made again
     static bool isOurs(const fs::path& p) { std::ifstream f(p, std::ios::binary); char b[12] = {}; f.read(b, 12); return f && !memcmp(b + 8, kTag, 4); }
     static bool outdated(const fs::path& dir) {  // files of ours made by an earlier version
         for (auto& p : patches(dir)) if (isOurs(p.second)) { std::ifstream f(p.second, std::ios::binary); char b[64] = {}; f.read(b, 63); if (std::string(b + 12) != kTitle) return true; }
@@ -58,9 +58,9 @@ public:
         dir_ = dir; std::vector<std::pair<int, fs::path>> v; std::error_code ec;
         for (auto& p : patches(dir)) if (!isOurs(p.second)) v.push_back({1000 + p.first, p.second});
         for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-            std::string u = upper(name8(it->path())); if (u.compare(0, 4, "GAME") || !ends(u, ".DAT")) continue;
-            u = u.substr(4, u.size() - 8); if (u.size() > 3 || u.find_first_not_of("0123456789") != u.npos) continue;
-            v.push_back({u.empty() ? 0 : std::stoi(u) + 1, it->path()});
+            std::string u = upper(name8(it->path())); const bool dlc = !u.compare(0, 3, "DLC"); if ((!dlc && u.compare(0, 4, "GAME")) || !ends(u, ".DAT")) continue;
+            const size_t k = dlc ? 3 : 4; u = u.substr(k, u.size() - k - 4); if (u.size() > 3 || u.find_first_not_of("0123456789") != u.npos) continue;
+            v.push_back({(dlc ? 500 : 0) + (u.empty() ? 0 : std::stoi(u) + 1 > 499 ? 499 : std::stoi(u) + 1), it->path()});  // the DLCs come after the game itself, patches after everything
         }
         std::sort(v.rbegin(), v.rend());  // later archives hold the newer copy of a file
         for (auto& p : v) {
@@ -74,12 +74,16 @@ public:
                 archives++; for (auto& s : src_.back().dat->names) names.insert(dat::norm(s)); src_.back().dat->names.clear();
             } catch (std::exception& e) { skipped.push_back(n + ": " + e.what()); }
         }
+        const std::string at = "ADDITIONALCONTENT\\"; for (auto it = names.lower_bound(at); it != names.end() && !it->compare(0, at.size(), at);) { size_t e = it->find('\\', at.size()); if (e == it->npos) { ++it; continue; } packages.push_back(it->substr(0, e + 1)); it = names.lower_bound(it->substr(0, e) + "]"); }  // "]" sorts right behind "\"
     }
+    // Extra content keeps its files in a folder of its own, in the same places as the game's.
+    std::string real(const std::string& path) const { std::string p = dat::norm(path); if (names.count(p)) return p; for (auto& k : packages) if (names.count(k + p)) return k + p; return ""; }
     fs::path loose(const std::string& path) const { std::string p = path; for (char& c : p) if (c == '\\') c = '/'; return dir_ / p; }
-    bool has(const std::string& path) const { std::error_code ec; if (fs::is_regular_file(loose(path), ec)) return true; for (auto& s : src_) if (s.dat->has(path)) return true; return false; }
+    bool has(const std::string& path) const { std::error_code ec; if (fs::is_regular_file(loose(path), ec)) return true; for (auto& s : src_) if (s.dat->has(path)) return true; return !real(path).empty(); }
     Bytes read(const std::string& path) const {
         std::error_code ec; if (fs::is_regular_file(loose(path), ec)) return bytes(sm::readFile(loose(path)));  // unpacked installs
         for (auto& s : src_) if (s.dat->has(path)) { try { return s.dat->read(path); } catch (std::exception& e) { throw Problem(path + " in " + s.name + ": " + e.what()); } }
+        if (std::string p = real(path); !p.empty() && p != dat::norm(path)) return read(p);
         throw Problem("The game files don't contain " + path);
     }
     std::string readText(const std::string& path) const { return text(read(path)); }
@@ -145,7 +149,8 @@ struct Catalog {
         std::stable_sort(shades.begin(), shades.end(), [](const Shade& a, const Shade& b) { return a.uses > b.uses; });
     }
     void loadLabels(const Files& f) {
-        for (const char* n : {"STUFF\\TEXT\\TEXT.CSV", "STUFF\\TEXT\\PATCH.CSV"}) {
+        std::vector<std::string> all; for (auto& k : f.packages) all.push_back(k + "STUFF\\TEXT\\TEXT.CSV"); all.push_back("STUFF\\TEXT\\TEXT.CSV"); all.push_back("STUFF\\TEXT\\PATCH.CSV");
+        for (auto& n : all) {
             if (!f.has(n)) continue;
             std::string t = f.readText(n); size_t p = 0;
             while (p < t.size()) {
@@ -221,7 +226,7 @@ enum Mood { FRIENDLY, FIGHTS_BACK, HOSTILE };
 inline const char* const kMoods[] = {"Friendly", "Fights back", "Attacks you"};
 struct NewCharacter {
     std::string id, name = "New character", moves, weapon, voice; std::map<std::string, Choice> parts;
-    int health = 4, damage = 1, mood = FRIENDLY, price = 5000; float weight = .5f; bool armor = false; std::vector<std::string> themes;  // empty: every biome
+    int health = 4, damage = 1, mood = FRIENDLY, price = 5000; float weight = .5f; std::string armor[3]; std::vector<std::string> themes;  // empty: every biome
     bool spawns = true;
 };
 // <id>.fbx and <id>.png sit next to it, and <id>.back.png if a torso has a picture of its own on the back.
@@ -232,7 +237,8 @@ struct NewPart {
 };
 
 inline std::string toText(const NewCharacter& c) {
-    std::ostringstream o; o << "name=" << c.name << "\nmoves=" << c.moves << "\nweapon=" << c.weapon << "\nvoice=" << c.voice << "\nhealth=" << c.health << "\ndamage=" << c.damage << "\nmood=" << c.mood << "\nprice=" << c.price << "\nweight=" << c.weight << "\narmor=" << c.armor << "\nspawns=" << c.spawns << "\n";
+    std::ostringstream o; o << "name=" << c.name << "\nmoves=" << c.moves << "\nweapon=" << c.weapon << "\nvoice=" << c.voice << "\nhealth=" << c.health << "\ndamage=" << c.damage << "\nmood=" << c.mood << "\nprice=" << c.price << "\nweight=" << c.weight << "\nspawns=" << c.spawns << "\n";
+    for (int i = 0; i < 3; i++) if (!c.armor[i].empty()) o << "wears_" << sm::kSlotIds[i] << "=" << c.armor[i] << "\n";  // "<item>|<material>"
     for (auto& t : c.themes) o << "biome=" << t << "\n";
     for (auto& p : c.parts) { o << "part=" << p.first << "\t" << p.second.key; const Choice& h = p.second; if (h.recolor || h.moved()) { if (h.recolor) o << "\t" << h.color[0] << ' ' << h.color[1] << ' ' << h.color[2]; else o << "\t-"; } if (h.moved()) { o << "\t"; for (float x : h.pos) o << x << ' '; for (float x : h.rot) o << x << ' '; o << h.scale; } o << "\n"; }
     return o.str();
@@ -244,7 +250,7 @@ inline NewCharacter characterFromText(const std::string& id, const std::string& 
         std::string k = l.substr(0, e), v = l.substr(e + 1);
         if (k == "name") c.name = v; else if (k == "moves") c.moves = v; else if (k == "weapon") c.weapon = v; else if (k == "voice") c.voice = v;
         else if (k == "health") c.health = num(v, 1, 100); else if (k == "damage") c.damage = num(v, 0, 100); else if (k == "mood") c.mood = num(v, 0, 2); else if (k == "price") c.price = num(v, 0, 1000000);
-        else if (k == "weight") c.weight = sm::finite(float(atof(v.c_str())), .01f, 5, .5f); else if (k == "armor") c.armor = v == "1"; else if (k == "spawns") c.spawns = v == "1"; else if (k == "biome") c.themes.push_back(v);
+        else if (k == "weight") c.weight = sm::finite(float(atof(v.c_str())), .01f, 5, .5f); else if (k == "wears_head") c.armor[0] = v; else if (k == "wears_torso") c.armor[1] = v; else if (k == "wears_legs") c.armor[2] = v; else if (k == "spawns") c.spawns = v == "1"; else if (k == "biome") c.themes.push_back(v);
         else if (k == "part") { size_t a = v.find('\t'); if (a == v.npos) continue; size_t b = v.find('\t', a + 1); Choice h; h.key = v.substr(a + 1, b == v.npos ? b : b - a - 1); if (b != v.npos) {
                 size_t d = v.find('\t', b + 1); std::istringstream s(v.substr(b + 1, d == v.npos ? d : d - b - 1)); h.recolor = bool(s >> h.color[0] >> h.color[1] >> h.color[2]); if (!h.recolor) for (float& x : h.color) x = 1; for (float& x : h.color) x = sm::finite(x, 0, 1, 1);
                 if (d != v.npos) { std::istringstream q(v.substr(d + 1)); for (float& x : h.pos) q >> x; for (float& x : h.rot) q >> x; q >> h.scale; for (float& x : h.pos) x = sm::finite(x, -20, 20, 0); for (float& x : h.rot) x = sm::finite(x, -360, 360, 0); h.scale = sm::finite(h.scale, .01f, 100, 1); }
@@ -267,19 +273,21 @@ inline NewPart partFromText(const std::string& id, const std::string& t) {
 
 // What the app hands over for each new model or picture. Meshes are in game units, relative to the locator they hang from.
 inline bool isSheet(const tex::Image& im) { return im.w >= 1024 && im.w == im.h; }  // a face with all its expressions
-struct Built { NewPart part; gsc::Mesh mesh; tex::Image picture, back; };  // back: only for a torso with something on its back
-struct ArmorModel { std::string name; int locator, layer, piece; gsc::Mesh mesh; };  // piece: models::Piece
+struct Built { NewPart part; gsc::Mesh mesh; tex::Image picture, back; int mark = 0; std::vector<std::string> wornBy, changedBy; };  // back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. changedBy: characters that have a recolored or moved copy of it
+// An item of the game's own kind for a weapon or piece of armor: a stand-in the in-game mod draws in the right shape and material.
+struct NewItem { std::string type, label; const GameItem* like = nullptr; int mark = 0; gsc::Mesh mesh; tex::Image icon; };
 
 struct Spot { const char* pool; int locator, layer, id; const char* dir; };
 inline const Spot* spotFor(const std::string& pool) {
-    static const Spot s[] = {{"Hat", 3, 13, 0, "Hat"}, {"Hair", 6, 12, 1, "Hair"}, {"Torso_Attachment", 9, 16, 9, "Torso_Attachment"}, {"SkinnedBeard", 6, 35, 0x15, "Neck_Attachment"}, {"Cape", 9, 10, 9, "Cape"}, {"Hand", 0, 25, 0x15, "Items"}};
+    static const Spot s[] = {{"Hat", 3, 13, 0, "Hat"}, {"Hair", 6, 12, 1, "Hair"}, {"Torso_Attachment", 9, 16, 9, "Torso_Attachment"}, {"SkinnedBeard", 6, 35, 0x15, "Neck_Attachment"}, {"Cape", 9, 10, 9, "Cape"}, {"Hand", 0, 25, 0x15, "Items"},
+        {"Worn Head", 3, 13, 0, "Survival"}, {"Worn Torso", 9, 16, 9, "Survival"}, {"Worn Right Leg", 30, 17, 0x15, "Survival"}, {"Worn Left Leg", 31, 17, 0x15, "Survival"}};  // armor a character always has on
     for (auto& x : s) if (pool == x.pool) return &x;
     return nullptr;
 }
 inline const char* pictureDir(const std::string& pool) { return pool == "Body Front" ? "Body" : pool == "Right Arm" ? "Arm" : pool == "Hips" ? "Hip" : pool == "Right Leg" ? "Leg" : pool == "FaceTex" ? "FaceTex" : nullptr; }
 
 struct Options { bool noFlying = true; };
-struct Result { dat::Writer files; std::vector<std::string> notes; std::vector<std::string> added; };
+struct Result { dat::Writer files; std::vector<std::string> notes; std::vector<std::string> added; int items = 0; };
 
 // Shades of the part's main color become shades of the new one; printed details in other colors stay.
 inline std::function<void(int*)> shadesOf(const tex::Image& im, const float* to) {
@@ -384,7 +392,7 @@ inline Template findTemplate(const Files& f) {
 }
 
 class Builder {
-    const Files& f_; const Catalog& c_; Result r_; std::map<std::string, std::string> text_; std::vector<Built> built_; std::vector<ArmorModel> armor_;
+    const Files& f_; const Catalog& c_; Result r_; std::map<std::string, std::string> text_; std::vector<Built> built_; std::vector<NewItem> items_;
     std::string newXml_, collect_, spawns_, csv_, abilities_; std::vector<cd::Entry> minifigs_, faces_;
     std::map<std::string, std::map<size_t, std::vector<int>>> linked_;  // xml file -> insert position -> hashes
     std::map<std::string, std::string> fresh_;                          // pool -> new <resource> elements
@@ -499,14 +507,16 @@ class Builder {
     static bool torso(const Built& b) { return b.part.pool == "Body Front"; }
     std::string pathOf(const Built& b) const { const Spot* s = spotFor(b.part.pool); return s ? std::string(s->dir) + "\\LWSM_" + b.part.id : b.part.pool == "FaceTex" ? "FaceTex_LWSM_" + b.part.id : std::string(pictureDir(b.part.pool)) + "\\LWSM_" + b.part.id; }
 
-    void addPart(const Built& b, int owner) {
+    void addPart(const Built& b, const std::vector<int>& owners, bool open) {
         const std::string up = "LWSM_" + b.part.id;
-        if (const Spot* s = spotFor(b.part.pool)) {
+        if (spotFor(b.part.pool)) {
             tex::Image im = b.picture; if (im.w < 1) { im.w = im.h = 8; im.px.assign(256, 200); }
             int side = 64; while (side < 1024 && side < std::max(im.w, im.h)) side *= 2;
-            addModel(kSuper + pathOf(b), b.mesh, tex::encodeDds(tex::resize(im, side, side), false));
-            if (b.part.pool == "Hand") return;  // held by characters, not worn
-            fresh_[b.part.pool] += resource(pathOf(b), s, object_, nullptr, "", {}, {owner}, true); return;
+            uint8_t id[16]; if (b.mark) models::mark(b.mark, id);
+            addModel(kSuper + pathOf(b), b.mesh, tex::encodeDds(tex::resize(im, side, side), b.mark != 0, b.mark ? id : nullptr));
+            // Armor is among the hats and back items. Weapons and leggings have no list of their own in the game's character editor.
+            const std::string pool = b.part.pool == "Worn Head" ? "Hat" : b.part.pool == "Worn Torso" ? "Torso_Attachment" : b.part.pool; if (pool == "Hand" || !pool.compare(0, 5, "Worn ")) return;
+            fresh_[pool] += resource(pathOf(b), spotFor(pool), object_, nullptr, "", {}, owners, open); return;
         }
         const char* d = pictureDir(b.part.pool); if (!d || b.picture.w < 1) throw Problem(b.part.name + " needs a picture.");
         if (b.part.pool == "FaceTex") {  // a small character of its own whose texture is a sheet of 4 x 4 expressions
@@ -516,11 +526,11 @@ class Builder {
             if (sheet) out = tex::resize(b.picture, 1024, 1024);
             else { tex::Image one = tex::resize(b.picture, 256, 256); out.w = out.h = 1024; out.px.resize(1024 * 1024 * 4); for (int y = 0; y < 1024; y++) for (int q = 0; q < 4; q++) memcpy(&out.px[size_t(y * 1024 + q * 256) * 4], &one.px[size_t(y % 256) * 1024], 1024); }
             addFace(from, up, out); Spot s{"", 11, 5, 0, ""};
-            fresh_["FaceTex"] += resource("FaceTex_" + up, &s, "", nullptr, "", {}, {owner}, true); return;
+            fresh_["FaceTex"] += resource("FaceTex_" + up, &s, "", nullptr, "", {}, owners, open); return;
         }
         const PrintSize s = printSize(b.part.pool); std::string p = pathOf(b); auto save = [&](const std::string& to, const tex::Image& im) { r_.files.add(kTex + to + "_DX11.TEX", tex::encodeDds(tex::resize(im, s.w, s.h), false)); }; save(p, b.picture);
         std::vector<Tinted> l(linkCount(b.part.pool)); if (torso(b)) { if (b.back.w) save(l[0].path = p + "_back", b.back); else { l[0].tinted = true; l[0].tint = cd::toTint(plainBack(b.picture)); } } else if (b.part.pool != "Hips") l[0].path = p;  // the first one linked is the back of a torso, or the left arm or leg
-        fresh_[b.part.pool] += resource(p, nullptr, "", nullptr, "", l, {owner}, true);
+        fresh_[b.part.pool] += resource(p, nullptr, "", nullptr, "", l, owners, open);
     }
     Use useOf(const Built& b) {
         Use u;
@@ -529,11 +539,27 @@ class Builder {
         for (auto& p : c_.pools) if (p.name == b.part.pool) for (int m : p.materials) { bool back = torso(b) && m != p.materials[0]; if (!back || b.back.w) u.tex.push_back({m, 0, kTex + pathOf(b) + (back ? "_back" : "")}); else u.mat.push_back(solid(m, plainBack(b.picture))); }
         return u;
     }
+    // Where the game's own items have their models. Paths in the list of items start there.
+    std::string itemFolder() const {
+        std::string best; int most = 0; for (auto& d : c_.items.folders) { if (d.find("ADDITIONALCONTENT") != d.npos) continue; int n = 0; for (auto it = f_.names.lower_bound(d); it != f_.names.end() && !it->compare(0, d.size(), d) && n < 5000; ++it) n += ends(*it, "_DX11.GSC"); if (n > most) { most = n; best = d; } }
+        return best;
+    }
+    void addItems() {
+        const std::string dir = itemFolder(); if (c_.items.main.empty() || dir.empty()) { note("The game's list of items has an unexpected layout, so weapons and armor can't be added to the backpack."); return; }
+        std::string add = "\r\n\r\n// Survival Forge\r\n"; int n = 0;
+        for (auto& i : items_) {
+            const std::string at = "LWSM\\" + i.type; tex::Image grey; grey.w = grey.h = 32; grey.px.assign(32 * 32 * 4, 190); for (size_t k = 3; k < grey.px.size(); k += 4) grey.px[k] = 255;
+            uint8_t id[16]; models::mark(i.mark, id); addModel(dir + at, i.mesh, tex::encodeDds(grey, false, id)); std::string icon;
+            if (i.icon.w) { icon = "LWSM\\" + i.type; tex::Image im = i.icon.w == 64 ? i.icon : tex::resize(i.icon, 64, 64); models::mark(i.mark | models::kIcon, id); r_.files.add("ICONS\\" + icon + "_DX11.TEX", tex::encodeDds(im, true, id)); }
+            add += c_.items.variant(*i.like, i.type, at, object_, clean(i.label), icon, 0); n++;
+        }
+        edit(c_.items.main, "") += add; r_.items = n;
+    }
     void own(const Part& p, int hash) { if (std::find(p.owners.begin(), p.owners.end(), hash) == p.owners.end()) linked_[p.xml][p.end].push_back(hash); }
     static std::string clean(std::string s) { for (char& c : s) if (c == '"' || uint8_t(c) < 32) c = '\''; return s; }
 
 public:
-    Builder(const Files& f, const Catalog& c, std::vector<Built> parts, std::vector<ArmorModel> armor) : f_(f), c_(c), built_(std::move(parts)), armor_(std::move(armor)) {}
+    Builder(const Files& f, const Catalog& c, std::vector<Built> parts, std::vector<NewItem> items) : f_(f), c_(c), built_(std::move(parts)), items_(std::move(items)) {}
 
     void addCharacter(const NewCharacter& n) {
         const std::string id = "LWSM_" + n.id; const int hash = cd::nameHash(id); if (c_.byHash.count(hash)) throw Problem(n.name + ": please pick a different name.");
@@ -554,9 +580,12 @@ public:
         d.list("Texture")->clear(); d.list("Material")->clear(); d.list("Attachment")->clear(); if (auto* k = d.list("Krawly Texture")) k->clear();
         auto put = [&](const Use& u) { for (auto& t : u.tex) d.list("Texture")->push_back(cd::make(t)); for (auto& m : u.mat) d.list("Material")->push_back(cd::make(m)); for (auto& a : u.att) d.list("Attachment")->push_back(cd::make(a, like)); };
         for (auto& p : picks) { Use u = useOf(*p.first); if (p.second.recolor || p.second.moved()) fresh_[c_.pools[size_t(p.first->pool)].name] += recolor(*p.first, p.second, u, n.id, hash); else own(*p.first, hash); put(u); }
-        for (auto* b : mine) { put(useOf(*b)); std::string& x = fresh_[b->part.pool]; size_t at = x.find("\"" + pathOf(*b) + "\""), e = at == x.npos ? at : x.find("    </resource>", at); if (e != x.npos) x.insert(e, "        <character name=\"" + std::to_string(hash) + "\" />\r\n"); }
+        for (auto* b : mine) { put(useOf(*b)); std::string& x = fresh_[b->part.pool]; size_t at = x.find("\"" + pathOf(*b) + "\""), e = at == x.npos ? at : x.find("    </resource>", at); if (e != x.npos && x.substr(at, e - at).find("\"" + std::to_string(hash) + "\"") == x.npos) x.insert(e, "        <character name=\"" + std::to_string(hash) + "\" />\r\n"); }
         if (!n.weapon.compare(0, 5, "item:")) for (auto& b : built_) if (b.part.pool == "Hand" && b.part.id == n.weapon.substr(5)) put(useOf(b));
-        if (n.armor) for (auto& a : armor_) { if (a.piece == models::HAND && !n.weapon.empty()) continue; cd::Attachment t; t.id = a.piece == models::HEAD && !hasSpot(d, 3) ? 0 : 0x15; t.type = 0; t.locator = a.locator; t.layer = a.layer; t.file = kSuper + ("Survival\\LWSM_" + a.name); t.object = object_; d.list("Attachment")->push_back(cd::make(t, like)); }
+        // Armor goes over the head and the back: what is there already would stick through it.
+        std::vector<const Built*> worn; for (auto& b : built_) if (std::find(b.wornBy.begin(), b.wornBy.end(), n.id) != b.wornBy.end()) worn.push_back(&b);
+        for (auto* b : worn) { const bool head = b->part.pool == "Worn Head"; if (head || b->part.pool == "Worn Torso") { auto* l = d.list("Attachment"); l->erase(std::remove_if(l->begin(), l->end(), [&](const cd::Rec& r) { auto a = cd::readAttachment(r); return head ? a.id == 0 || a.id == 1 || a.locator == 3 : a.id == 9 || a.locator == 9 || (a.locator == 6 && a.layer == 35); }), l->end()); } }
+        for (auto* b : worn) put(useOf(*b));
         if (const Character* mv = c_.find(n.moves); mv && mv != base) if (auto* m = definition(*mv)) if (auto* from = m->list("Animation Sets"); from && !from->empty()) {
             auto* to = d.list("Animation Sets"); to->clear();
             for (auto& r : *from) { cd::Rec q{"Character Anim Set Reference", {}}; cd::Reader x{r.body}; std::string s = x.s(); cd::put(q.body, 0); cd::putS(q.body, s); q.body.push_back(x.c()); q.body.push_back(x.c()); to->push_back(q); }
@@ -587,15 +616,16 @@ public:
     std::vector<std::string> playerCharacters() const { std::vector<std::string> v; for (int i = 1; i <= 20; i++) v.push_back((i < 10 ? "Custom_0" : "Custom_") + std::to_string(i)); v.push_back("LWSM_survivor"); v.push_back("Astronaut"); v.push_back("IntergalacticGirl"); return v; }
 
     Result build(const std::vector<NewCharacter>& people, const Options& o) {
-        // New parts belong to the Survivor, who is always unlocked, so they show up in the customizer from the start.
-        const int survivor = cd::nameHash("LWSM_survivor");
-        if (!built_.empty() || !armor_.empty()) { base_ = findTemplate(f_); object_ = base_->object; }
-        for (auto it = built_.begin(); it != built_.end();) try { addPart(*it, survivor); ++it; } catch (std::exception& e) { note(it->part.name + ": " + e.what()); it = built_.erase(it); }
-        for (auto& a : armor_) {
-            tex::Image grey; grey.w = grey.h = 64; grey.px.resize(64 * 64 * 4); for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) { uint8_t v = uint8_t(170 + ((x / 8 + y / 8) & 1) * 12); uint8_t* p = &grey.px[size_t(y * 64 + x) * 4]; p[0] = p[1] = p[2] = v; p[3] = 255; }
-            uint8_t mark[16]; models::mark(a.piece, mark); addModel(kSuper + ("Survival\\LWSM_" + a.name), a.mesh, tex::encodeDds(grey, false, mark));
-            if (a.piece == models::HEAD || a.piece == models::TORSO) { Spot s{"", a.locator, a.layer, 0, ""}; fresh_[a.piece == models::HEAD ? "Hat" : "Torso_Attachment"] += resource("Survival\\LWSM_" + a.name, &s, object_, nullptr, "", {}, {survivor}, true); }
-        }
+        // A new part belongs to the characters that have it, and is locked until one of them is unlocked. Parts that nobody has belong to
+        // the Survivor, who is always there, so they are in the customizer from the start.
+        auto add = [&](const Built& b) {
+            std::vector<int> who; for (auto& p : people) { if (p.id == "survivor") continue; bool has = std::find(b.wornBy.begin(), b.wornBy.end(), p.id) != b.wornBy.end() || std::find(b.changedBy.begin(), b.changedBy.end(), p.id) != b.changedBy.end(); for (auto& c : p.parts) has = has || c.second.key == "lwsm:" + b.part.id; if (has) who.push_back(cd::nameHash("LWSM_" + p.id)); }
+            const bool open = who.empty(); if (open) who.push_back(cd::nameHash("LWSM_survivor"));
+            addPart(b, who, open);
+        };
+        if (!built_.empty() || !items_.empty()) { base_ = findTemplate(f_); object_ = base_->object; }
+        for (auto it = built_.begin(); it != built_.end();) try { add(*it); ++it; } catch (std::exception& e) { note(it->part.name + ": " + e.what()); it = built_.erase(it); }
+        if (!items_.empty()) addItems();
         for (auto& p : people) try { addCharacter(p); } catch (std::exception& e) { note(p.name + ": " + e.what()); }
 
         for (auto& x : linked_) {  // existing parts learn about the characters that use them

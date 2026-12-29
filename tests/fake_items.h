@@ -1,0 +1,66 @@
+// A stand-in for the game's items, backpack, chests and the player's character: functions at the places where the game has
+// them, on objects laid out the way the game's are, as far as the mod looks at them.
+#pragma once
+#include "fake_terrain.h"
+#include <map>
+#include <string>
+
+namespace fake {
+struct ItemType { char b[0x490]; }; struct Entry { std::string name; int state; };
+typedef std::map<std::string, Entry> List;
+static std::vector<ItemType> types; static List owned, people; static uint8_t who[0x3000]; static bool broken; static std::string chest = "Apple";
+struct Held { uint8_t b[0x100]; ItemType* type; uint8_t item[0x200]; }; static Held* first; static uint8_t bag[0x200];
+struct Part { void** table; uint8_t b[0x100]; uintptr_t mask; }; static Part hat, cape;
+static uint8_t body[0x100], kind[0x100];
+
+static ItemType* typeNamed(const std::string& n) { for (auto& t : types) if (n == t.b + 0x10) return &t; return nullptr; }
+static std::string label(const char* n) { const char* s; memcpy(&s, typeNamed(n)->b + 0x58, 8); return s ? s : ""; }
+static bool visible(const char* n) { int v; memcpy(&v, typeNamed(n)->b + 0x47C, 4); return v == -1; }
+static int have(const char* n) { auto it = owned.find(n); return it == owned.end() ? 0 : it->second.state; }
+static ItemType* findType(void*, const char* n) { return typeNamed(n); }
+static Entry* find(List* l, const char* n) { if (broken) return *(Entry* volatile*)0x30; auto it = l->find(n); return it == l->end() ? nullptr : &it->second; }
+static int state(Entry* e) { return e->state; }
+static void collect(List* l, ItemType* t, void*, uint8_t) { (*l)[t->b + 0x10] = {t->b + 0x10, 3}; }
+static void notNew(List* l, ItemType* t) { auto it = l->find(t->b + 0x10); if (it != l->end() && it->second.state == 3) it->second.state = 2; }
+static void forget(Entry* e, int, int, int) { e->state = -1; }
+static void erase(List* l, Entry* e) { if (e->state == -1) { std::string n = e->name; l->erase(n); } }
+static void setText(char** s, const char* t) { *s = _strdup(t); }
+static Held* carried(void*, int id, int, uintptr_t, uintptr_t) { for (Held* h = first; h; memcpy(&h, h->b + 8, 8)) { int i; memcpy(&i, h->type->b + 0x448, 4); if (i == id) return h; } return nullptr; }
+static void* away(void*, Held* h) { return h; }
+static void finish(void*, Held* h, int) { h->b[0x94] = 1; }
+static uintptr_t take(void*, ItemType* t, uint8_t keep) {
+    int id; memcpy(&id, t->b + 0x448, 4); Held* h = carried(nullptr, id, 0, 0, 0);
+    if (h && h->b[0x94] == 3) { if (!keep) h->b[0x94] = 1; return 1; }
+    for (Held* x = first; x; memcpy(&x, x->b + 8, 8)) x->b[0x94] = 1;
+    if (!h) { h = new Held{}; h->type = t; memcpy(h->b + 8, &first, 8); void* i = h->item; memcpy(h->b + 0x20, &i, 8); memcpy(h->item + 0x1D0, &t, 8); first = h; memcpy(bag + 0xD0, &first, 8); }
+    h->b[0x94] = 3; return 1;
+}
+static uintptr_t update(void*, void*, uint8_t, uint8_t, void*, void*, void*, uintptr_t h) { return h + 1; }
+static ItemType* loot(void*) { return chest.empty() ? nullptr : typeNamed(chest); }
+static void* kindOf(void*) { return kind; }
+static void* partsOf(void* k) { return k; }
+static int partId(void*, const char* n) { return !strcmp(n, "Hat") ? 4 : !strcmp(n, "Cape") ? 7 : -1; }
+struct Handle { void** table; uint8_t b[0x100]; }; static int handles;
+static void letGo(Handle* h) { handles--; delete h; }
+static void* partAt(void*, Handle** out, int id) { static void* table[8] = {nullptr, nullptr, nullptr, (void*)letGo}; Handle* h = new Handle{table, {}}; Part* p = id == 4 ? &hat : &cape; memcpy((uint8_t*)h + 0xA8, &p, 8); *out = h; handles++; return out; }
+static uintptr_t maskOf(Part* p) { return p->mask; }
+static void setMask(Part* p, uintptr_t m) { p->mask = m; }
+static float at3[3]; static void position(void*, float* o) { memcpy(o, at3, 12); }
+
+static void buildItems() {
+    for (const char* n : {"Apple", "Sword", "LWSM_helm_0", "LWSM_helm_1", "LWSM_chest_0", "LWSM_legs_0", "LWSM_sword_0", "LWSM_sword_1", "LWSM_secret_0"}) { ItemType t{}; strcpy(t.b + 0x10, n); int id = 100 + int(types.size()), v = -1; memcpy(t.b + 0x448, &id, 4); memcpy(t.b + 0x47C, &v, 4); types.push_back(t); }
+    owned["Apple"] = {"Apple", 2}; owned["LWSM_sword_1"] = {"LWSM_sword_1", 2}; people["LWSM_kai"] = {"LWSM_kai", 1};  // a sword that isn't the player's any more, and someone who was seen but not bought
+    const std::initializer_list<int> frame = {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA1}, back = {0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5D};
+    plant(0x5FF680, {0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57}, {0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D}, (void*)update);
+    plant(0xB7EF49, frame, back, (void*)take); plant(0x1390840, frame, back, (void*)loot); const uint8_t start[9] = {0x48, 0x85, 0xC9, 0x0F, 0x84, 0x8C, 3, 0, 0}; memcpy(image + 0xB7EF40, start, 9); image[0xB7F2D5] = 0xC3;
+    const std::pair<uint32_t, void*> rest[] = {{0x522300, (void*)findType}, {0x6958E0, (void*)find}, {0x6A74D0, (void*)state}, {0x138F9B0, (void*)collect}, {0x6F5010, (void*)forget}, {0x1391D60, (void*)erase}, {0x0B0170, (void*)setText}, {0x1392200, (void*)notNew},
+        {0x696870, (void*)carried}, {0x6A1BD0, (void*)away}, {0x6E68D0, (void*)finish}, {0xD34350, (void*)partsOf}, {0xA08DC0, (void*)kindOf}, {0xD22950, (void*)partId}, {0xD24F70, (void*)partAt}, {0xD2F1E0, (void*)maskOf}};
+    for (auto& r : rest) plant(r.first, {}, {}, r.second);
+    auto put = [](void* to, void* p) { memcpy(to, &p, 8); }; put(image + 0x2AA0880, types.data()); put(image + 0x2AA1B48, &owned); put(image + 0x2AADE80, &people);
+    static void *ways[32], *attached[8]; ways[0xA8 / 8] = (void*)position; attached[3] = (void*)setMask; put(who, ways); put(who + 0x80, body); put(who + 0x780, bag); hat = {attached, {}, 0xFF}; cape = {attached, {}, 0x0F};
+}
+static uintptr_t step() { return at<uintptr_t (*)(void*, void*, uintptr_t, uintptr_t, void*, void*, void*, uintptr_t)>(0x5FF680)(nullptr, who, 1, 1, nullptr, nullptr, nullptr, 41); }
+static void pick(const char* n) { at<uintptr_t (*)(void*, void*, uintptr_t)>(0xB7EF40)(who, typeNamed(n), 0); }
+static std::string open() { ItemType* t = at<ItemType* (*)(void*)>(0x1390840)(&owned); return t ? t->b + 0x10 : ""; }
+static std::string inHand() { for (Held* h = first; h; memcpy(&h, h->b + 8, 8)) if (h->b[0x94] == 3) return h->type->b + 0x10; return ""; }
+}  // namespace fake

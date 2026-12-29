@@ -13,7 +13,7 @@
 
 namespace crash {
 enum Care { FULL, NO_BENDING, NOTHING };  // how much the mod leaves out. NOTHING also sets aside the models and characters made with the app
-inline const char* const kCare[] = {"everything is on", "armor doesn't bend", "Survival Mode and everything made with the app are off"};
+inline const char* const kCare[] = {"everything is on", "armor isn't shown on characters and the game's backpack isn't used", "Survival Mode and everything made with the app are off"};
 
 struct State { wchar_t file[MAX_PATH + 32] = L"", starting[MAX_PATH + 32] = L""; std::atomic<int> count{0}; std::atomic<uintptr_t> seen[24] = {}; std::atomic<bool> startOver{false}; std::atomic<ULONGLONG> hit{0}; HANDLE hold = INVALID_HANDLE_VALUE; DWORD busy = TLS_OUT_OF_INDEXES; std::atomic<bool> full{false}; };
 inline State& state() { static State s; return s; }

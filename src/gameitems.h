@@ -7,6 +7,7 @@ struct GameItem {
     enum Kind { WEAPON, TOOL, WORN, OTHER };
     std::string id, label, scene, object, reference; int price = 0, damage = 0, blast = 0; std::set<std::string> flags;
     std::vector<std::string> block;  // its lines in the game's file, for making variants
+    std::string package;             // where the extra content it belongs to is, or empty
     int kind = OTHER;
     bool gear() const { return kind == WEAPON || kind == TOOL; }
 };
@@ -22,6 +23,22 @@ inline std::string slashes(std::string p) { for (char& c : p) if (c == '/') c = 
 struct GameItems {
     std::vector<GameItem> all; std::vector<std::string> folders; std::string main;  // main: the file that lists the rest
     const GameItem* find(const std::string& id) const { for (auto& i : all) if (same(i.id, id)) return &i; return nullptr; }
+
+    // A new item that is used exactly like an existing one: its lines, with what it builds on written out, and its own name, model
+    // and picture. Only the mod's own chest loot hands it out.
+    std::string variant(const GameItem& like, const std::string& type, const std::string& scene, const std::string& object, const std::string& label, const std::string& icon, int price) const {
+        std::vector<const GameItem*> from{&like}; while (from.size() < 8 && !from.back()->reference.empty()) { const GameItem* b = find(from.back()->reference); if (!b || std::find(from.begin(), from.end(), b) != from.end()) break; from.push_back(b); }
+        std::string o = "item_type " + type + "\r\n{\r\n";
+        for (size_t i = from.size(); i--;) { int level = 0; for (size_t k = 1; k < from[i]->block.size(); k++) {
+            const std::string l = noComment(from[i]->block[k]); if (l.empty()) continue;
+            if (l == "{" && !level) { level++; continue; } if (l == "}" && level == 1) break;
+            for (char c : l) level += c == '{' ? 1 : c == '}' ? -1 : 0;
+            const auto w = words(l); const std::string key = w.empty() ? "" : upper(w[0]), all = upper(l); bool mine = key.empty(); for (const char* x : {"REFERENCE", "OBJ", "SCN", "SCN_PATH", "TXT_FILE", "NAME", "ICON", "ALIAS", "PRICE", "ENTITLEMENTID", "FIRST_PERSON_ITEM_TYPE"}) mine = mine || key == x;
+            for (const char* x : {"ITEMCANBECOLLECTED", "ITEMDEFAULTCOLLECTED", "GOLDBRICKSUNLOCKITEM", "DONT_SHOW_ITEM_INVENTORY", "DONTCOLLECTITEMFROMCHESTS"}) mine = mine || all.find(x) != all.npos;
+            if (!mine) o += "\t" + l + "\r\n";
+        } }
+        return o + "\tobj " + object + "\r\n\tscn \"" + scene + "\"\r\n\tname \"" + label + "\"\r\n\tprice " + std::to_string(price) + "\r\n" + (icon.empty() ? "" : "\ticon \"" + icon + "\"\r\n") + "\tItemAbility Always \"ItemCanBeCollected\"\r\n\tItemAbility Always \"DontCollectItemFromChests\"\r\n}\r\n";
+    }
 
     static int kindOf(const GameItem& i) {
         const std::string n = "_" + upper(i.id) + "_" + upper(i.object) + "_" + upper(i.label) + "_"; auto any = [&](std::initializer_list<const char*> l) { for (const char* k : l) if (n.find(k) != n.npos) return true; return false; };
@@ -41,7 +58,7 @@ struct GameItems {
             for (char c : l) if (c == '{') level++; else if (c == '}') { if (--level <= 0) { level = 0; if (named) { all.push_back(now); now = {}; named = false; } } }
             auto w = words(l); if (w.empty()) continue;
             std::string k = upper(w[0]); auto text = [&] { return w.size() > 1 ? w[1] : std::string(); };
-            if (k == "ITEM_TYPE") { now = {}; now.id = text(); named = !now.id.empty(); level = l.find('{') != l.npos ? 1 : 0; now.block = {raw}; continue; }
+            if (k == "ITEM_TYPE") { now = {}; now.id = text(); now.package = package; named = !now.id.empty(); level = l.find('{') != l.npos ? 1 : 0; now.block = {raw}; continue; }
             if (k == "TXT_FILE" && !named) { std::string p = slashes(text()); for (auto& at : {package + p, p}) if (f.has(at)) { read(f, at, package, done, depth + 1); break; } continue; }
             if (k == "SCN_PATH") { std::string p = slashes(text()); if (!p.empty() && p.back() != '\\') p += '\\'; for (auto& at : {package + p, p}) if (std::find(folders.begin(), folders.end(), at) == folders.end()) folders.push_back(at); continue; }
             if (!named || k[0] == '{' || k[0] == '}') continue;

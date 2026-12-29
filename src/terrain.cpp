@@ -6,7 +6,7 @@
 // making the world, flowing lava and other players' work aren't counted.
 //
 // The places below belong to the last Steam version of the game. If the code there is different, nothing is touched.
-#include "ingame.h"
+#include "patch.h"
 #include <map>
 #include <unordered_map>
 
@@ -133,13 +133,11 @@ static void* hkJob(void* job, void* palette, void* params) {
 }
 
 // --- Putting the hooks in ----------------------------------------------------------------------------------------------------
-// Each function starts with at least 14 bytes that work anywhere. They move to a copy, and a jump takes their place.
-struct Hook { uint32_t at; std::vector<uint8_t> start; void* mine; void** original; };
 bool active() { return g_active; }
 void install() {
     static std::atomic<bool> done; if (done.exchange(true)) return;
-    HMODULE exe = GetModuleHandleW(nullptr); g_base = (uint8_t*)exe; if (void* image = (void*)GetProcAddress(exe, "SurvivalTestImage")) g_base = *(uint8_t**)image;  // only tests/fake_game.cpp has one
-    const Hook hooks[] = {
+    g_base = patch::gameBase();
+    const std::vector<patch::Hook> hooks = {
         {0x11008C0, {0x4C, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89, 0x54, 0x24, 0x10, 0x48, 0x89, 0x4C, 0x24, 0x08}, (void*)hkWrite, (void**)&g_write},
         {0x10EA2A0, {0x48, 0x8B, 0xC4, 0x55, 0x48, 0x8D, 0x68, 0xA1, 0x48, 0x81, 0xEC, 0xD0, 0, 0, 0}, (void*)hkPerform, (void**)&g_perform},
         {0x1165AC0, {0x48, 0x8B, 0xC4, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40}, (void*)hkAdd, (void**)&g_add},
@@ -147,12 +145,6 @@ void install() {
         {0x1161D10, {0x48, 0x8B, 0xC4, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40}, (void*)hkQueued, (void**)&g_queued},
         {0x11F9310, {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x48, 0x08, 0x56, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57}, (void*)hkJob, (void**)&g_job},
     };
-    for (auto& h : hooks) { uint8_t have[32]; SIZE_T n = 0; if (!ReadProcessMemory(GetCurrentProcess(), g_base + h.at, have, h.start.size(), &n) || n != h.start.size() || memcmp(have, h.start.data(), n)) { logLine("terrain code not found at %x: bricks can't be counted in this game version", unsigned(h.at)); return; } }
-    uint8_t* copy = (uint8_t*)VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE); if (!copy) return;
-    auto jump = [](uint8_t* at, const void* to) { const uint8_t op[6] = {0xFF, 0x25, 0, 0, 0, 0}; memcpy(at, op, 6); memcpy(at + 6, &to, 8); };
-    for (auto& h : hooks) { *h.original = copy; memcpy(copy, h.start.data(), h.start.size()); jump(copy + h.start.size(), g_base + h.at + h.start.size()); copy += 64; }
-    FlushInstructionCache(GetCurrentProcess(), nullptr, 0); int in = 0;
-    for (auto& h : hooks) { DWORD old; uint8_t* at = g_base + h.at; if (!VirtualProtect(at, 14, PAGE_EXECUTE_READWRITE, &old)) break; jump(at, h.mine); VirtualProtect(at, 14, old, &old); FlushInstructionCache(GetCurrentProcess(), at, 14); in++; }
-    g_active = in == int(std::size(hooks)); logLine("terrain hooks: %d of %zu in place", in, std::size(hooks));
+    g_active = patch::put(g_base, hooks, "terrain");
 }
 }  // namespace terrain

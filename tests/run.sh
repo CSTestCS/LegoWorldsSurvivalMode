@@ -14,10 +14,10 @@ $WINE wineboot -i >/dev/null 2>&1
 run() {
     local mode=$1 d="$T/LEGO® Worlds $1"; mkdir -p "$d/SurvivalMode"
     cp build/d3d11.dll build/LEGO_Worlds_DX11.exe "$d/"; [ "$mode" != normal ] || cp build/dinput8.dll "$d/"
-    printf 'enabled 1\nstarter 1\nitem helmet wood 30\nitem chestplate wood 40\nitem leggings wood 35\nitem sword wood 40\nequipped 0 1 2 3\n' > "$d/SurvivalMode/save.txt"
+    printf 'enabled 1\nversion 2\ncells Stone 4800\nitem custom_helmet VariedColWood 58 1\nitem custom_chest VariedColWood 79 2\nitem custom_legs VariedColWood 69 3\nitem custom_sword VariedColWood 40 4\nitem custom_helmet Lava 90 8\nequipped 0 1 2 3\n' > "$d/SurvivalMode/save.txt"
     (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe "$mode") || return 1
     cat "$d/SurvivalMode/log.txt"
-    [ "$mode" != normal ] || { grep -Eq 'item sword VariedColWood (3[0-2]|[12][0-9])$' "$d/SurvivalMode/save.txt" && grep -q 'cells Stone 4920$' "$d/SurvivalMode/save.txt"; } || { echo "FAIL: save"; return 1; }
+    [ "$mode" != normal ] || { grep -Eq 'item custom_sword VariedColWood (3[0-2]|[12][0-9]) 4$' "$d/SurvivalMode/save.txt" && grep -q 'cells Stone 4920$' "$d/SurvivalMode/save.txt"; } || { echo "FAIL: save"; return 1; }
 }
 run normal > "$T/1" 2>&1 & A=$!
 run unknown-version > "$T/2" 2>&1 & B=$!
@@ -30,7 +30,7 @@ loader > "$T/5" 2>&1 & C=$!
 crash() {  # a game that keeps crashing at the start gets less of the mod each time, until it is only watching
     local d="$T/crash" m="$T/crash/SurvivalMode"; mkdir -p "$m"; cp build/d3d11.dll build/LEGO_Worlds_DX11.exe "$d/"; printf '12345678LWSM' > "$d/PATCH0.DAT"; printf '12345678xxxx' > "$d/PATCH.DAT"
     (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe crash); grep -q 'error C0000005 at LEGO_Worlds_DX11.exe+.*writing 30' "$m/crash.txt" && [ -f "$m/starting.txt" ] || { echo "FAIL: crash not written down"; return 1; }
-    (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe crash); grep -q "armor doesn't bend" "$m/log.txt" && [ -f "$d/PATCH0.DAT" ] && [ -s "$m/crash_before.txt" ] || { echo "FAIL: second start"; return 1; }
+    (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe crash); grep -q "armor isn't shown" "$m/log.txt" && [ -f "$d/PATCH0.DAT" ] && [ -s "$m/crash_before.txt" ] || { echo "FAIL: second start"; return 1; }
     (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe loading) || return 1
     grep -q 'are off' "$m/log.txt" && ! grep -q 'hooks' "$m/log.txt" && [ ! -f "$d/PATCH0.DAT" ] && [ -f "$m/content.off" ] && [ -f "$d/PATCH.DAT" ] && [ ! -f "$m/starting.txt" ] || { echo "FAIL: third start"; cat "$m/log.txt"; return 1; }
 }

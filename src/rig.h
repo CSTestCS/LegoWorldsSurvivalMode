@@ -256,8 +256,10 @@ struct Solved { std::vector<M34> pose; std::vector<bool> have; int now = 0, need
 
 class Poses {
     const Skeleton* s_ = nullptr; std::vector<Drawn> seen_; size_t next_ = 0; static constexpr size_t kMost = 3000;
+public:
     // Where bone b of a drawn piece is, or false if it doesn't have it.
     static bool bone(const Drawn& d, int b, M34& m) { if (d.draw->hung >= 0) { if (d.draw->hung != b) return false; m = moved(d.draw->spot * -1); return true; } for (size_t i = 0; i < d.draw->bones.size() && i < d.bones.size(); i++) if (d.draw->bones[i] == b) { m = d.bones[i]; return true; } return false; }
+private:
     P3 pos(int b) const { return s_->bones[size_t(b)].pos; }
 
     void solveFrame(uint32_t frame, int anchor, P3 spot, const M34& hung, const std::vector<int>& need, std::vector<M34>& pose, std::vector<bool>& have, double& off) const {

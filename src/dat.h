@@ -308,11 +308,13 @@ public:
         memcpy(&out[8], tag.data(), tag.size());
 
         struct Rec { std::string path; uint32_t crc, size; uint64_t off; };
-        std::vector<Rec> recs;
+        std::vector<Rec> recs; std::map<std::string, uint64_t> at; std::map<std::pair<uint64_t, size_t>, std::string> first;
         for (auto& f : files_) {
-            uint32_t n = uint32_t(f.second.size());
+            uint32_t n = uint32_t(f.second.size()); uint64_t sum = 0xcbf29ce484222325ull; for (uint8_t c : f.second) sum = (sum ^ c) * 0x100000001b3ull;
+            // Files that are the same to the last byte share their place. New models all come with the same shaders.
+            if (auto it = first.find({sum, f.second.size()}); n && it != first.end() && files_.at(it->second) == f.second) { recs.push_back({f.first, hashPath(f.first), n, at[it->second]}); continue; }
             le(out, n); le(out, 0); le(out, n); le(out, 0); le(out, 0); le(out, 0);
-            recs.push_back({f.first, hashPath(f.first), n, out.size()});
+            recs.push_back({f.first, hashPath(f.first), n, out.size()}); at[f.first] = out.size(); first[{sum, f.second.size()}] = f.first;
             out.insert(out.end(), f.second.begin(), f.second.end());
             if (out.size() > 0x7fffffff) throw std::runtime_error("mod archive is too large");
         }

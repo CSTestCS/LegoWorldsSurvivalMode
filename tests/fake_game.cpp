@@ -10,7 +10,8 @@
 #include <d3dcompiler.h>
 #include "../src/models.h"
 #include "../src/rig.h"
-#include "fake_terrain.h"
+#include "../src/rules.h"
+#include "fake_items.h"
 #include "fake_overlay.h"
 
 static char bigData[0x2C00000];  // makes the published pointer offsets land inside this program
@@ -45,7 +46,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x3B\xDF", 2)) memcpy(p + i, "\x39\xFB", 2);
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x48\x89\x7B\x30\x48\x89\x7B\x28", 8)) memcpy(p + i, "\x48\x89\x7B\x28\x48\x89\x7B\x30", 8);
     }
-    fake::build(); if (unknownVersion) fake::image[0x1161D10 + 5] ^= 1;
+    fake::build(); fake::buildItems(); if (unknownVersion) { fake::image[0x1161D10 + 5] ^= 1; fake::image[0x1390840 + 12] ^= 1; }
     if (!ownWay) fake::image[0xA9670 + 10] ^= 1;
     uint8_t* before = (uint8_t*)malloc(0x1200000); memcpy(before, fake::image, 0x1200000);
     // What Forge leaves in the SurvivalMode folder: a new shape for the helmet and the menu pictures of this "game".
@@ -53,11 +54,16 @@ int main(int argc, char** argv) {
     auto quad = [](float x0, float x1) { gsc::Mesh m; for (int i = 0; i < 4; i++) m.verts.push_back({{i & 1 ? x1 : x0, i & 2 ? .9f : .5f, 0}, {0, 0, 1}, float(i & 1), float(i >> 1)}); m.idx = {0, 1, 2, 2, 1, 3}; return m; };
     models::Mesh native = models::pack(quad(-.9f, -.5f), streams), swapped = models::pack(quad(.5f, .9f), streams);
     tex::Image grey; grey.w = grey.h = 64; grey.px.assign(64 * 64 * 4, 200); tex::Image pic = grey; for (size_t i = 0; i < pic.px.size(); i++) pic.px[i] = uint8_t(i * 7);
-    uint8_t mk[16]; models::mark(models::HEAD, mk); tex::Bytes armorDds = tex::encodeDds(grey, false, mk), picDds = tex::encodeDds(pic, false);
-    CreateDirectoryW(L"SurvivalMode\\models", nullptr); sm::writeFile("SurvivalMode/models/helmet.helmet.mesh", models::toFile(swapped));
+    uint8_t mk[16]; models::mark(7, mk); tex::Bytes armorDds = tex::encodeDds(grey, false, mk), picDds = tex::encodeDds(pic, false);
+    CreateDirectoryW(L"SurvivalMode\\models", nullptr); CreateDirectoryW(L"SurvivalMode\\items", nullptr);
+    for (const char* f : {"custom_helmet.helmet", "custom_helmet.item", "custom_sword.weapon"}) sm::writeFile(std::string("SurvivalMode/models/") + f + ".mesh", models::toFile(swapped));
+    { struct { const char *id, *name; int slot, power, lasts; } made[] = {{"helmet", "Helmet", sm::HEAD, 12, 120}, {"chest", "Chestplate", sm::TORSO, 20, 320}, {"legs", "Leggings", sm::LEGS, 14, 280}, {"sword", "Sword", sm::WEAPON, 50, 80}, {"secret", "Secret", sm::WEAPON, 60, 80}};
+      for (auto& m : made) { sm::ItemDef d; d.name = m.name; d.slot = m.slot; d.power = m.power; d.durability = m.lasts; sm::writeFile(std::string("SurvivalMode/items/") + m.id + ".txt", sm::itemToText(d)); } }
+    sm::writeFile("SurvivalMode/standins.txt", "item 1 LWSM_helm_0 custom_helmet\nitem 2 LWSM_chest_0 custom_chest\nitem 3 LWSM_legs_0 custom_legs\nitem 4 LWSM_sword_0 custom_sword\nitem 5 LWSM_sword_1 custom_sword\nitem 6 LWSM_secret_0 custom_secret\nlook 7 VariedColWood custom_helmet 0\nitem 8 LWSM_helm_1 custom_helmet\n");
+    sm::writeFile("SurvivalMode/owners.txt", "custom_secret LWSM_kai\n");
     {   // the helmet bends: all of it follows the second bone of this "body"
         rig::Skeleton k; k.bones = {{"Root", -1, {}}, {"Head", 0, {}}, {"Tip", 1, {.7, .7, 0}}}; k.draws = {{3, 3, 0, {1, 2}, -1, {}}}; sm::writeFile("SurvivalMode/models/body.rig", rig::toText(k));
-        rig::Rigged r; r.anchor = 1; r.pos = {0, 0, 6}; r.normal = {1, 0, 8}; for (auto& v : quad(.5f, .9f).verts) { r.rest.push_back({v.p.x, v.p.y, v.p.z, 0, 0, 1}); rig::Weight w; w.bone[0] = 2; w.w[0] = 1; r.weights.push_back(w); } sm::writeFile("SurvivalMode/models/helmet.helmet.bend", rig::toFile(r));
+        rig::Rigged r; r.anchor = 1; r.pos = {0, 0, 6}; r.normal = {1, 0, 8}; for (auto& v : quad(.5f, .9f).verts) { r.rest.push_back({v.p.x, v.p.y, v.p.z, 0, 0, 1}); rig::Weight w; w.bone[0] = 2; w.w[0] = 1; r.weights.push_back(w); } sm::writeFile("SurvivalMode/models/custom_helmet.helmet.bend", rig::toFile(r));
     }
     { char line[80]; snprintf(line, sizeof line, "%llx icon_brickbybrick\n", (unsigned long long)models::fingerprint(64, 64, &picDds[128])); sm::writeFile("SurvivalMode/pictures.txt", line); }
     WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.lpszClassName = L"fake"; RegisterClassW(&wc);
@@ -148,7 +154,7 @@ int main(int argc, char** argv) {
     }
     if (crashes) { SetUnhandledExceptionFilter([](EXCEPTION_POINTERS*) -> LONG { TerminateProcess(GetCurrentProcess(), 3); return 0; }); volatile uintptr_t nowhere = 0x30; *(volatile int*)nowhere = 1; }
 
-    static Health player, enemy, other, marked;
+    static Health enemy, other, marked; Health& player = *(Health*)(fake::who + 0xAD0);
     player.hp() = 12; enemy.hp() = 100; other.hp() = 50;
     struct Counter { char pad[0x20]; int state; int pad2; int64_t shown, real; } studs{}, bricks{};
     // Build the published pointer paths.
@@ -172,6 +178,37 @@ int main(int argc, char** argv) {
         useDeferred = viaUpdate = false; shift = -1.4f; frame(1); CHECK(brown(left) == false && sky(right) && sky(below)); shift = 0; armorPass = false; shadowPass = true; frame(1); CHECK(sky(right) && below[0] < 5 && below[2] < 5); shadowPass = false; armorPass = true;
         bending = false; frame(2); CHECK(sky(below) && brown(right));  // no body in sight: the model as it is
     }
+    // The game's way of drawing: a first pass that writes color, direction and surface, with the light in named buffers.
+    auto worn = [&](auto&& wait) {
+        const char lit[] = "cbuffer g_CameraVS_CB:register(b0){float4 cam[14];};cbuffer g_InstanceVS_CB:register(b3){row_major float4x4 w;};cbuffer g_SkinningVS_CB:register(b5){float4 b[156];};cbuffer g_LightsVS_CB:register(b6){float4 l[7];};cbuffer g_MiscGroup1VS_Frequent_CB:register(b7){float4 m[4];};"
+            "cbuffer g_MaterialPS_CB:register(b0){float4 mat[29];};cbuffer g_LightsPS_CB:register(b1){float4 sun[5];};cbuffer g_MiscGroupPS_CB:register(b2){float4 eye[18];};TextureCube sceneEnvmap_samplerCube:register(t3);SamplerState s:register(s0);"
+            "struct V{float4 p:SV_Position;float3 c:C;};V body(float4 p:P,float2 u:U){V o;float4 a=float4(p.xyz,1);float4 q=mul(float4(dot(a,b[0]),dot(a,b[1]),dot(a,b[2]),1),w);o.p=q.x*cam[0]+q.y*cam[1]+cam[3];o.c=max(0,l[6].xyz)*m[1].xyz;return o;}"
+            "struct O{float4 a:SV_Target0,b:SV_Target1,c:SV_Target2;};O first(V v){O o;o.a=float4(v.c*sun[0].xyz*eye[5].y*mat[0].x+sceneEnvmap_samplerCube.SampleLevel(s,float3(0,1,0),0).rgb*.001,1);o.b=0;o.c=.5;return o;}";
+        ID3D11VertexShader* bodyVs = nullptr; ID3D11PixelShader* firstPs = nullptr; { ID3DBlob *a = nullptr, *b = nullptr, *why = nullptr; D3DCompile(lit, sizeof lit - 1, nullptr, nullptr, nullptr, "body", "vs_4_0", 0, 0, &a, &why); D3DCompile(lit, sizeof lit - 1, nullptr, nullptr, nullptr, "first", "ps_4_0", 0, 0, &b, &why); if (!a || !b) { printf("%s\n", why ? (char*)why->GetBufferPointer() : "?"); failed++; return; } dev->CreateVertexShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &bodyVs); dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &firstPs); }
+        ID3D11Texture2D *tex[3], *read; ID3D11RenderTargetView* to[3]; { D3D11_TEXTURE2D_DESC d{64, 64, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0}; for (int i = 0; i < 3; i++) { dev->CreateTexture2D(&d, nullptr, &tex[i]); dev->CreateRenderTargetView(tex[i], nullptr, &to[i]); } d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; dev->CreateTexture2D(&d, nullptr, &read); }
+        float cam[56] = {}, sh[28] = {}, misc[16] = {}, mat[116] = {}, sun[20] = {}, eye[72] = {}, place[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, bones[624] = {}; for (int b = 0; b < 52; b++) for (int i = 0; i < 3; i++) bones[b * 12 + i * 5] = 1;
+        cam[0] = cam[5] = 1; cam[14] = .5f; cam[15] = 1; cam[16] = cam[21] = cam[26] = 1; cam[30] = -3; for (int i = 0; i < 3; i++) { sh[i * 4 + 3] = .4f; misc[4 + i] = 1; sun[i] = .6f; eye[8 + i * 5] = 1; } sun[10] = 1; sun[19] = 1; eye[21] = 1; mat[0] = 1; mat[16] = .8f; mat[24] = 40; mat[26] = .4f; mat[27] = 1; mat[45] = .04f; misc[7] = 1;
+        ID3D11Buffer *vcb[8] = {}, *pcb[3]; auto cb = [&](const float* p, size_t n) { return buffer(p, n, D3D11_BIND_CONSTANT_BUFFER); }; vcb[0] = cb(cam, 224); vcb[3] = numbers[1][0]; vcb[5] = numbers[1][1]; vcb[6] = cb(sh, 112); vcb[7] = cb(misc, 64); pcb[0] = cb(mat, 464); pcb[1] = cb(sun, 80); pcb[2] = cb(eye, 288);
+        struct Spot { float light = 0; int c[4] = {}; }; ID3D11PixelShader* pass = firstPs; float away = 0;
+        auto draw = [&] {
+            const float none[4] = {}; for (auto* t : to) ctx->ClearRenderTargetView(t, none); D3D11_VIEWPORT vp{0, 0, 64, 64, 0, 1}; const UINT st[2] = {8, 12}, of[2] = {0, 0}; ID3D11ShaderResourceView* nothing[8] = {}; ctx->PSSetShaderResources(0, 8, nothing);
+            ctx->OMSetRenderTargets(3, to, nullptr); ctx->RSSetViewports(1, &vp); ctx->RSSetState(rs); ctx->IASetInputLayout(lay); ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST); ctx->IASetVertexBuffers(0, 2, vbs, st, of); ctx->IASetIndexBuffer(ibuf, DXGI_FORMAT_R16_UINT, 0);
+            ctx->VSSetShader(bodyVs, nullptr, 0); ctx->PSSetShader(pass, nullptr, 0); ctx->VSSetConstantBuffers(0, 8, vcb); ctx->PSSetConstantBuffers(0, 3, pcb); ctx->PSSetSamplers(0, 1, &smp); ctx->UpdateSubresource(numbers[1][1], 0, nullptr, bones, 0, 0);
+            place[12] = -1.4f; ctx->UpdateSubresource(numbers[1][0], 0, nullptr, place, 0, 0); ctx->DrawIndexed(3, 3, 0); place[12] = away; ctx->UpdateSubresource(numbers[1][0], 0, nullptr, place, 0, 0); ctx->DrawIndexed(3, 3, 0);  // someone nearby, then the player
+            ID3D11VertexShader* v; ID3D11PixelShader* p; ID3D11Buffer *b[8], *q[3], *x[2]; ID3D11InputLayout* l; UINT a1[2], a2[2]; ctx->VSGetShader(&v, nullptr, nullptr); ctx->PSGetShader(&p, nullptr, nullptr); ctx->VSGetConstantBuffers(0, 8, b); ctx->PSGetConstantBuffers(0, 3, q); ctx->IAGetInputLayout(&l); ctx->IAGetVertexBuffers(0, 2, x, a1, a2);
+            CHECK(v == bodyVs && p == pass && l == lay && !memcmp(b, vcb, sizeof b) && !memcmp(q, pcb, sizeof q) && x[0] == vbs[0] && x[1] == vbs[1] && a1[1] == 12); for (IUnknown* k : std::initializer_list<IUnknown*>{v, p, l, b[0], b[3], b[5], b[6], b[7], q[0], q[1], q[2], x[0], x[1]}) if (k) k->Release();
+            ctx->OMSetRenderTargets(1, &rtv, nullptr); };
+        auto look = [&](int x) { Spot s; for (int t : {0, 2}) { ctx->CopyResource(read, tex[t]); D3D11_MAPPED_SUBRESOURCE m; ctx->Map(read, 0, D3D11_MAP_READ, 0, &m); const uint8_t* p = (uint8_t*)m.pData + 9 * m.RowPitch + x * 4; if (!t) { float k = p[3] * .0221837424f; s.light = p[0] / 255.f * k * k; } else for (int i = 0; i < 4; i++) s.c[i] = p[i]; ctx->Unmap(read, 0); } return s; };
+        auto until = [&](auto&& f) { return wait(120, [&] { draw(); return f(); }); };
+        CHECK(until([&] { return look(54).c[3] == 192; })); const Spot wood = look(54), other = look(9); CHECK(wood.c[0] > wood.c[1] && wood.c[1] > wood.c[2] && wood.light > .01f && wood.light < .6f && other.c[3] != 192);  // brown and lit, on the player and nobody else
+        CHECK(until([] { return !fake::hat.mask; }) && fake::cape.mask == 0x0F && !fake::handles);                                 // no hat under a helmet. The chestplate has no model here, so the cape stays
+        fake::pick("LWSM_helm_1"); CHECK(until([&] { return look(54).c[3] == 64; })); const Spot lava = look(54); printf("wood %.3f (%d %d %d), lava %.3f (%d %d %d)\n", wood.light, wood.c[0], wood.c[1], wood.c[2], lava.light, lava.c[0], lava.c[1], lava.c[2]); CHECK(lava.light > 1 && lava.c[0] > 200 && lava.c[2] < 80);  // gives off light
+        { std::set<int> seen; for (int i = 0; i < 12; i++) { until([] { return true; }); Sleep(120); seen.insert(look(54).c[1]); } CHECK(seen.size() > 3); }                                   // and flows
+        pass = psh; draw(); CHECK(!look(54).c[3]); pass = nullptr; draw(); pass = firstPs;                                          // not in the passes that add light
+        fake::pick("LWSM_helm_1"); CHECK(until([&] { return !look(54).c[3]; })); CHECK(wait(200, [] { return fake::hat.mask == 0xFF; }));
+        fake::pick("LWSM_helm_0"); away = 1; CHECK(wait(5, [] { return false; }) == false); draw(); CHECK(!look(54).c[3]); away = 0;   // that body isn't where the player is
+        const std::string l = sm::readFile("SurvivalMode/log.txt"); CHECK(l.find("with the game's light: solid") != l.npos && l.find("the material shaders are ready") != l.npos);
+    };
     // Nothing is identified yet: other objects must be left alone even though a weapon is equipped.
     other.set(48); CHECK(other.hp() == 48);
     if (!unknownVersion) {  // recognised by the marker value alone
@@ -179,16 +216,26 @@ int main(int argc, char** argv) {
         int left = 0; for (int i = 0; i < 4; i++) { marked.hp() = 6; marked.set(5); left += marked.hp(); }
         CHECK(left == 20 || left == 21);
     }
-    path(0x2AB3750, {0x278, 0x8, 0x128, 0x78, 0x50, 0x8, 0xB18}, player.data + 0x48);
+    path(0x2AB3750, {0x278, 0x8, 0x128, 0x78, 0x50, 0x8, 0xB18}, player.data + 0x48); memcpy(fake::image + 0x2AB3750, base + 0x2AB3750, 8);
     if (unknownVersion) {
         player.set(11); CHECK(player.hp() == 11); game_setStuds(&studs, 50); CHECK(studs.real == 50 && studs.shown == 50);
         CHECK(!memcmp(before, fake::image, 0x1200000)); fake::end();
         frame(5); printf(failed ? "%d FAILED\n" : "unknown version: game untouched, no crash\n", failed); return failed;
     }
+    // The game's own backpack, chests and characters. Nothing happens until the player has been there for a while.
+    auto log = [] { return sm::readFile("SurvivalMode/log.txt"); }; auto wait = [&](int most, auto&& until) { for (int i = 0; i < most; i++) { CHECK(fake::step() == 42); frame(1); if (until()) return true; } return false; };
+    CHECK(wait(20, [] { return true; }) && fake::label("LWSM_helm_0").empty()); CHECK(wait(900, [] { return fake::have("LWSM_helm_0") == 2; }));
+    CHECK(fake::label("LWSM_helm_0") == "Wood Helmet" && fake::label("LWSM_helm_1") == "Lava Helmet" && fake::have("LWSM_helm_1") == 2 && fake::have("LWSM_sword_0") == 2 && fake::visible("LWSM_sword_0") && fake::label("LWSM_sword_0") == "Wood Sword");
+    CHECK(!fake::have("LWSM_sword_1") && !fake::visible("LWSM_sword_1") && !fake::visible("LWSM_secret_0") && fake::have("Apple") == 2 && fake::visible("Apple") && fake::visible("Sword"));  // what the player doesn't own is out of sight, and the game's own things are left alone
+    enemy.hp() = 100; for (int i = 0; i < 8; i++) enemy.set(enemy.hp() - 1); CHECK(enemy.hp() == 92);  // empty hands
+    fake::pick("LWSM_sword_0"); CHECK(fake::inHand() == "LWSM_sword_0"); wait(60, [] { return false; });
+    fake::pick("LWSM_helm_0"); player.hp() = 12; { int lost = 0; for (int i = 0; i < 12; i++) { player.hp() = 12; player.set(11); lost += 12 - player.hp(); } CHECK(lost == 9 || lost == 10); if (failed) printf("lost %d\n", lost); }  // off: 17% less instead of 23%
+    fake::pick("LWSM_helm_0"); CHECK(fake::inHand() == "LWSM_sword_0" && log().find("backpack is in use: 7 of 7 items there, 0 of 1 characters") != std::string::npos);
+    if (!interactive) worn(wait);
     // The save file for this run starts with survival on and the Wood set: 23% protection, +25% damage.
     int lost = 0; notified = 0;
     for (int i = 0; i < 36; i++) { player.hp() = 12; player.set(11); lost += 12 - player.hp(); }
-    CHECK(lost == 27 || lost == 28); CHECK(notified > 0);
+    CHECK(lost == 27 || lost == 28); if (failed) printf("lost %d\n", lost); CHECK(notified > 0);
     player.hp() = 12; player.set(0); CHECK(player.hp() == 0);
     player.set(12); CHECK(player.hp() == 12);
     enemy.hp() = 100; for (int i = 0; i < 8; i++) enemy.set(enemy.hp() - 1); CHECK(enemy.hp() == 90);
@@ -227,9 +274,17 @@ int main(int argc, char** argv) {
         auto jump = [&] { keybd_event(VK_SPACE, 0, 0, 0); frame(2); bool seen = async(VK_SPACE); keybd_event(VK_SPACE, 0, KEYEVENTF_KEYUP, 0); frame(2); return seen; };
         CHECK(jump()); CHECK(!jump()); Sleep(950); CHECK(jump());                                 // one jump, no take-off
         showPicture = false; frame(20); CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON));
-        // Wear the helmet out: it disappears from the character.
+        // What a character always has on doesn't wear out. The player's helmet does, and is gone from the backpack.
         for (int i = 0; i < 40; i++) { player.hp() = 12; player.set(11); }
-        frame(3); CHECK(sky(left) && sky(right)); armorPass = false; shadowPass = true; frame(1); CHECK(sky(left) && sky(right));
+        frame(3); CHECK(sky(left) && brown(right)); CHECK(wait(60, [] { return !fake::have("LWSM_helm_0"); }) && !fake::visible("LWSM_helm_0"));
+        // Chests: gear among other things, never what belongs to someone who hasn't been unlocked.
+        auto openAll = [&](const char* want) { std::set<std::string> got; for (int i = 0; i < 400; i++) got.insert(fake::open()); CHECK(got.count("Apple") && !got.count("LWSM_helm_1")); return got.count(want) > 0; };
+        CHECK(!openAll("LWSM_secret_0")); CHECK(openAll("LWSM_sword_1") && fake::visible("LWSM_sword_1")); wait(60, [] { return false; }); CHECK(!fake::have("LWSM_sword_1"));  // seen in the chest, not picked up yet
+        fake::owned["LWSM_sword_1"] = {"LWSM_sword_1", 3}; wait(60, [] { return false; }); frame(130); CHECK(sm::readFile("SurvivalMode/save.txt").find("item custom_sword") != sm::readFile("SurvivalMode/save.txt").rfind("item custom_sword") && fake::have("LWSM_sword_1"));
+        fake::people["LWSM_kai"].state = 2; wait(60, [] { return false; }); CHECK(openAll("LWSM_secret_0")); fake::chest = "Sword"; CHECK(fake::open() != ""); fake::chest = "";
+        fake::first = nullptr; memset(fake::bag, 0, sizeof fake::bag); fake::pick("LWSM_sword_1"); CHECK(fake::inHand() == "LWSM_sword_1");
+        // One of the game's functions fails: the game goes on without this part.
+        fake::broken = true; wait(60, [] { return false; }); CHECK(log().find("The backpack failed") != std::string::npos); fake::chest = "Apple"; CHECK(fake::open() == "Apple" && fake::step() == 42);
     }
     fake::end(); frame(interactive ? 1 : 130);  // long enough for the once-a-second save
     if (interactive) { static fake::Column hill; std::vector<uint8_t> v(4096, fake::AIR); std::fill(v.begin(), v.begin() + 900, uint8_t(fake::STONE)); fake::store(hill, v); fake::direct(0x1070290, {{&hill, 300, 600, fake::AIR}}); }

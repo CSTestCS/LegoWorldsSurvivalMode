@@ -20,6 +20,8 @@ struct Material {
     float power, durability, price;  // multiply protection / damage / speed, durability, and price
     Bonus bonus; int amount;         // seconds per point mended, or a percentage
     std::vector<int> biomes{};
+    // How the game itself draws it (CellTypes.txt): bricks blend between two colors, and may glow, shine like metal, flow or be see-through.
+    float rgb2[3] = {}, alpha = 1; bool glows = false, metal = false, flows = false, exact = false;  // exact: read from the game's files
     int has(Bonus b) const { return bonus == b ? amount : 0; }
 };
 inline std::string effectText(const Material& m) {
@@ -34,9 +36,19 @@ inline std::string effectText(const Material& m) {
     }
 }
 
+// Until the game's own numbers are known: two shades of the color, and the effects that go with the kind of material.
+inline void guessLook(Material& m) {
+    const float by = m.look == PLASTIC || m.look == METAL || m.look == GOLDEN || m.look == CLEAR || m.look == NEON ? 1.f : .8f; for (int k = 0; k < 3; k++) m.rgb2[k] = m.rgb[k] * by;
+    m.glows = m.look == MOLTEN || m.look == NEON; m.metal = m.look == METAL || m.look == GOLDEN; m.flows = m.id == "Lava" || m.look == LIQUID; if (m.id == "Lava") { m.rgb2[0] = 1; m.rgb2[1] = .72f; m.rgb2[2] = .12f; }
+}
+// How strongly it gives off light of its own. Flowing lava is the brightest thing the game has.
+inline float glowOf(const Material& m) { return !m.glows ? 0.f : m.look == MOLTEN && m.flows ? 3.f : m.look == MOLTEN ? 1.6f : 1.8f; }
+inline float metalOf(const Material& m) { return m.metal ? 1.f : 0.f; }
+inline float shineOf(const Material& m) { return m.metal ? .9f : m.look == GEM || m.look == ICY || m.look == LIQUID || m.look == CLEAR ? .8f : m.look == PLASTIC || m.look == NEON ? .5f : .3f; }
+
 inline std::vector<Material> defaultMaterials() {
     std::vector<Material> v;
-    auto m = [&](const char* id, const char* name, uint32_t c, Look l, float power, float dur, float price, Bonus b, int amount) { v.push_back({id, name, {float(c >> 16) / 255, float(c >> 8 & 255) / 255, float(c & 255) / 255}, l, power, dur, price, b, amount}); };
+    auto m = [&](const char* id, const char* name, uint32_t c, Look l, float power, float dur, float price, Bonus b, int amount) { v.push_back({id, name, {float(c >> 16) / 255, float(c >> 8 & 255) / 255, float(c & 255) / 255}, l, power, dur, price, b, amount}); guessLook(v.back()); };
     // wood, the starter material, comes first
     m("VariedColWood", "Wood", 0x8C592B, WOODEN, .50f, .50f, .4f, MEND, 90); m("DarkWood", "Dark Wood", 0x523119, WOODEN, .58f, .62f, .5f, MEND, 90); m("LightWood", "Light Wood", 0xC29157, WOODEN, .48f, .55f, .45f, MEND, 70);
     m("Grass", "Grass", 0x5C9E33, LEAFY, .30f, .35f, .2f, MEND, 30); m("Grass_Plains", "Plains Grass", 0x7AAD3D, LEAFY, .30f, .38f, .2f, MEND, 30); m("Grass_Woodland", "Woodland Grass", 0x47802E, LEAFY, .33f, .38f, .22f, MEND, 28);
@@ -95,14 +107,14 @@ inline const char* soundsLike(const std::string& id) {
 // A material only this player's game has: the look is judged by its name.
 inline Material unknownMaterial(const std::string& id, const std::string& name) {
     static const std::vector<Material> base = defaultMaterials(); const char* like = soundsLike(id);
-    Material m = base[size_t(findMaterial(base, like ? like : "Stone"))]; m.id = id; m.name = name; return m;
+    Material m = base[size_t(findMaterial(base, like ? like : "Stone"))]; m.id = id; m.name = name; m.exact = false; return m;
 }
 // What a cell of the game's terrain counts as: its own material, or for variants without a name of their own the one they sound like.
 inline int materialOfCell(const std::string& type) { int i = findMaterial(type); if (i >= 0) return i; const char* like = soundsLike(type); return like ? findMaterial(like) : -1; }
 
-// materials.txt: "material <tab> id <tab> name <tab> r g b <tab> biome,biome"
+// materials.txt: "material <tab> id <tab> name <tab> r g b, second r g b, alpha, glows metal flows exact <tab> biome,biome"
 inline std::string materialsToText(const std::vector<Material>& v, const std::vector<std::string>& biomes) {
-    std::ostringstream o; for (auto& m : v) { o << "material\t" << m.id << '\t' << m.name << '\t' << m.rgb[0] << ' ' << m.rgb[1] << ' ' << m.rgb[2] << '\t'; for (size_t i = 0; i < m.biomes.size(); i++) o << (i ? "," : "") << biomes[size_t(m.biomes[i])]; o << "\n"; } return o.str();
+    std::ostringstream o; for (auto& m : v) { o << "material\t" << m.id << '\t' << m.name << '\t' << m.rgb[0] << ' ' << m.rgb[1] << ' ' << m.rgb[2] << ' ' << m.rgb2[0] << ' ' << m.rgb2[1] << ' ' << m.rgb2[2] << ' ' << m.alpha << ' ' << m.glows << ' ' << m.metal << ' ' << m.flows << ' ' << m.exact << '\t'; for (size_t i = 0; i < m.biomes.size(); i++) o << (i ? "," : "") << biomes[size_t(m.biomes[i])]; o << "\n"; } return o.str();
 }
 inline void applyMaterials(const std::string& text, std::vector<Material>& v, std::vector<std::string>& biomes) {
     std::istringstream in(text); for (auto& m : v) m.biomes.clear(); biomes.clear();
@@ -113,9 +125,33 @@ inline void applyMaterials(const std::string& text, std::vector<Material>& v, st
         int i = findMaterial(v, f[1]); if (i < 0) { i = int(v.size()); v.push_back(unknownMaterial(f[1], f[2])); }
         Material& m = v[size_t(i)]; if (!f[2].empty()) m.name = f[2].substr(0, 60);
         std::istringstream c(f[3]); float rgb[3]; if (c >> rgb[0] >> rgb[1] >> rgb[2]) for (int k = 0; k < 3; k++) if (std::isfinite(rgb[k])) m.rgb[k] = std::clamp(rgb[k], 0.f, 1.f);
+        float two[3], alpha; bool on[4]; if (c >> two[0] >> two[1] >> two[2] >> alpha >> on[0] >> on[1] >> on[2] >> on[3]) { for (int k = 0; k < 3; k++) m.rgb2[k] = std::isfinite(two[k]) ? std::clamp(two[k], 0.f, 1.f) : m.rgb[k]; m.alpha = std::isfinite(alpha) ? std::clamp(alpha, 0.f, 1.f) : 1; m.glows = on[0]; m.metal = on[1]; m.flows = on[2]; m.exact = on[3]; } else guessLook(m);
         if (f.size() > 4) { std::istringstream b(f[4]); for (std::string n; std::getline(b, n, ',');) { auto it = std::find(biomes.begin(), biomes.end(), n); if (it == biomes.end()) it = biomes.insert(biomes.end(), n); m.biomes.push_back(int(it - biomes.begin())); } }
     }
 }
+// CellTypes.txt, the game's own list of what the world is made of: "CellType <name> { Colour0 r g b  Colour1 r g b  Alpha a  Glows  Metallic  Flows ... }".
+struct CellLook { float a[3] = {1, 1, 1}, b[3] = {1, 1, 1}, alpha = 1; bool one = false, two = false, glows = false, metal = false, flows = false; };
+inline std::map<std::string, CellLook> cellLooks(const std::string& text) {
+    std::map<std::string, CellLook> all; CellLook* now = nullptr; std::vector<std::string> w; bool quoted = false, ended = false;
+    auto add = [&](const std::string& s) { if (!s.empty()) w.push_back(s); };
+    std::istringstream in(text); for (std::string l; std::getline(in, l);) {  // one long list of words, without comments
+        std::string at; quoted = false; ended = false; for (size_t i = 0; i < l.size() && !ended; i++) { char c = l[i]; if (c == '"') { quoted = !quoted; continue; } if (!quoted && ((c == '/' && i + 1 < l.size() && l[i + 1] == '/') || c == ';')) { ended = true; break; } if (!quoted && (std::isspace((unsigned char)c) || c == ',' || c == '=' || c == '{' || c == '}')) { add(at); at.clear(); if (c == '{' || c == '}') w.push_back(std::string(1, c)); } else at += c; } add(at); w.push_back("\n");
+    }
+    auto number = [&](size_t i, float& v) { if (i >= w.size()) return false; char* e; v = std::strtof(w[i].c_str(), &e); return e != w[i].c_str() && !*e && std::isfinite(v); };
+    for (size_t i = 0; i < w.size(); i++) {
+        const std::string k = plainId(w[i]);
+        if (k == "CELLTYPE" && i + 1 < w.size() && w[i + 1] != "\n" && w[i + 1] != "{") { now = &all[plainId(w[++i])]; *now = {}; continue; }
+        if (!now || k.empty()) continue;
+        // A switch may stand alone or be followed by a number or a word.
+        auto on = [&] { float v; if (number(i + 1, v)) return v != 0; std::string n = i + 1 < w.size() ? plainId(w[i + 1]) : ""; return n != "FALSE" && n != "NO" && n != "OFF"; };
+        if (k == "COLOUR0" || k == "COLOR0" || k == "COLOUR1" || k == "COLOR1") { float c[3]; if (!number(i + 1, c[0]) || !number(i + 2, c[1]) || !number(i + 3, c[2])) continue; bool first = k.back() == '0'; for (int j = 0; j < 3; j++) (first ? now->a : now->b)[j] = std::clamp(c[j] / 255, 0.f, 1.f); (first ? now->one : now->two) = true; i += 3; }
+        else if (k == "ALPHA") { float a; if (number(i + 1, a)) now->alpha = std::clamp(a > 1 ? a / 255 : a, 0.f, 1.f); }
+        else if (k == "GLOWS") now->glows = on(); else if (k == "METALLIC") now->metal = on(); else if (k == "FLOWS" || k == "FLOWSLAVA") now->flows = now->flows || on();
+    }
+    for (auto& c : all) if (c.second.one && !c.second.two) std::copy_n(c.second.a, 3, c.second.b);
+    return all;
+}
+inline void applyLook(Material& m, const CellLook& c) { if (!c.one) return; std::copy_n(c.a, 3, m.rgb); std::copy_n(c.b, 3, m.rgb2); m.alpha = c.alpha; m.glows = c.glows; m.metal = c.metal; m.flows = c.flows; m.exact = true; }
 inline void applyMaterials(const std::string& text) { applyMaterials(text, gMaterials, gBiomes); }
 
 }  // namespace sm

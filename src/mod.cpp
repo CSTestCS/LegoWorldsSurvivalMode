@@ -2,8 +2,8 @@
 //
 // The game loads d3d11.dll from its own folder first. This DLL takes that name, passes every call on to the real
 // Direct3D 11 in System32, draws the survival menu on top of each frame, and hooks two places in the game's code: where
-// it stores health and where it stores studs. scene.cpp shows the gear on the character and recognises the tools,
-// input.cpp limits them. Nothing on disk in the game is modified.
+// it stores health and where it stores studs. scene.cpp shows the gear and recognises the tools, input.cpp
+// limits them, and native.cpp puts the gear in the game's own backpack and chests. Nothing on disk in the game is modified.
 //
 // The hook locations come from byte patterns published in Cheat Engine tables for the Steam DX11 build. A pattern has to
 // match exactly once or that hook stays off, so a different game version loses features instead of crashing.
@@ -254,22 +254,11 @@ bool filterMessage(const MSG& g, LRESULT& r) {
     return input::windowMessage(m, wp);
 }
 
-static ID3D11ShaderResourceView* icon(const sm::ItemDef& d) {
-    if (!d.custom && !d.game) return nullptr;
-    std::string file = d.game ? d.id + ".icon.dds" : sm::iconName(d.id.substr(7));
-    auto it = g_icons.find(file);
-    if (it != g_icons.end()) return it->second;
-    ID3D11ShaderResourceView* view = nullptr;
-    std::string bytes = sm::readFile(g_dir / (d.game ? L"models" : L"items") / file); tex::Image im; int w = 0, h = 0, n;
-    if (d.game) { if (tex::decode(tex::Bytes(bytes.begin(), bytes.end()), im)) { w = im.w; h = im.h; } }
-    else if (uint8_t* px = bytes.empty() ? nullptr : stbi_load_from_memory((const uint8_t*)bytes.data(), (int)bytes.size(), &w, &h, &n, 4)) { im.px.assign(px, px + size_t(w) * size_t(h) * 4); stbi_image_free(px); }
-    if (!im.px.empty()) {
-        D3D11_TEXTURE2D_DESC td{(UINT)w, (UINT)h, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-        D3D11_SUBRESOURCE_DATA data{im.px.data(), (UINT)w * 4, 0};
-        ID3D11Texture2D* tex = nullptr;
-        if (SUCCEEDED(g_device->CreateTexture2D(&td, &data, &tex))) { g_device->CreateShaderResourceView(tex, nullptr, &view); tex->Release(); }
-    }
-    return g_icons[file] = view;
+static ID3D11ShaderResourceView* icon(const sm::ItemDef& d, int material) {
+    if (d.slot > sm::WEAPON) return nullptr;
+    auto it = g_icons.find(d.id + "|" + std::to_string(material)); if (it != g_icons.end()) return it->second;
+    static int made; static double from; if (seconds() - from > .015) { from = seconds(); made = 0; } if (made++ > 3) return nullptr;  // a few per picture, so a long list doesn't make the game wait
+    return g_icons[d.id + "|" + std::to_string(material)] = scene::iconOf(g_device, d, material);
 }
 
 static void drawIcon(const sm::ItemDef& d, int material, float size) {
@@ -278,14 +267,10 @@ static void drawIcon(const sm::ItemDef& d, int material, float size) {
     const float* c = sm::gMaterials[size_t(material)].rgb;
     ImU32 col = ImGui::GetColorU32(ImVec4(c[0], c[1], c[2], 1)), dark = ImGui::GetColorU32(ImVec4(c[0] * .55f, c[1] * .55f, c[2] * .55f, 1));
     auto box = [&](float x0, float y0, float x1, float y1, ImU32 k) { dl->AddRectFilled({p.x + x0 * size, p.y + y0 * size}, {p.x + x1 * size, p.y + y1 * size}, k, size * .08f); };
-    if (auto* t = icon(d)) {  // drawn without color, which is added here
+    if (d.slot <= sm::WEAPON) {
         dl->AddRectFilled(p, {p.x + size, p.y + size}, 0x30FFFFFF, size * .1f);
-        auto tint = [&](int k) { return 1 + (std::min(1.f, c[k] * 1.1f + .05f) - 1) * d.materialTint; };
-        dl->AddImage((ImTextureID)t, p, {p.x + size, p.y + size}, {0, 0}, {1, 1}, ImGui::GetColorU32(ImVec4(tint(0), tint(1), tint(2), 1)));
+        if (auto* t = icon(d, material)) dl->AddImage((ImTextureID)t, p, {p.x + size, p.y + size});
     }
-    else if (d.slot == sm::HEAD) { box(.15f, .2f, .85f, .75f, col); box(.3f, .45f, .7f, .75f, dark); }
-    else if (d.slot == sm::TORSO) { box(.05f, .15f, .95f, .4f, dark); box(.2f, .15f, .8f, .9f, col); }
-    else if (d.slot == sm::LEGS) { box(.2f, .1f, .8f, .35f, dark); box(.2f, .3f, .46f, .92f, col); box(.54f, .3f, .8f, .92f, col); }
     else if (d.slot > sm::WEAPON) {  // tools: a grip with a different head each
         box(.3f, .55f, .5f, .95f, dark); box(.2f, .35f, .7f, .6f, col);
         if (d.slot == sm::BUILD) { box(.6f, .15f, .9f, .4f, col); box(.65f, .08f, .73f, .15f, col); box(.78f, .08f, .86f, .15f, col); }
@@ -294,8 +279,6 @@ static void drawIcon(const sm::ItemDef& d, int material, float size) {
         if (d.slot == sm::DISCOVER) dl->AddCircle({p.x + .75f * size, p.y + .3f * size}, size * .18f, col, 0, size * .07f);
         if (d.slot == sm::COPY) { box(.6f, .1f, .8f, .35f, dark); box(.7f, .2f, .92f, .45f, col); }
     }
-    else if (d.id == "hammer") { box(.44f, .3f, .56f, .95f, dark); box(.15f, .08f, .85f, .42f, col); }
-    else { box(.43f, .05f, .57f, .68f, col); box(.28f, .64f, .72f, .73f, dark); box(.45f, .73f, .55f, .95f, dark); }
     ImGui::Dummy({size, size});
 }
 
@@ -350,7 +333,7 @@ static void drawMenu() {
     if (ImGui::BeginTabBar("tabs")) {
         if (ImGui::BeginTabItem("My gear")) {
             ImGui::BeginChild("list");
-            if (g_game.bag.empty()) ImGui::TextWrapped("Nothing here yet. Make something in the Workshop.");
+            if (g_game.bag.empty()) ImGui::TextWrapped("Nothing here yet. Make something in the Workshop, or look in chests.");
             for (int i = 0; i < (int)g_game.bag.size(); i++) {
                 sm::Owned& o = g_game.bag[i];
                 const sm::ItemDef& d = *g_game.def(o.def);
@@ -358,12 +341,15 @@ static void drawMenu() {
                 ImGui::PushID(i);
                 drawIcon(d, o.material, 48); ImGui::SameLine();
                 ImGui::BeginGroup();
-                ImGui::Text("%s%s", g_game.label(o).c_str(), worn ? "  (equipped)" : "");
+                ImGui::Text("%s%s", g_game.label(o).c_str(), !worn ? "" : d.slot == sm::WEAPON ? "  (in hand)" : "  (equipped)");
                 ImGui::TextDisabled("%s", statText(d, o.material).c_str());
                 durabilityBar(o, 220);
                 ImGui::EndGroup();
                 ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 320));
-                if (ImGui::Button(worn ? "Take off" : "Equip", {80, 0})) { if (worn) g_game.unequip(d.slot); else g_game.equip(i); }
+                if (d.slot == sm::WEAPON && native::active()) {  // the game decides what is in hand
+                    ImGui::BeginDisabled(worn || o.stand < 0); if (ImGui::Button(worn ? "In hand" : "Take out", {80, 0})) native::hold(o.stand);
+                    ImGui::EndDisabled();
+                } else if (ImGui::Button(worn ? "Take off" : "Equip", {80, 0})) { if (worn) g_game.unequip(d.slot); else g_game.equip(i); }
                 int cost = g_game.repairPrice(o), bricks = g_game.repairBricks(o);
                 bool withBricks = bricks && g_game.bricks(o.material) >= bricks;
                 ImGui::SameLine();
@@ -393,7 +379,8 @@ static void drawMenu() {
             static char wanted[40]; static int kind = 0; ImGui::SetNextItemWidth(165); ImGui::InputTextWithHint("##item", "Search items", wanted, sizeof wanted);
             const char* const kinds[] = {"Everything", "Armor", "Weapons", "Building tools", "My own"}; for (int k = 0; k < 5; k++) { ImGui::SameLine(0, k ? 8 : 16); ImGui::RadioButton(kinds[k], &kind, k); }
             std::vector<size_t> list;
-            for (size_t i = 0; i < g_game.defs.size(); i++) { const sm::ItemDef& d = g_game.defs[i]; if (!d.hidden && (kind == 0 || (kind == 1 && d.slot < sm::WEAPON) || (kind == 2 && d.slot == sm::WEAPON) || (kind == 3 && d.slot > sm::WEAPON) || (kind == 4 && d.custom)) && matches(d.name, wanted)) list.push_back(i); }
+            for (size_t i = 0; i < g_game.defs.size(); i++) { const sm::ItemDef& d = g_game.defs[i]; if (g_game.offered(d) && (kind == 0 || (kind == 1 && d.slot < sm::WEAPON) || (kind == 2 && d.slot == sm::WEAPON) || (kind == 3 && d.slot > sm::WEAPON) || (kind == 4 && d.custom)) && matches(d.name, wanted)) list.push_back(i); }
+            { int closed = 0; for (auto& d : g_game.defs) closed += !d.hidden && g_game.locked(d); if (closed) ImGui::TextDisabled("%d more once you unlock the characters they belong to.", closed); }
             ImGui::BeginChild("shop"); if (list.empty()) ImGui::TextDisabled("Nothing like that.");
             ImGuiListClipper clip; clip.Begin(int(list.size()));
             while (clip.Step()) for (int row = clip.DisplayStart; row < clip.DisplayEnd; row++) {
@@ -407,10 +394,10 @@ static void drawMenu() {
                 ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 325));
                 int cost = sm::statsFor(d, mat).price, bricks = sm::statsFor(d, mat).bricks;
                 char make[40]; snprintf(make, sizeof make, "Make (%d bricks)", bricks);
-                ImGui::BeginDisabled(!g_game.known[size_t(mat)] || g_game.bricks(mat) < bricks);
+                const bool room = g_game.room(d); ImGui::BeginDisabled(!room || !g_game.known[size_t(mat)] || g_game.bricks(mat) < bricks);
                 if (ImGui::Button(make, {180, 0})) g_game.craft(d, mat);
-                ImGui::EndDisabled(); ImGui::SameLine();
-                ImGui::BeginDisabled(!g_game.known[size_t(mat)] || g_studs < cost);
+                ImGui::EndDisabled(); if (!room) ImGui::SetItemTooltip("You can't carry any more of these"); ImGui::SameLine();
+                ImGui::BeginDisabled(!room || !g_game.known[size_t(mat)] || g_studs < cost);
                 char label[40]; snprintf(label, sizeof label, "Buy (%d)", cost);
                 if (ImGui::Button(label, {120, 0}) && spendStuds(cost)) g_game.add(d, mat);
                 ImGui::EndDisabled();
@@ -443,7 +430,9 @@ static void drawMenu() {
             row("Terrain code", terrain::active(), "found", "not found in this game version, so bricks can't be collected or used up");
             row("Your character", g_playerSeen != 0, "recognised", "not recognised yet, take some damage once");
             row("Stud counter", g_studsObject != 0, "recognised", "not recognised yet, pick up a few studs");
-            row("Armor models", scene::armorSeen(), "loaded", "not seen yet. Play as the Survivor, or put on the survival helmet and chestplate in the character editor");
+            row("Backpack code", native::active(), "found", "not found in this game version, so weapons and armor only work from this menu");
+            row("Items", !g_game.stands.empty(), "added to the game", "not added yet. Press Install in Survival Forge again");
+            row("Item models", scene::armorSeen(), "loaded", "none seen yet. Take something out of your backpack");
             if (g_care) ImGui::TextWrapped("The game crashed while starting, so %s. \"Install again\" in Survival Forge turns everything on again.", crash::kCare[g_care]);
             row("Menu pictures", scene::seenPictures() > 0, "recognised", scene::knownPictures() ? "none on screen yet" : "not known. Press Install in Survival Forge again");
             row("Materials", !sm::gBiomes.empty(), "read from your game", "the built-in list is used. Press Install in Survival Forge again to read your game's own");
@@ -533,16 +522,17 @@ static void drawFrame(IDXGISwapChain* chain) {
         auto custom = sm::loadItems(g_dir / L"items");
         auto gear = sm::gearFromText(sm::readFile(g_dir / L"gear.txt")); sm::addGear(g_game.defs, gear);
         g_game.defs.insert(g_game.defs.end(), custom.begin(), custom.end());
+        sm::applyOwners(sm::readFile(g_dir / L"owners.txt"), g_game.defs); g_game.stands = sm::standsFromText(sm::readFile(g_dir / L"standins.txt"));
         g_game.fromText(sm::readFile(g_dir / L"save.txt"));
         if (g_game.enabled && !g_game.toolsGiven) g_game.setEnabled(true);  // a save from before tools existed
         srand(GetTickCount());
-        logLine("%zu weapons and tools from the game, %zu custom items, %zu items owned", gear.size(), custom.size(), g_game.bag.size());
+        logLine("%zu weapons and tools from the game, %zu custom items, %zu items owned, %zu places in the backpack", gear.size(), custom.size(), g_game.bag.size(), g_game.stands.size());
     }
     ID3D11Device* dev = nullptr;
     if (FAILED(chain->GetDevice(__uuidof(ID3D11Device), (void**)&dev))) return;
     if (dev != g_device) {
         DXGI_SWAP_CHAIN_DESC sd; chain->GetDesc(&sd);
-        if (g_device) { for (auto& i : g_icons) if (i.second) i.second->Release(); g_icons.clear(); ImGui_ImplDX11_Shutdown(); g_context->Release(); g_device->Release(); }
+        if (g_device) { g_icons.clear(); ImGui_ImplDX11_Shutdown(); g_context->Release(); g_device->Release(); }
         else {
             ImGui::CreateContext();
             ImGui::GetIO().IniFilename = nullptr;
@@ -679,14 +669,14 @@ extern "C" HRESULT WINAPI Proxy_D3D11CreateDevice(IDXGIAdapter* a, D3D_DRIVER_TY
     auto fn = (PFN_D3D11_CREATE_DEVICE)real("D3D11CreateDevice");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(a, t, s, f, l, n, v, d, o, c);
-    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); if (!hookGame()) { hookPresent(); hookFactory(*d); } scene::hookDevice(*d, c ? *c : nullptr); }
+    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); if (g_care < crash::NO_BENDING) native::install(); if (!hookGame()) { hookPresent(); hookFactory(*d); } scene::hookDevice(*d, c ? *c : nullptr); }
     return hr;
 }
 extern "C" HRESULT WINAPI Proxy_D3D11CreateDeviceAndSwapChain(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE s, UINT f, const D3D_FEATURE_LEVEL* l, UINT n, UINT v, const DXGI_SWAP_CHAIN_DESC* sd, IDXGISwapChain** sc, ID3D11Device** d, D3D_FEATURE_LEVEL* o, ID3D11DeviceContext** c) {
     auto fn = (PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)real("D3D11CreateDeviceAndSwapChain");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(a, t, s, f, l, n, v, sd, sc, d, o, c);
-    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); if (!hookGame()) { hookPresent(); hookFactory(*d); if (sc) hookChain(*sc); } scene::hookDevice(*d, c ? *c : nullptr); }
+    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); if (g_care < crash::NO_BENDING) native::install(); if (!hookGame()) { hookPresent(); hookFactory(*d); if (sc) hookChain(*sc); } scene::hookDevice(*d, c ? *c : nullptr); }
     return hr;
 }
 // The rest are passed through untouched. None takes more than ten arguments, and all are integers or pointers.

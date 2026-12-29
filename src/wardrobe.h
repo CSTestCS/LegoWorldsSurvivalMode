@@ -120,7 +120,7 @@ inline std::vector<sm::ItemDef> gearOf(const content::Catalog& c, const content:
     for (auto& i : c.items.all) {
         if (!i.gear()) continue;
         content::ModelFile file; try { file = finder.item(i, c.items.folders); } catch (std::exception&) { if (without) ++*without; continue; }
-        sm::ItemDef d; d.id = "game_" + sm::safeId(i.id); while (!ids.insert(d.id).second) d.id += "x"; d.name = i.label; d.source = i.id; d.slot = sm::WEAPON; d.game = true; d.materialTint = .75f; bool tool = i.kind == content::GameItem::TOOL;
+        sm::ItemDef d; d.id = "game_" + sm::safeId(i.id); while (!ids.insert(d.id).second) d.id += "x"; d.name = i.label; d.source = i.id; d.slot = sm::WEAPON; d.game = true; d.materialTint = 1; bool tool = i.kind == content::GameItem::TOOL;
         const std::string n = content::upper(i.id + " " + i.object + " " + i.label); auto has = [&](std::initializer_list<const char*> l) { for (const char* k : l) if (n.find(k) != n.npos) return true; return false; };
         bool heavy = i.flags.count("BLUNT") || i.flags.count("HAMMER") || has({"HAMMER", "AXE", "CLUB", "MACE"}), gun = i.flags.count("ACTUALGUN") || i.flags.count("MAX_AMMO") || has({"GUN", "PISTOL", "RIFLE", "BLASTER", "BOW", "CANNON", "BAZOOKA", "LAUNCHER"});
         d.power = tool ? 15 : int(30 + 120 * std::sqrt(float(i.damage) / most)) + (i.blast ? 40 : 0) + (heavy ? 15 : 0); d.durability = tool ? 110 : gun ? 60 : heavy ? 100 : 80;

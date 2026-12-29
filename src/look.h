@@ -1,0 +1,65 @@
+// How materials look on gear: the colors, glow, metal and movement the game gives them on the ground and on painted bricks.
+// The in-game mod draws gear with these shaders in place of the game's, and the app uses the same material code for its preview.
+#pragma once
+#include "materials.h"
+
+namespace look {
+// What a material needs, as the shaders read it.
+struct Made { float a[3], glow, b[3], metal, flows, time, shine, own; };  // own: 1 when the gloss of the game's own model isn't known
+inline Made madeFrom(const sm::Material& m, float time, bool own) { Made k{}; for (int i = 0; i < 3; i++) { k.a[i] = m.rgb[i]; k.b[i] = m.rgb2[i]; } k.glow = sm::glowOf(m); k.metal = sm::metalOf(m); k.flows = m.flows; k.time = time; k.shine = sm::shineOf(m); k.own = own; return k; }
+
+// The picture of gear says in its see-through channel how much of a spot is the material (models::skin writes it).
+inline const char* const kMaterial = R"(
+cbuffer Made : register(b13) { float3 madeA; float madeGlow; float3 madeB; float madeMetal; float madeFlows, madeTime, madeShine, madeOwn; };
+float dots(float2 p) { p = frac(p * float2(.1031, .11369)); p += dot(p, p.yx + 19.19); return frac((p.x + p.y) * p.x); }
+float waves(float2 p) { float2 i = floor(p), f = frac(p); f = f * f * (3 - 2 * f); return lerp(lerp(dots(i), dots(i + float2(1, 0)), f.x), lerp(dots(i + float2(0, 1)), dots(i + 1), f.x), f.y); }
+// Returns the color, how much of the spot is the material, and the light it gives off. Colors are as the game stores them.
+float3 made(float4 t, float2 uv, out float amount, out float3 light) {
+    amount = saturate((1 - t.a) * 255 / 95); float3 c = t.rgb; float pulse = 1;
+    if (madeFlows > 0) {
+        float2 p = uv * 7; float n = waves(p + float2(madeTime * .35, madeTime * .22)) * .6 + waves(p * 2.3 - float2(madeTime * .27, madeTime * .4)) * .4; n = saturate((n - .5) * 2.2 + .5);
+        c *= lerp(1, lerp(madeA, madeB, n) / max((madeA + madeB) * .5, .03), amount); pulse = .65 + .7 * n;
+    }
+    light = c * c * madeGlow * amount * pulse; return c;
+}
+)";
+
+// The game's own arithmetic for solid models, with the material added.
+inline const char* const kGame = R"(
+cbuffer Camera : register(b0) { float4 cam[14]; }; cbuffer Place : register(b1) { float4 place[4]; }; cbuffer Around : register(b2) { float4 around[7]; }; cbuffer Misc : register(b3) { float4 misc[4]; };
+struct Pix { float4 p : SV_Position; float3 around : TEXCOORD0; float3 view : TEXCOORD1; float3 n : TEXCOORD2; float2 uv : TEXCOORD3; float3 c : COLOR0; };
+float3 spot(float3 p) { return p.x * place[0].xyz + p.y * place[1].xyz + p.z * place[2].xyz + place[3].xyz - cam[13].xyz; }
+Pix vs(float3 p : POSITION, float3 n : NORMAL, float2 uv : TEXCOORD0) {
+    Pix o; float3 w = spot(p); o.p = w.x * cam[0] + w.y * cam[1] + w.z * cam[2] + cam[3]; o.view = w.x * cam[4].xyz + w.y * cam[5].xyz + w.z * cam[6].xyz + cam[7].xyz;
+    n = n * 2.00787401 - 1; float3 m = normalize(n.x * place[0].xyz + n.y * place[1].xyz + n.z * place[2].xyz); float4 one = float4(m, 1), two = m.yzzx * m.xyzz;
+    o.around = max(0, float3(dot(around[0], one), dot(around[1], one), dot(around[2], one)) + float3(dot(around[3], two), dot(around[4], two), dot(around[5], two)) + around[6].xyz * (m.x * m.x - m.y * m.y));
+    o.n = normalize(m.x * cam[4].xyz + m.y * cam[5].xyz + m.z * cam[6].xyz); o.uv = uv; o.c = saturate(misc[1].xyz); return o;
+}
+float4 depth(float3 p : POSITION) : SV_Position { float3 w = spot(p); return w.x * cam[0] + w.y * cam[1] + w.z * cam[2] + cam[3]; }
+
+cbuffer Material : register(b4) { float4 mat[29]; }; cbuffer Lights : register(b5) { float4 sun[5]; }; cbuffer Eye : register(b6) { float4 eye[18]; };
+TextureCube sky : register(t0); Texture2D sheet : register(t1); SamplerState clean : register(s0);
+struct Lit { float3 color, albedo, n; float s, rough; float glows, metal; };
+Lit shade(Pix i, bool hasSky) {
+    Lit o; float amount; float3 light, c = made(sheet.Sample(clean, i.uv), i.uv, amount, light) * i.c;
+    float specular = .8, power = 40, rough = .35, strength = 1, base = .04, keep = 0; if (madeOwn < .5) { specular = mat[4].x; power = mat[6].x; rough = mat[6].z; strength = mat[6].w; base = mat[11].y; keep = mat[20].y; }
+    const float metal = madeMetal * amount; rough = lerp(rough, 1 - madeShine, amount * .6); base = max(base, metal * .75); specular = max(specular, metal);
+    float3 n = normalize(i.n), v = normalize(-i.view), r = v - n * 2 * dot(n, v); float facing = saturate(dot(n, v));
+    float a = saturate(dot(sun[2].xyz, n)), b = saturate(dot(sun[3].xyz, n)); float3 direct = i.around + sun[0].xyz * a + sun[1].xyz * b;
+    float3 shine = (sun[0].xyz * pow(max(dot(-r, sun[2].xyz), 1e-7), power) * a + sun[1].xyz * pow(max(dot(-r, sun[3].xyz), 1e-7), power) * b) * sun[4].w * strength;
+    if (hasSky) { float3 d = -r.x * eye[2].xyz - r.y * eye[3].xyz - r.z * eye[4].xyz, e = sky.SampleLevel(clean, d, rough * 9).xyz; e = e * e * sun[4].xyz; shine += e * e; }
+    float f = facing * pow(1 - facing, 6.3) * (1 - base) * 7.5 + base, k = 1 - .7 * rough; o.s = saturate(f * k * specular); shine *= lerp(1, c * c * 1.4, metal);
+    o.color = c * c * lerp(1 - f * k, 1, keep) * direct + shine * o.s; o.color = (o.color + light) * eye[5].y;
+    o.albedo = c; o.n = n; o.rough = rough; o.glows = saturate(madeGlow * amount); o.metal = metal; return o;
+}
+struct Solid { float4 a : SV_Target0, b : SV_Target1, c : SV_Target2; };
+Solid finish(Lit l) {
+    Solid o; float m = min(255, ceil(sqrt(max(max(l.color.r, l.color.g), max(l.color.b, 1e-5))) * 45.0780563)), q = m * .0221837424; o.a = float4(l.color / (q * q), m / 255);
+    o.b = float4(sqrt(max(1 - min(abs(l.n.xy), 1), 1.53787e-5)) * (l.n.xy >= 0 ? 1 : -1) * .5 + .5, l.s, l.rough);
+    o.c = float4(l.albedo, ((l.glows > .5 ? 0 : 128) + (l.n.z > 0 ? 64 : 0)) / 255.0); return o;
+}
+Solid solid(Pix i) { return finish(shade(i, true)); }
+Solid solidDark(Pix i) { return finish(shade(i, false)); }
+float4 plain(Pix i) : SV_Target { float3 c = shade(i, false).color; return float4(eye[5].w > 0 ? sqrt(c) : c, 1); }
+)";
+}  // namespace look
