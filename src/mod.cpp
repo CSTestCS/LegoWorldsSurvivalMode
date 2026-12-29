@@ -234,7 +234,9 @@ static WNDPROC g_oldProc;
 std::atomic<bool> g_menuOpen{false};
 static std::map<std::string, ID3D11ShaderResourceView*> g_icons;
 
+static std::atomic<bool> g_menuKey{false};
 static LRESULT CALLBACK windowProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN) && (wp == VK_F8 || wp == VK_INSERT) && !(lp & (1 << 30))) g_menuKey = true;
     if (g_menuOpen) switch (m) {  // the menu reads input itself; the game shouldn't react underneath
         case WM_INPUT: return DefWindowProcW(w, m, wp, lp);
         case WM_KEYDOWN: case WM_KEYUP: case WM_CHAR: case WM_MOUSEMOVE: case WM_MOUSEWHEEL:
@@ -246,19 +248,19 @@ static LRESULT CALLBACK windowProc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
 }
 
 static ID3D11ShaderResourceView* icon(const sm::ItemDef& d) {
-    if (!d.custom) return nullptr;
-    std::string file = sm::iconName(d.id.substr(7));
+    if (!d.custom && !d.game) return nullptr;
+    std::string file = d.game ? d.id + ".icon.dds" : sm::iconName(d.id.substr(7));
     auto it = g_icons.find(file);
     if (it != g_icons.end()) return it->second;
     ID3D11ShaderResourceView* view = nullptr;
-    std::string png = sm::readFile(g_dir / L"items" / file);
-    int w, h, n;
-    if (uint8_t* px = png.empty() ? nullptr : stbi_load_from_memory((const uint8_t*)png.data(), (int)png.size(), &w, &h, &n, 4)) {
+    std::string bytes = sm::readFile(g_dir / (d.game ? L"models" : L"items") / file); tex::Image im; int w = 0, h = 0, n;
+    if (d.game) { if (tex::decode(tex::Bytes(bytes.begin(), bytes.end()), im)) { w = im.w; h = im.h; } }
+    else if (uint8_t* px = bytes.empty() ? nullptr : stbi_load_from_memory((const uint8_t*)bytes.data(), (int)bytes.size(), &w, &h, &n, 4)) { im.px.assign(px, px + size_t(w) * size_t(h) * 4); stbi_image_free(px); }
+    if (!im.px.empty()) {
         D3D11_TEXTURE2D_DESC td{(UINT)w, (UINT)h, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-        D3D11_SUBRESOURCE_DATA data{px, (UINT)w * 4, 0};
+        D3D11_SUBRESOURCE_DATA data{im.px.data(), (UINT)w * 4, 0};
         ID3D11Texture2D* tex = nullptr;
         if (SUCCEEDED(g_device->CreateTexture2D(&td, &data, &tex))) { g_device->CreateShaderResourceView(tex, nullptr, &view); tex->Release(); }
-        stbi_image_free(px);
     }
     return g_icons[file] = view;
 }
@@ -301,7 +303,7 @@ static std::string statText(const sm::ItemDef& d, int m) {
     sm::Stats s = sm::statsFor(d, m);
     if (d.slot > sm::WEAPON) { char b[80]; snprintf(b, sizeof b, "%.1f uses per second, %d durability", s.power / 100. / sm::kToolSeconds[d.slot - sm::BUILD], s.durability); return b; }
     return (d.slot == sm::WEAPON ? "+" + std::to_string(s.power) + "% damage dealt, " : "-" + std::to_string(s.power) + "% damage taken, ") +
-           std::to_string(s.durability) + " durability";
+           std::to_string(s.durability) + " durability" + (d.dig ? ", +" + std::to_string(d.dig) + "% bricks when digging" : "");
 }
 
 static void brickPicture(int material, float size) {
@@ -381,9 +383,14 @@ static void drawMenu() {
             }
             ImGui::SameLine(0, 20); ImGui::TextDisabled("Break terrain to find more");
             ImGui::TextDisabled("%s", sm::effectText(material).c_str());
-            ImGui::BeginChild("shop");
-            for (size_t i = 0; i < g_game.defs.size(); i++) {
-                const sm::ItemDef& d = g_game.defs[i];
+            static char wanted[40]; static int kind = 0; ImGui::SetNextItemWidth(165); ImGui::InputTextWithHint("##item", "Search items", wanted, sizeof wanted);
+            const char* const kinds[] = {"Everything", "Armor", "Weapons", "Building tools", "My own"}; for (int k = 0; k < 5; k++) { ImGui::SameLine(0, k ? 8 : 16); ImGui::RadioButton(kinds[k], &kind, k); }
+            std::vector<size_t> list;
+            for (size_t i = 0; i < g_game.defs.size(); i++) { const sm::ItemDef& d = g_game.defs[i]; if (!d.hidden && (kind == 0 || (kind == 1 && d.slot < sm::WEAPON) || (kind == 2 && d.slot == sm::WEAPON) || (kind == 3 && d.slot > sm::WEAPON) || (kind == 4 && d.custom)) && matches(d.name, wanted)) list.push_back(i); }
+            ImGui::BeginChild("shop"); if (list.empty()) ImGui::TextDisabled("Nothing like that.");
+            ImGuiListClipper clip; clip.Begin(int(list.size()));
+            while (clip.Step()) for (int row = clip.DisplayStart; row < clip.DisplayEnd; row++) {
+                const size_t i = list[size_t(row)]; const sm::ItemDef& d = g_game.defs[i];
                 ImGui::PushID((int)i);
                 drawIcon(d, mat, 48); ImGui::SameLine();
                 ImGui::BeginGroup();
@@ -444,6 +451,7 @@ static void drawMenu() {
     if (!open) g_menuOpen = false;
 }
 
+static bool g_opened;  // the menu, since the game started
 static void drawHud(double now) {
     static std::string toast; static double until = 0;
     if (!g_game.messages.empty() && now >= until) { toast = g_game.messages.front(); g_game.messages.erase(g_game.messages.begin()); until = now + (g_game.messages.empty() ? 3 : 1.2); }
@@ -452,9 +460,9 @@ static void drawHud(double now) {
     if (now < until) {
         ImGui::SetNextWindowPos({size.x / 2, size.y * .2f}, 0, {.5f, .5f}); ImGui::SetNextWindowBgAlpha(.7f);
         ImGui::Begin("##toast", nullptr, flags); ImGui::TextUnformatted(toast.c_str()); ImGui::End();
-    } else if (now < 15 && !g_game.enabled) {
-        ImGui::SetNextWindowPos({size.x / 2, size.y * .2f}, 0, {.5f, .5f}); ImGui::SetNextWindowBgAlpha(.7f);
-        ImGui::Begin("##hint", nullptr, flags); ImGui::TextUnformatted("Press F8 for Survival Mode"); ImGui::End();
+    } else if (!g_opened && (now < 30 || !g_game.enabled)) {  // stays until the menu was found once
+        ImGui::SetNextWindowPos({size.x / 2, 12}, 0, {.5f, 0}); ImGui::SetNextWindowBgAlpha(.7f);
+        ImGui::Begin("##hint", nullptr, flags); ImGui::TextUnformatted("Press F8 or Insert for Survival Mode (on many laptops: Fn + F8)"); ImGui::End();
     }
     if (g_teachSlot != -2) {
         double left = g_teachAt - now; ImGui::SetNextWindowPos({size.x / 2, size.y * .3f}, 0, {.5f, .5f}); ImGui::SetNextWindowBgAlpha(.7f);
@@ -487,11 +495,12 @@ static void readInput() {
     if (!freq.QuadPart) { QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&last); }
     QueryPerformanceCounter(&t);
     io.DeltaTime = std::clamp((float)((double)(t.QuadPart - last.QuadPart) / freq.QuadPart), 0.0001f, 0.25f); last = t;
-    bool focused = GetForegroundWindow() == g_window;
+    // The picture can be in a window inside the game's own, so any window of the game counts.
+    DWORD owner = 0; HWND front = GetForegroundWindow(); if (front) GetWindowThreadProcessId(front, &owner); bool focused = owner == GetCurrentProcessId();
     auto down = [&](int vk) { return focused && (GetAsyncKeyState(vk) & 0x8000); };
-    static bool wasF8; bool f8 = down(VK_F8);
-    if (f8 && !wasF8) g_menuOpen = !g_menuOpen;
-    wasF8 = f8;
+    // Two ways to notice the menu key, since games and other programs can swallow either one.
+    static bool was; static double last_ = -1; bool key = down(VK_F8) || down(VK_INSERT), pressed = (key && !was) | g_menuKey.exchange(false); was = key;
+    if (pressed && seconds() - last_ > .3) { last_ = seconds(); g_menuOpen = !g_menuOpen; if (!g_opened) logLine("menu opened"); g_opened = true; }
     io.MouseDrawCursor = g_menuOpen;
     if (!g_menuOpen) { io.AddMousePosEvent(-FLT_MAX, -FLT_MAX); return; }
     ClipCursor(nullptr);
@@ -513,11 +522,12 @@ static void drawFrame(IDXGISwapChain* chain) {
         installHooks();
         std::lock_guard<std::mutex> l(g_lock);
         auto custom = sm::loadItems(g_dir / L"items");
+        auto gear = sm::gearFromText(sm::readFile(g_dir / L"gear.txt")); sm::addGear(g_game.defs, gear);
         g_game.defs.insert(g_game.defs.end(), custom.begin(), custom.end());
         g_game.fromText(sm::readFile(g_dir / L"save.txt"));
         if (g_game.enabled && !g_game.toolsGiven) g_game.setEnabled(true);  // a save from before tools existed
         srand(GetTickCount());
-        logLine("%zu custom items, %zu items owned", custom.size(), g_game.bag.size());
+        logLine("%zu weapons and tools from the game, %zu custom items, %zu items owned", gear.size(), custom.size(), g_game.bag.size());
     }
     ID3D11Device* dev = nullptr;
     if (FAILED(chain->GetDevice(__uuidof(ID3D11Device), (void**)&dev))) return;
@@ -571,9 +581,10 @@ static void drawFrame(IDXGISwapChain* chain) {
 }
 
 typedef HRESULT(STDMETHODCALLTYPE* PresentFn)(IDXGISwapChain*, UINT, UINT);
-static PresentFn g_present;
+// Almost always one kind of swap chain, but other programs can put their own in between.
+struct Kind { void** table; PresentFn present; }; static Kind g_kinds[8]; static std::atomic<int> g_kindCount; static std::mutex g_kindLock;
 static HRESULT STDMETHODCALLTYPE hookedPresent(IDXGISwapChain* chain, UINT sync, UINT flags) {
-    static thread_local bool busy = false;
+    static thread_local bool busy = false; PresentFn g_present = g_kinds[0].present; for (int i = 0; i < g_kindCount; i++) if (g_kinds[i].table == *(void***)chain) g_present = g_kinds[i].present;
     if (!busy && !(flags & DXGI_PRESENT_TEST)) { busy = true; drawFrame(chain); busy = false; }
     return g_present(chain, sync, flags);
 }
@@ -589,6 +600,28 @@ static FARPROC real(const char* name) {
     return g_real ? GetProcAddress(g_real, name) : nullptr;
 }
 
+static void hookChain(IDXGISwapChain* chain) {
+    if (!chain) return;
+    std::lock_guard<std::mutex> l(g_kindLock); void** table = *(void***)chain; DWORD old; int n = g_kindCount; if (table[8] == (void*)hookedPresent || n == 8) return;
+    for (int i = 0; i < n; i++) if (g_kinds[i].table == table) return;  // hooked before and changed by someone who passes calls on
+    if (!VirtualProtect(&table[8], sizeof(void*), PAGE_READWRITE, &old)) return;
+    g_kinds[n] = {table, (PresentFn)table[8]}; g_kindCount = n + 1; InterlockedExchangePointer(&table[8], (void*)hookedPresent); VirtualProtect(&table[8], sizeof(void*), old, &old); logLine("attached to the screen (%d)", n + 1);
+}
+// The swap chain the game really makes, in case it isn't like the throwaway one below.
+typedef HRESULT(STDMETHODCALLTYPE* CreateChainFn)(IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
+static CreateChainFn g_createChain;
+static HRESULT STDMETHODCALLTYPE hookedCreateChain(IDXGIFactory* f, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* d, IDXGISwapChain** out) { HRESULT hr = g_createChain(f, dev, d, out); if (SUCCEEDED(hr) && out) hookChain(*out); return hr; }
+static void hookFactory(ID3D11Device* dev) {
+    static std::mutex m; std::lock_guard<std::mutex> l(m); if (g_createChain) return;
+    IDXGIDevice* d = nullptr; IDXGIAdapter* a = nullptr; IDXGIFactory* f = nullptr;
+    if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&d)) && SUCCEEDED(d->GetAdapter(&a)) && SUCCEEDED(a->GetParent(__uuidof(IDXGIFactory), (void**)&f))) {
+        void** table = *(void***)f; DWORD old; if (VirtualProtect(&table[10], sizeof(void*), PAGE_READWRITE, &old)) { g_createChain = (CreateChainFn)table[10]; InterlockedExchangePointer(&table[10], (void*)hookedCreateChain); VirtualProtect(&table[10], sizeof(void*), old, &old); }
+    }
+    if (f) f->Release();
+    if (a) a->Release();
+    if (d) d->Release();
+}
+
 // Every swap chain shares one table of functions, so replacing Present on a throwaway one covers the game's too.
 static void hookPresent() {
     static std::once_flag once;
@@ -601,13 +634,7 @@ static void hookPresent() {
         auto create = (PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)real("D3D11CreateDeviceAndSwapChain");
         HRESULT hr = create(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd, &chain, &dev, nullptr, nullptr);
         if (SUCCEEDED(hr)) {
-            void** table = *(void***)chain; DWORD old;
-            if (VirtualProtect(&table[8], sizeof(void*), PAGE_READWRITE, &old)) {
-                g_present = (PresentFn)table[8];
-                InterlockedExchangePointer(&table[8], (void*)hookedPresent);
-                VirtualProtect(&table[8], sizeof(void*), old, &old);
-            }
-            chain->Release(); dev->Release();
+            hookChain(chain); chain->Release(); dev->Release();
         } else logLine("could not attach to Direct3D (%08lX)", hr);
         DestroyWindow(w);
     });
@@ -622,14 +649,14 @@ extern "C" HRESULT WINAPI Proxy_D3D11CreateDevice(IDXGIAdapter* a, D3D_DRIVER_TY
     auto fn = (PFN_D3D11_CREATE_DEVICE)real("D3D11CreateDevice");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(a, t, s, f, l, n, v, d, o, c);
-    if (SUCCEEDED(hr) && d && inGame()) { terrain::install(); hookPresent(); scene::hookDevice(*d, c ? *c : nullptr); }
+    if (SUCCEEDED(hr) && d && inGame()) { terrain::install(); hookPresent(); hookFactory(*d); scene::hookDevice(*d, c ? *c : nullptr); }
     return hr;
 }
 extern "C" HRESULT WINAPI Proxy_D3D11CreateDeviceAndSwapChain(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE s, UINT f, const D3D_FEATURE_LEVEL* l, UINT n, UINT v, const DXGI_SWAP_CHAIN_DESC* sd, IDXGISwapChain** sc, ID3D11Device** d, D3D_FEATURE_LEVEL* o, ID3D11DeviceContext** c) {
     auto fn = (PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)real("D3D11CreateDeviceAndSwapChain");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(a, t, s, f, l, n, v, sd, sc, d, o, c);
-    if (SUCCEEDED(hr) && d && inGame()) { terrain::install(); hookPresent(); scene::hookDevice(*d, c ? *c : nullptr); }
+    if (SUCCEEDED(hr) && d && inGame()) { terrain::install(); hookPresent(); hookFactory(*d); if (sc) hookChain(*sc); scene::hookDevice(*d, c ? *c : nullptr); }
     return hr;
 }
 // The rest are passed through untouched. None takes more than ten arguments, and all are integers or pointers.
@@ -652,7 +679,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID) {
         DisableThreadLibraryCalls(self);
         wchar_t p[MAX_PATH]; GetModuleFileNameW(self, p, MAX_PATH);
         g_dir = sm::fs::path(p).parent_path() / L"SurvivalMode";
-        CreateDirectoryW(g_dir.c_str(), nullptr);
+        CreateDirectoryW(g_dir.c_str(), nullptr); if (inGame()) { logLine("mod file opened by the game"); input::early(self); }
     }
     return TRUE;
 }

@@ -30,6 +30,7 @@ bool active();
 }
 namespace input {
 void hook();
+void early(HMODULE self);                                           // as soon as the mod is loaded
 void frame(HWND window);                                            // charges for tools that are held down
 bool windowMessage(UINT m, WPARAM w);                               // true: keep it from the game
 extern std::atomic<bool> active;                                    // a tool action has been seen

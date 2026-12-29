@@ -63,7 +63,7 @@ inline void merge(const GameModel& m, Mesh& mesh, tex::Image& sheet) {
     }
     if (cells.empty()) return;
     int n = 1; while (size_t(n) * size_t(n) < cells.size()) n++;
-    int side = 32; for (auto& c : cells) side = std::max(side, std::max(m.bits[c.bit].picture.w, m.bits[c.bit].picture.h)); side = std::clamp(side, 32, std::max(32, 1024 / n)); while (side & (side - 1)) side &= side - 1; int whole = 64; while (whole < side * n) whole *= 2;
+    int side = 32; for (auto& c : cells) side = std::max(side, std::max(m.bits[c.bit].picture.w, m.bits[c.bit].picture.h)); side = std::clamp(side, 32, std::max(32, 512 / n)); while (side & (side - 1)) side &= side - 1; int whole = 64; while (whole < side * n) whole *= 2;
     sheet.w = sheet.h = whole; sheet.px.assign(size_t(whole) * size_t(whole) * 4, 255); float cell = 1.f / float(n);
     for (size_t q = 0; q < cells.size(); q++) {
         const tex::Image& p = m.bits[cells[q].bit].picture; int x0 = int(q) % n * whole / n, y0 = int(q) / n * whole / n, w = (int(q) % n + 1) * whole / n - x0, h = (int(q) / n + 1) * whole / n - y0; tex::Image r; if (p.w) r = tex::resize(p, w, h);

@@ -92,10 +92,11 @@ static ID3D11ShaderResourceView* skinFor(ID3D11Device* dev, const sm::ItemDef& d
     auto& v = g_skins[d.id + "|" + std::to_string(material)][size_t(frame)]; if (v) return v;
     static std::map<std::string, tex::Image> bases; auto it = bases.find(d.id);
     if (it == bases.end()) {
-        it = bases.emplace(d.id, tex::Image()).first; std::string png = d.custom ? sm::readFile(g_dir / L"items" / (d.id.substr(7) + ".png")) : ""; int w, h, n;
+        it = bases.emplace(d.id, tex::Image()).first; if (d.game) { std::string dds = sm::readFile(g_dir / L"models" / (d.id + ".dds")); tex::decode(tex::Bytes(dds.begin(), dds.end()), it->second); }
+        std::string png = d.custom ? sm::readFile(g_dir / L"items" / (d.id.substr(7) + ".png")) : ""; int w, h, n;
         if (uint8_t* p = png.empty() ? nullptr : stbi_load_from_memory((const uint8_t*)png.data(), int(png.size()), &w, &h, &n, 4)) { it->second.w = w; it->second.h = h; it->second.px.assign(p, p + size_t(w) * h * 4); stbi_image_free(p); }
     }
-    tex::Image im = models::skin(it->second.w ? &it->second : nullptr, made, d.custom ? d.materialTint : 1, frame); std::vector<tex::Image> mips{im}; while (mips.back().w > 1) mips.push_back(tex::half(mips.back()));
+    tex::Image im = models::skin(it->second.w ? &it->second : nullptr, made, d.custom || d.game ? d.materialTint : 1, frame); std::vector<tex::Image> mips{im}; while (mips.back().w > 1) mips.push_back(tex::half(mips.back()));
     std::vector<D3D11_SUBRESOURCE_DATA> r; for (auto& m : mips) r.push_back({m.px.data(), UINT(m.w * 4), 0});
     D3D11_TEXTURE2D_DESC t{UINT(im.w), UINT(im.h), UINT(mips.size()), 1, g_srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
     ID3D11Texture2D* x = nullptr; if (SUCCEEDED(dev->CreateTexture2D(&t, r.data(), &x))) { dev->CreateShaderResourceView(x, nullptr, &v); x->Release(); }

@@ -17,6 +17,9 @@
 #undef STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
+#include "settings.h"
+#include <tlhelp32.h>
+#include <fstream>
 #include "studio.h"
 
 using sm::fs::path; using namespace studio;
@@ -244,6 +247,7 @@ static std::string renderIcon() {  // 128x128 PNG for the in-game menu, which ad
 
 static const wchar_t kExe[] = L"LEGO_Worlds_DX11.exe";
 static path g_game; static std::vector<sm::ItemDef> g_items; static std::vector<content::NewPart> g_parts; static std::vector<content::NewCharacter> g_people;
+static std::string lower(std::string s) { for (char& c : s) c = char(tolower(uint8_t(c))); return s; }
 static bool isThere(const path& p) { std::error_code e; return sm::fs::exists(p, e); }
 static path itemsDir() { return g_game / L"SurvivalMode" / L"items"; }
 static path partsDir() { return modDir(g_game) / L"parts"; }
@@ -254,13 +258,14 @@ static void refreshItems() { g_items.clear(); g_parts.clear(); g_people.clear();
 struct Job { std::thread worker; std::atomic<bool> running{false}, finished{false}; std::mutex lock; std::string step, error, done; Report report; bool built = false; } g_job;
 static std::shared_ptr<World> g_world; static std::string g_worldError; static std::vector<std::string> g_notes; static bool g_noFlying = true, g_lookChanged = true, g_again = false;
 static bool busy() { return g_job.running; }
-static void startJob(bool build, const std::string& done) {
+static std::string checkEverything(const World& w, const Progress& say);
+static void startJob(bool build, const std::string& done, const path& reportTo = {}, const std::string& report = "") {
     if (busy()) { g_again = g_again || build; return; }
     if (g_job.worker.joinable()) g_job.worker.join();
     g_job.running = true; g_job.finished = false; g_job.error.clear(); g_job.done = done; g_job.built = build; g_job.step = "Starting";
-    g_job.worker = std::thread([build, game = g_game, fly = g_noFlying] {
+    g_job.worker = std::thread([build, reportTo, report, game = g_game, fly = g_noFlying] {
         auto step = [](const std::string& s) { std::lock_guard<std::mutex> l(g_job.lock); g_job.step = s; };
-        try { if (!g_world) g_world = openWorld(game, step); if (build) g_job.report = rebuild(game, *g_world, fly, step); } catch (std::exception& e) { g_job.error = e.what(); }
+        try { if (!g_world) g_world = openWorld(game, step); if (build) g_job.report = rebuild(game, *g_world, fly, step); if (!reportTo.empty() && !sm::writeFile(reportTo, report + checkEverything(*g_world, step))) g_job.error = "Couldn't save the report there."; } catch (std::exception& e) { g_job.error = e.what(); }
         g_job.finished = true;
     });
 }
@@ -300,6 +305,51 @@ static ModState modState() {
 }
 static ModState g_state; static void clearHero();
 static bool installed() { return g_state == INSTALLED || g_state == OUTDATED; }
+
+// The small file that makes sure the game loads the mod. It only fits 64-bit games, and another mod's file is left alone.
+static std::string embeddedLoader() { HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(3), RT_RCDATA); return r ? std::string((const char*)LockResource(LoadResource(nullptr, r)), SizeofResource(nullptr, r)) : ""; }
+static bool ourLoader() { return sm::readFile(g_game / L"dinput8.dll").find("LWSM_SURVIVAL_LOADER") != std::string::npos; }
+static bool writeLoader() {
+    if (isThere(g_game / L"dinput8.dll") && !ourLoader()) return true;
+    std::error_code ec; for (sm::fs::directory_iterator it(g_game, ec), end; !ec && it != end; it.increment(ec)) {
+        if (lstrcmpiW(it->path().extension().c_str(), L".exe")) continue;
+        std::ifstream f(it->path(), std::ios::binary); char b[4096] = {}; f.read(b, sizeof b); int at = 0; memcpy(&at, b + 60, 4); uint16_t machine = 0; if (b[0] == 'M' && at > 0 && at < 4000) memcpy(&machine, b + at + 4, 2);
+        if (machine == 0x14c) return true;  // a 32-bit program here would trip over it
+    }
+    return sm::writeFile(g_game / L"dinput8.dll", embeddedLoader());
+}
+
+// Whether the game runs, and how the mod is doing in it.
+struct Seen { bool running = false, dx9 = false; double seconds = 0; bool loaded = false, ready = false, opened = false; int directX = 0; double at = -99; };
+static Seen g_seen;
+static void lookAtGame() {
+    if (g_game.empty() || ImGui::GetTime() - g_seen.at < 1.5) return;
+    Seen s; s.at = ImGui::GetTime(); s.directX = settings::directX(); FILETIME began{}, now, a, b, c; GetSystemTimeAsFileTime(&now); auto num = [](const FILETIME& f) { return double((uint64_t(f.dwHighDateTime) << 32 | f.dwLowDateTime)) / 1e7; };
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); PROCESSENTRY32W e{}; e.dwSize = sizeof e;
+    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
+        std::string n = lower(utf8(e.szExeFile)); if (n.compare(0, 11, "lego_worlds") || n.find(".exe") == n.npos) continue;
+        bool nine = n.find("dx11") == n.npos; if (s.running && nine) continue;  // the DirectX 11 one counts if both are there
+        if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID)) { if (GetProcessTimes(p, &began, &a, &b, &c)) s.seconds = num(now) - num(began); CloseHandle(p); }
+        s.running = true; s.dx9 = nine;
+    }
+    CloseHandle(snap);
+    WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW((g_game / L"SurvivalMode" / L"log.txt").c_str(), GetFileExInfoStandard, &d) && (!s.running || num(d.ftLastWriteTime) > num(began) - 2)) {
+        std::string log = sm::readFile(g_game / L"SurvivalMode" / L"log.txt"); s.loaded = log.find("mod file opened") != log.npos; s.ready = log.find("overlay ready") != log.npos; s.opened = log.find("menu opened") != log.npos;
+    }
+    g_seen = s;
+}
+static void gameStatus() {
+    lookAtGame(); if (!installed()) return;
+    const Seen& s = g_seen; const ImVec4 good(.4f, .9f, .4f, 1), warn(1, .75f, .3f, 1); ImGui::PushTextWrapPos();
+    if (s.running && s.dx9 && s.seconds > 8) ImGui::TextColored(warn, "LEGO Worlds is running in DirectX 9 mode, where Survival Mode can't show. Close it and start it again.%s", s.directX == 11 ? " It is set to DirectX 11 now." : "");
+    else if (s.running && s.ready) ImGui::TextColored(good, "LEGO Worlds is running with Survival Mode. Press F8 or Insert in the game%s.", s.opened ? "" : " (Fn + F8 on many laptops)");
+    else if (s.running && (s.loaded || s.seconds < 25)) ImGui::TextColored(good, "LEGO Worlds is starting.");
+    else if (s.running) ImGui::TextColored(warn, "LEGO Worlds is running without Survival Mode. Close it, press \"Install again\", then start it from Steam. If it still says this, save a problem report.");
+    else if (s.ready) ImGui::TextDisabled("Survival Mode was running the last time you played.");
+    else ImGui::TextDisabled("Not played with Survival Mode yet. This line tells you if it works while the game is running.");
+    ImGui::PopTextWrapPos();
+    if (s.directX && s.directX != 11 && !(s.running && s.ready)) { ImGui::TextColored(warn, "The game is set to DirectX %d. Survival Mode needs DirectX 11.", s.directX); ImGui::SameLine(); if (ImGui::SmallButton("Set to DirectX 11")) { settings::setDirectX(11); g_seen.at = -99; } }
+}
 static void setGame(const path& p) {
     if (busy()) { say("One moment, still working.", true); return; }
     g_game = p; g_world.reset(); g_worldError.clear(); g_notes.clear(); refreshItems(); clearHero(); g_lookChanged = true; if (p.empty()) return;
@@ -318,8 +368,11 @@ static void renewIcons() {  // items saved by an older version have one icon per
 }
 static void install() {
     std::error_code ec; sm::fs::create_directories(itemsDir(), ec); renewIcons(); saveSettings();
-    if (ec || !sm::writeFile(g_game / L"d3d11.dll", embeddedMod())) say("Windows wouldn't let me write to the game folder. Close LEGO Worlds and try again.", true);
-    else startJob(true, "Installed. Start LEGO Worlds from Steam and press F8 in the game.");
+    if (ec || !sm::writeFile(g_game / L"d3d11.dll", embeddedMod()) || !writeLoader()) say("Windows wouldn't let me write to the game folder. Close LEGO Worlds and try again.", true);
+    else {
+        int was = settings::directX(); if (was && was != 11) sm::writeFile(modDir(g_game) / L"directx.txt", std::to_string(was)); settings::setDirectX(11); g_seen.at = -99;
+        startJob(true, "Installed. Start LEGO Worlds from Steam and press F8 or Insert in the game.");
+    }
     g_state = modState();
 }
 static void uninstall() {
@@ -327,6 +380,8 @@ static void uninstall() {
     std::error_code ec; g_state = modState(); std::string err;
     try { removePatch(g_game); } catch (std::exception& e) { err = e.what(); }
     if (installed()) sm::fs::remove(g_game / L"d3d11.dll", ec);
+    if (ourLoader()) { std::error_code e2; sm::fs::remove(g_game / L"dinput8.dll", e2); if (e2) err = "dinput8.dll"; }
+    if (std::string was = sm::readFile(modDir(g_game) / L"directx.txt"); err.empty() && !was.empty()) { settings::setDirectX(atoi(was.c_str())); sm::fs::remove(modDir(g_game) / L"directx.txt", ec); }
     g_state = modState();
     if (g_state == NOT_INSTALLED && err.empty()) say("Removed. Everything you made is kept in the SurvivalMode folder in case you reinstall.");
     else say("Couldn't remove the mod. Close LEGO Worlds and try again.", true);
@@ -365,6 +420,13 @@ static bool pickFile(const wchar_t* title, const wchar_t* filter, bool save, con
     if (!ok) return false;
     out = b; return true;
 }
+static std::string checkEverything(const World& w, const Progress& say) {  // which of the game's parts and items can't be read
+    std::ostringstream o; int bad = 0, good = 0; size_t n = 0; std::set<std::string> done; o << "\nParts and items that can't be shown:\n"; const auto& c = w.catalog;
+    auto test = [&](const std::string& name, auto&& find) { if (++n % 100 == 0) say("Checking parts (" + std::to_string(n) + ")"); std::string where; try { content::ModelFile f = find(); where = f.file + " " + f.object; if (!done.insert(where).second) return; if (readModel(w.files, f).bits.empty()) throw content::Problem("nothing to show"); good++; } catch (std::exception& e) { if (bad++ < 400) o << "  " << name << ": " << e.what() << "  " << where << "\n"; } };
+    for (auto& p : c.parts) { auto& pool = c.pools[size_t(p.pool)]; if (!pool.body && pool.name != "FaceTex" && !p.main.path.empty()) test(pool.name + " " + p.main.path + " " + p.special, [&] { return w.finder->part(p.main.path, p.special); }); }
+    for (auto& i : c.items.all) if (i.gear()) test("item " + i.id, [&] { return w.finder->item(i, c.items.folders); });
+    o << good << " fine, " << bad << " not\n"; return o.str();
+}
 static void saveReport() {  // names, sizes and the mod's own log; no game files and no personal folders
     path to; if (!pickFile(L"Save problem report", L"Text file\0*.txt\0", true, L"txt", to)) return;
     std::ostringstream o; std::error_code ec;
@@ -372,7 +434,8 @@ static void saveReport() {  // names, sizes and the mod's own log; no game files
     for (sm::fs::directory_iterator it(g_game, ec), end; !ec && it != end; it.increment(ec)) { std::error_code e2; o << "  " << utf8(it->path().filename().wstring()) << "  " << (it->is_directory(e2) ? 0 : it->file_size(e2)) << "\n"; }
     o << "\nLast problems:\n" << g_worldError << "\n"; for (auto& n : g_notes) o << n << "\n";
     o << "\nLog from the last time the game ran:\n" << sm::readFile(g_game / L"SurvivalMode" / L"log.txt");
-    say(sm::writeFile(to, o.str()) ? "Report saved." : "Couldn't save the report there.", false);
+    lookAtGame(); o << "\nDirectX setting: " << g_seen.directX << "\nLoader: " << (ourLoader() ? "there" : isThere(g_game / L"dinput8.dll") ? "another mod's file" : "missing") << "\nGame running: " << (g_seen.running ? g_seen.dx9 ? "yes, DirectX 9" : "yes, DirectX 11" : "no") << "\n";
+    if (!busy() && g_worldError.empty()) startJob(false, "Report saved.", to, o.str()); else say(sm::writeFile(to, o.str()) ? "Report saved." : "Couldn't save the report there.", false);
 }
 
 // ---------------------------------------------------------------- windows
@@ -384,7 +447,8 @@ static void installTab() {
         ImGui::TextWrapped("Game: %s", utf8(g_game.wstring()).c_str());
         const char* text[] = {"Survival Mode is not installed.", "Survival Mode is installed.", "An older Survival Mode is installed.", "Another mod is already using d3d11.dll here (ReShade, for example). Remove it first; both can't run together."};
         ImGui::TextColored(g_state == INSTALLED ? ImVec4(.4f, .9f, .4f, 1) : ImVec4(1, .75f, .3f, 1), "%s", text[g_state]);
-        if (g_world && !busy()) ImGui::TextDisabled("%zu characters, %d materials and %zu %s read. %s", g_world->catalog.chars.size(), sm::materialCount(), sm::gBiomes.size(), sm::gBiomes.size() == 1 ? "biome" : "biomes", g_realBody ? "Previews use the game's own character model." : "Previews use a simple figure.");
+        gameStatus();
+        if (g_world && !busy()) ImGui::TextDisabled("%zu characters, %zu weapons and tools, %d materials and %zu %s read. %s", g_world->catalog.chars.size(), g_world->gear.size(), sm::materialCount(), sm::gBiomes.size(), sm::gBiomes.size() == 1 ? "biome" : "biomes", g_realBody ? "Previews use the game's own character model." : "Previews use a simple figure.");
         if (!g_worldError.empty()) { ImGui::PushTextWrapPos(); ImGui::TextColored({1, .5f, .4f, 1}, "%s", g_worldError.c_str()); ImGui::PopTextWrapPos(); }
         ImGui::Spacing(); ImGui::BeginDisabled(busy());
         ImGui::BeginDisabled(g_state == FOREIGN);
@@ -402,8 +466,8 @@ static void installTab() {
     ImGui::EndDisabled();
     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
     ImGui::TextUnformatted("Playing");
-    ImGui::BulletText("Close LEGO Worlds before you install or add something, then start its DirectX 11 version from Steam.");
-    ImGui::BulletText("Press F8 in the game to open the Survival menu and switch the mode on.");
+    ImGui::BulletText("Close LEGO Worlds before you install or add something, then start it from Steam. If Steam asks, pick DirectX 11.");
+    ImGui::BulletText("Press F8 or Insert in the game to open the Survival menu and switch the mode on.");
     ImGui::BulletText("Pick the Survivor in the character menu: your armor and weapons show on them.");
     ImGui::BulletText("For your own character, put on the Survival helmet and chestplate in the character editor.");
     ImGui::BulletText("Take damage once and pick up a few studs so the mod recognises your character.");
@@ -468,7 +532,6 @@ static bool amount(const char* label, int& v, int lo, int hi, const char* fmt, f
     ImGui::SameLine(0, 4); ImGui::SetNextItemWidth(box); ch |= ImGui::InputInt("##n", &v, 1, 10); ImGui::SameLine(0, 4); ImGui::TextUnformatted(label); ImGui::PopID(); if (ch) v = std::max(lo, v); return ch;
 }
 
-static std::string lower(std::string s) { for (char& c : s) c = char(tolower(uint8_t(c))); return s; }
 // Every color the game uses, by name, next to a free choice of any other.
 static bool colorChoice(float c[3]) {
     static char find[40]; bool ch = false; const float unit = ImGui::GetFontSize() / 18, sw = 24 * unit; if (ImGui::IsWindowAppearing()) find[0] = 0;

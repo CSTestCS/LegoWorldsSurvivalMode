@@ -1,7 +1,7 @@
 # Survival Mode for LEGO Worlds (Steam, DirectX 11)
 
-**Not yet run in the real game.** No copy of LEGO Worlds was available while making it. It was tested against a stand-in
-program, and against files from published LEGO Worlds mods. Back up your saves before trying it:
+**Made without a copy of the game.** It was tested against a stand-in program, and against files from published LEGO
+Worlds mods, so expect rough edges in the real one. Back up your saves before trying it:
 `%APPDATA%\Warner Bros. Interactive Entertainment\LEGOWorlds\SavedGames`
 
 ## Install
@@ -9,7 +9,9 @@ program, and against files from published LEGO Worlds mods. Back up your saves b
 1. Close LEGO Worlds.
 2. Download `dist/SurvivalForge.exe` and open it. Windows may warn that it's from an unknown publisher.
 3. Press **Install**. The app reads your own game files and builds the new content from them.
-4. Start the DirectX 11 version of LEGO Worlds, press **F8**, and switch Survival Mode on.
+4. Start LEGO Worlds from Steam (pick DirectX 11 if Steam asks), press **F8** or **Insert**, and switch Survival Mode on.
+   On many laptops F8 is Fn + F8. The app sets the game to DirectX 11 when you install, because the mod can't show in the
+   game's DirectX 9 mode. While the game runs, the app's first page says whether the mod is working in it.
 5. Choose the **Survivor** in the character menu. Your armor and weapons show on them.
 
 **Uninstall** in the same app removes the mod. No original game file is changed. If you're playing as a character made
@@ -18,6 +20,8 @@ with the app, switch to another one first.
 ## In the game
 
 - **Tools** wear out, work at the speed of their material, and don't fly. Without a working tool you can't use it.
+- **Weapons and tools** are the game's own: every one the app can read from your game files can be made in the workshop from every
+  material. Spades, pickaxes, drills and pneumatic hammers collect more bricks.
 - **Materials** are the game's own: grass, mud, sand, stone, lava, ice, wood, crystal, candy, water, the LEGO colors,
   metals, see-through and glowing bricks, 160 in all. The app also adds any others it finds in your game files.
 - **Collecting:** whatever destroys terrain gives you its bricks: the Landscape and Build Tools, spades, pickaxes,
@@ -36,11 +40,12 @@ with the app, switch to another one first.
 
 - **Previews** use the game's own minifigure model, faces and prints, read from your game files.
 - **Armor, weapons and tools:** import an `.fbx` model and a `.png` texture, line them up on the character, set the
-  stats, and add the item to the game's workshop.
+  stats, and add the item to the game's workshop. The game's own weapons and tools are listed too; change their numbers there.
 - **Character parts:** add hats, hair, back items, capes, beards, faces, and torso, arm, hip and leg prints to the
   game's character editor.
-- **Characters:** combine any part in the game with your own, in any color. Choose how the character moves, what it
-  carries, whether it is friendly or attacks you, where it lives and what it costs. Buying it in the game unlocks its
+- **Characters:** combine any part in the game with your own. Give each part one of the game's own colors or any other,
+  and type or drag its position, rotation and size. Choose how the character moves, which of the game's weapons, tools and
+  items it carries (as it is, or made of any material), whether it is friendly or attacks you, where it lives and what it costs. Buying it in the game unlocks its
   parts, including the new colors.
 
 ## Good to know
@@ -60,9 +65,9 @@ with the app, switch to another one first.
 - **Weapon damage** applies to any creature losing health while you have a weapon equipped, whatever caused it.
 - **Gear** is shared by all your worlds.
 - **Other mods** that use `PATCH.DAT` files keep working; press Install again after adding one. ReShade and other mods
-  that use `d3d11.dll` can't run together with this one.
+  that use `d3d11.dll` can't run together with this one. If another mod uses `dinput8.dll`, that file is left alone.
 - **Something not working?** The Status page in the F8 menu shows what the mod found. If the game version doesn't match,
-  the affected features stay off. **Save problem report** in the app collects the details.
+  the affected features stay off. **Save problem report** in the app collects the details, including every part and item it couldn't read.
 
 ## For developers
 
@@ -70,8 +75,8 @@ with the app, switch to another one first.
 
 - `src/rules.h`: the survival rules. `src/mod.cpp`, `scene.cpp`, `input.cpp`: the in-game part.
 - `src/terrain.cpp`: counts the bricks taken from and put into the world.
-- `src/materials.h`: the materials.
-- `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`: the game's file formats. `src/content.h`, `studio.h`: what gets built from them.
+- `src/materials.h`: the materials. `src/loader.cpp`: makes sure the game loads the mod.
+- `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`, `shape.h`, `gameitems.h`: the game's file formats. `src/content.h`, `studio.h`, `wardrobe.h`: what gets built from them.
 - `src/forge.cpp`: the app.
 
 The health and stud code locations come from Cheat Engine tables published on fearlessrevolution.com; see `src/mod.cpp`.

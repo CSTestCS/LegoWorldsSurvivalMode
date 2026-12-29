@@ -1,3 +1,4 @@
 1 RCDATA "d3d11.dll"
+3 RCDATA "dinput8.dll"
 2 ICON "icon.ico"
 1 24 "forge.manifest"
