@@ -56,6 +56,9 @@ inline std::vector<ItemDef> builtinItems() {
             make("landscape_tool", "Landscape Tool", LANDSCAPE, 100, 60, 700), make("discovery_tool", "Discovery Tool", DISCOVER, 100, 40, 600),
             make("copy_tool", "Copy Tool", COPY, 100, 12, 1200)};
 }
+// What the ground leaves behind: the shape of a Gold Brick, in every material. Never in a backpack.
+inline const char* const kLooseBrick = "material_brick";
+inline ItemDef looseBrick() { ItemDef d; d.id = kLooseBrick; d.name = "Brick"; d.slot = WEAPON; d.hidden = true; return d; }
 
 struct Stats { int power, durability, price, bricks; };
 
@@ -196,9 +199,9 @@ struct Stand { int number = 0; std::string type; unsigned last = 0; };          
 struct Shape { int number = 0; std::string file, def; std::vector<size_t> sceneIds, textureIds, marks; };  // a model file of the game's kind, and where in it and in its textures the bytes are that differ from copy to copy (copies.h)
 inline constexpr int kCopies = 0x2000;                                                 // the first number of a copy. Smaller ones are files
 struct FixedLook { int material = 0, piece = 0; std::string def; };                    // what one of the player's own characters always carries or wears
-struct Standins { std::vector<Stand> stands; std::vector<Shape> shapes; std::map<std::string, std::string> like; std::set<std::string> patterns; std::map<int, FixedLook> looks; };
+struct Standins { std::vector<Stand> stands; std::vector<Shape> shapes; std::map<std::string, std::string> like; std::set<std::string> patterns; std::map<int, FixedLook> looks; std::map<std::string, int> icons; };
 // standins.txt: "slot <number> <type>" for the places, "model <number> <file> <def>" for the models, "like <def> <type>" for the item in the game's list
-// that is used the way this one is, "bytes <number> <id|texture|mark> <where> ..." for what a copy changes, "pattern <type>" for those of them that are the mod's, "look <number> <material> <def> <piece>" for the characters'.
+// that is used the way this one is, "bytes <number> <id|texture|mark> <where> ..." for what a copy changes, "pattern <type>" for those of them that are the mod's, "look <number> <material> <def> <piece>" for the characters', "icon <sheet> <name>" for the character editor.
 inline Standins standinsFromText(const std::string& text) {
     Standins r; std::istringstream in(text); auto fine = [](int n) { return n > 0 && n < 0x8000; };
     for (std::string l; std::getline(in, l);) {
@@ -206,12 +209,17 @@ inline Standins standinsFromText(const std::string& text) {
         if (k == "slot") { if (s >> n >> a && fine(n)) r.stands.push_back({n, a, 0}); } else if (k == "model") { if (s >> n >> a >> b && fine(n)) r.shapes.push_back({n, a, b}); }
         else if (k == "bytes") { if (s >> n >> a) for (auto& m : r.shapes) if (m.number == n) { auto& to = a == "id" ? m.sceneIds : a == "texture" ? m.textureIds : m.marks; for (size_t at; s >> at;) to.push_back(at); } }
         else if (k == "like") { if (s >> a >> b) r.like[a] = b; } else if (k == "pattern") { if (s >> a) r.patterns.insert(a); }
+        else if (k == "icon") { if (s >> n >> a && n >= 0) { for (char& c : a) c = char(std::toupper(uint8_t(c))); r.icons[a] = n; } }
         else if (k == "look" && s >> n >> a >> b >> piece && fine(n) && piece >= 0 && piece < 5) if (int m = findMaterial(a); m >= 0) r.looks[n] = {m, piece, b};
     }
     return r;
 }
 // owners.txt: "<item> <character> <character> ..."
 inline void applyOwners(const std::string& text, std::vector<ItemDef>& defs) { std::istringstream in(text); for (std::string l; std::getline(in, l);) { std::istringstream s(l); std::string id, who; if (!(s >> id)) continue; for (auto& d : defs) if (d.id == id) { d.owners.clear(); while (s >> who) d.owners.push_back(who); break; } } }
+
+struct Spot { int material = -1; float at[3] = {}; bool known = false; };             // a place in the world
+struct Loose { int material = 0; int64_t cells = 0; Spot from; };                       // bricks that are about to drop
+struct Dropped { int stand = 0; Spot from; };                                           // and an item that is
 
 struct Survival {
     bool enabled = false, toolsGiven = false;
@@ -224,6 +232,11 @@ struct Survival {
     int carried = 0;  // carried: props and creatures picked up with the Discovery Tool
     static constexpr int kMaxCarried = 12, kMaxBricks = 999999, kBrick = 12;  // a 2x2 brick is 12 cells
     int lastDug = -1, lastLaid = -1;  // the materials last collected and last built with
+    // What comes out of the ground lies in the world until the player picks it up. The in-game part takes both lists and says when something
+    // was collected. bricksDrop and gearDrops: the game can do that. Without it everything goes straight to the player.
+    bool bricksDrop = false, gearDrops = false; std::vector<Loose> loose; std::vector<Dropped> dropped;
+    std::vector<int64_t> crumbs = std::vector<int64_t>(gMaterials.size()), owed = crumbs;  // crumbs: less than a brick so far. owed: put back into the ground by undoing, though it wasn't picked up yet
+    static constexpr int kPieces = 8; static constexpr size_t kMostLoose = 64;
     std::vector<std::string> messages;  // drained by the overlay
     bool dirty = false;
     double takenCarry = 0, dealtCarry = 0, studCarry = 0, nextWear = 0, nextToolWear = 0, nextRefusal = 0;
@@ -376,8 +389,21 @@ struct Survival {
         known[(size_t)kind] = 1; dirty = true;
         messages.push_back("New material: " + gMaterials[(size_t)kind].name + ". You can make gear from it now (F8)");
     }
+    // Some of a material came loose. It drops as bricks, up to kPieces at once, each worth its share.
+    void shed(int kind, int64_t n, const std::vector<Spot>& spots) {
+        int64_t& have = crumbs[size_t(kind)]; have += n; const int64_t whole = have / kBrick; if (whole <= 0) return;
+        have -= whole * kBrick; std::vector<const Spot*> here; for (auto& s : spots) if (s.material == kind) here.push_back(&s);
+        const int64_t pieces = std::min<int64_t>(whole, kPieces);
+        for (int64_t i = 0; i < pieces; i++) {
+            const int64_t worth = (whole / pieces + (i < whole % pieces)) * kBrick;
+            if (loose.size() >= kMostLoose) { Loose* same = nullptr; for (auto& l : loose) if (l.material == kind) same = &l; if (same) { same->cells += worth; continue; } }
+            loose.push_back({kind, worth, here.empty() ? Spot{} : *here[size_t(i) % here.size()]});
+        }
+    }
+    // The player picked bricks up.
+    void collected(int kind, int64_t n) { int64_t& debt = owed[size_t(kind)]; const int64_t back = std::min(debt, n); debt -= back; if (n > back) gain(kind, n - back); lastDug = kind; dirty = true; }
     // The ground changed. dug and laid count cells of each material; refused is a material that ran out on the way, or -1.
-    void terrainChanged(Cause cause, const std::vector<int>& dug, const std::vector<int>& laid, int refused, int tool, double now, int roll1000, int pick) {
+    void terrainChanged(Cause cause, const std::vector<int>& dug, const std::vector<int>& laid, int refused, int tool, double now, int roll1000, int pick, const std::vector<Spot>& spots = {}) {
         if (!enabled) return;
         int lucky = cause == BY_UNDO ? 0 : materialSum(GATHER, GEAR_SLOTS) + (cause == BY_HAND ? digBonus() : 0) + (cause == BY_TOOL && tool >= 0 && equipped[tool] >= 0 ? madeOf(equipped[tool]).has(GATHER) : 0);
         int64_t total = 0, most = 0; int main = -1;
@@ -385,21 +411,21 @@ struct Survival {
             int64_t in = dug[i] + dug[i] * int64_t(lucky) / 100; if (!in && !laid[i]) continue;
             if (laid[i] && cause == BY_TOOL) lastLaid = int(i);
             total += dug[i]; if (dug[i] > most) { most = dug[i]; main = int(i); }
-            if (in) gain(int(i), in);
-            if (laid[i]) gain(int(i), -int64_t(laid[i]));
+            if (in) { if (bricksDrop && cause != BY_UNDO) shed(int(i), in, spots); else gain(int(i), in); }
+            if (laid[i]) { if (bricksDrop && cause == BY_UNDO) owed[i] += std::max<int64_t>(0, laid[i] - cells[i]); gain(int(i), -int64_t(laid[i])); }
         }
         if (refused >= 0) { lastLaid = refused; if (now >= nextRefusal) { nextRefusal = now + 2; messages.push_back("Out of " + gMaterials[(size_t)refused].name + " bricks"); } }
         if (cause == BY_TOOL && tool >= BUILD && (main >= 0 || std::any_of(laid.begin(), laid.end(), [](int n) { return n > 0; }))) wearTool(tool, now, roll1000 / 10);
         if (main < 0 || cause == BY_UNDO) return;
-        lastDug = main;
+        if (!bricksDrop) lastDug = main;
         if (cause == BY_HAND && now >= nextWear) { nextWear = now + .5; wear(WEAPON, 1); }
-        if (roll1000 < std::min<int64_t>(20, total / kBrick / 5)) findGear(main, pick);  // the more comes loose, the better the odds
+        if (roll1000 < std::min<int64_t>(20, total / kBrick / 5)) { Spot from; for (auto& s : spots) if (s.material == main) from = s; findGear(main, pick, from); }  // the more comes loose, the better the odds
     }
     bool worksForFree(int tool, int roll100) const { return tool >= BUILD && equipped[tool] >= 0 && roll100 < madeOf(equipped[tool]).has(STUDS); }  // rich materials sometimes build for free
     // Big studs and defeated enemies sometimes come with gear, made of what was dug up last or else of something known.
     int local(int pick) const { if (lastDug >= 0) return lastDug; std::vector<int> k; for (size_t i = 0; i < known.size(); i++) if (known[i]) k.push_back(int(i)); return k.empty() ? -1 : k[size_t(pick) % k.size()]; }
     void studsFound(int64_t gain, int roll100, int pick) { if (enabled && gain >= 1000 && gain <= 10000 && roll100 < (gain >= 10000 ? 60 : 20)) findGear(local(pick / 1000), pick); }
-    void enemyDefeated(int roll100, int pick) { if (enabled && roll100 < 12) findGear(local(pick / 1000), pick); }
+    void enemyDefeated(int roll100, int pick, const Spot& from = {}) { if (enabled && roll100 < 12) findGear(local(pick / 1000), pick, from); }
     // Finished gear made from the local material, somewhat used.
     const ItemDef* anyGear(int pick, bool chest) const {
         // There are far more weapons than armor and building tools, so first pick what it is. The player's own things come up more often.
@@ -422,8 +448,14 @@ struct Survival {
     void pickedUp(int stand) {
         for (size_t i = 0; i < waiting.size(); i++) if (waiting[i].stand == stand) { bag.push_back(waiting[i]); waiting.erase(waiting.begin() + long(i)); messages.push_back("You found a " + label(bag.back()) + "!"); discover(bag.back().material); dirty = true; return; }
     }
-    void findGear(int kind, int pick) {
+    void findGear(int kind, int pick, const Spot& from = {}) {
         if (!enabled || kind < 0 || bag.size() >= 5000) return;
+        if (const ItemDef* d = gearDrops && !stands.empty() ? anyGear(pick, true) : nullptr) {
+            if (waiting.size() >= 40) waiting.erase(waiting.begin());
+            waiting.push_back({d->id, kind, std::max(1, statsFor(*d, kind).durability * (40 + pick / 7 % 61) / 100)}); dirty = true;
+            if (settle(waiting.back()) || (vacate() && settle(waiting.back()))) { dropped.push_back({waiting.back().stand, from}); return; }
+            waiting.pop_back();
+        }
         const ItemDef* found = anyGear(pick, false); if (!found) return;
         const ItemDef& d = *found; add(d, kind);
         Owned& o = bag.back(); o.durability = std::max(1, o.durability * (40 + pick / 7 % 61) / 100);
@@ -490,7 +522,7 @@ struct Survival {
     void fromText(const std::string& text) {
         std::istringstream in(text);
         std::vector<int> remap; int version = 1; bool kit = true;
-        bag.clear(); waiting.clear(); cells.assign(gMaterials.size(), 0); known.assign(gMaterials.size(), 0);
+        bag.clear(); waiting.clear(); loose.clear(); dropped.clear(); crumbs.assign(gMaterials.size(), 0); owed = crumbs; cells.assign(gMaterials.size(), 0); known.assign(gMaterials.size(), 0);
         for (int& e : equipped) e = -1;
         for (std::string line; std::getline(in, line);) {
             std::istringstream s(line);

@@ -93,7 +93,29 @@ static void test(const body::Body& b) {
     { all.use(&s); Who w = someone({1, 2, 3}); for (auto& dr : s.draws) if (std::find(dr.bones.begin(), dr.bones.end(), spine) != dr.bones.end()) { Drawn q; q.frame = 5; q.draw = &dr; q.place = w.place; for (int b2 : dr.bones) q.bones.push_back(w.pose[size_t(b2)]); all.add(q); break; } P3 spot = s.bones[size_t(spine)].pos; Solved r = all.solve(5, spine, spot, mul(mul(moved(spot), w.pose[size_t(spine)]), w.place), {spine, hand}); CHECK(r.found && r.now == 1 && len(at(joint, r.pose[size_t(hand)]) - joint) < .06); }
     printf("  %zu bones: %d checks among other characters, furthest off %.6f\n", s.bones.size(), asked, worst);
 }
+// The player runs around among others. The game says where the player is at any time, and draws a few pictures behind.
+static void follow() {
+    int wrong = 0, missed = 0, frames = 0, late = 0; double fastest = 0;
+    for (int lag = 0; lag < 3; lag++) for (double speed : {0., .5, 2., 6., 15.}) for (int crowd : {0, 1, 6}) {
+        const int had = missed + late;
+        Follow f; P3 me{5, 1, 5}; double way = 0; std::vector<P3> was(4, me); std::vector<P3> others, drift; for (int i = 0; i < crowd; i++) { others.push_back(me + P3{rnd(-1.5, 1.5), rnd(-.1, .1), rnd(-1.5, 1.5)}); drift.push_back({rnd(-.01, .01), 0, rnd(-.01, .01)}); }
+        f.player(me);
+        for (uint32_t n = 100; n < 500; n++) {
+            way += rnd(-.3, .3); const double step = speed / 60 * rnd(.3, 1.7); fastest = std::max(fastest, step); me = me + P3{std::sin(way) * step, rnd(-.2, .2) * step, std::cos(way) * step}; was.insert(was.begin(), me); was.pop_back(); const P3 drawn = was[size_t(lag)];
+            for (size_t i = 0; i < others.size(); i++) { others[i] = others[i] + drift[i]; if (len(others[i] - drawn) < .25) others[i] = others[i] + unit(others[i] - drawn) * .08; }  // people don't stand inside each other
+            if (n % 7 == 0) f.player(me);  // sometimes twice, sometimes in the middle of a picture
+            bool mine = true; for (int pass = 0; pass < 3; pass++) { if (pass == int(n % 3)) f.player(me); for (size_t i = 0; i <= others.size(); i++) { const size_t k = (i + n) % (others.size() + 1); if (k == others.size()) mine = f.is(n, drawn) && mine; else if (f.is(n, others[k])) { wrong++; if (n > 110) late++; } } }
+            frames++; missed += !mine && n > 110;
+        }
+        if (missed + late > had) printf("  %d behind, speed %.1f, %d others: %d\n", lag, speed, crowd, missed + late - had);
+    }
+    printf("  following the player: %d pictures, up to %.2f a step, missing in %d, on someone else in %d (%d after the start)\n", frames, fastest, missed, wrong, late); CHECK(!missed && !late);
+    Follow f; CHECK(!f.is(1, {0, 0, 0})); f.player({0, 0, 0}); CHECK(f.is(1, {0, .01, 0}) && !f.is(1, {.5, 0, 0}) && f.is(2, {0, .01, 0}) && !f.is(2, {3, 0, 0}));
+    f.player({40, 0, 0}); f.is(3, {0, .01, 0}); CHECK(f.is(3, {40, 0, 0}));  // through a door: the body is there at once
+    f.player({40, 0, 0}); CHECK(f.is(4, {40, 0, 0}) && !f.is(4, {0, .01, 0})); f.lost(); CHECK(!f.is(5, {40, 0, 0}));
+}
 int main(int argc, char** argv) {
+    follow();
     { M34 m = mul(mul(spin(0, 30), spin(1, 50)), moved({1, 2, 3})), i; CHECK(inverse(m, i)); P3 p{.3, .4, .5}; CHECK(len(at(at(p, m), i) - p) < 1e-12); float bone[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}; P3 q = at({1, 1, 1}, fromBone(bone)); CHECK(q.x == 10 && q.y == 26 && q.z == 42); }
     test(own()); for (int i = 1; i < argc; i++) { std::string t = sm::readFile(argv[i]); test(body::read(gsc::Bytes(t.begin(), t.end()))); }
     printf(fails ? "%d FAILED\n" : "rig tests passed\n", fails); return fails ? 1 : 0;

@@ -57,13 +57,27 @@ static void readTypes() {
 }
 
 // --- One change, from the first column to the last --------------------------------------------------------------------------
-struct Change { Cause cause; bool strict; std::vector<int> dug, laid; std::vector<int64_t> left; int refused = -1; };
+struct Change { Cause cause; bool strict; std::vector<int> dug, laid; std::vector<int64_t> left; int refused = -1; const uint8_t* params = nullptr; std::vector<sm::Spot> spots; std::map<int, int> places; };
 static thread_local Change* t_change; static thread_local const Cause* t_queued; static thread_local void* t_through;
 struct Run { int top, base; uint8_t type; };
 // The pieces of a column that touch lo to hi. The lowest isn't cut off at lo, because water put in the air pours down to the ground.
 static void runs(const uint8_t* strip, int lo, int hi, std::vector<Run>& out) {
     out.clear(); const uint64_t* r = read<const uint64_t*>(strip, 0); int top = 0xFFF;
     for (int i = 0, n = read<uint16_t>(strip, 10); r && i < n && top >= lo; i++) { int base = int(r[i] >> 34 & 0xFFF); if (base <= hi) out.push_back({std::min(top, hi), base, uint8_t(r[i] >> 50)}); top = base - 1; }
+}
+// Where in the world something came out of the ground. A change says where it starts, in cells, and a column knows its place within a square
+// of 32 by 32 columns. A few places per material are kept, picked evenly from all of them.
+static constexpr float kStud = .08f, kPlate = .032f;
+static void remember(Change& c, int kind, const uint8_t* strip, const uint8_t* part, int y) {
+    const int seen = c.places[kind]++; size_t to = c.spots.size(); if (seen >= sm::Survival::kPieces) { const int k = rand() % (seen + 1); if (k >= sm::Survival::kPieces) return; for (size_t i = 0, n = 0; i < c.spots.size(); i++) if (c.spots[i].material == kind && int(n++) == k) to = i; }
+    int x = read<int>(c.params, 0x20), z = read<int>(c.params, 0x28), step = 1;
+    if (part) if (const uint8_t* first = read<const uint8_t*>(part, 0x68); first && strip >= first) {
+        const int shift = part[0x20] & 7, wide = part[0x22]; const size_t at = size_t(strip - first) / 16;
+        if (wide && at < size_t(wide) * part[0x21]) { step = 1 << shift; const bool around = read<int>(c.params, 0x2C) != 0; auto put = [&](int& from, int in) { int d = (in - from) & 31; if (around && d > 15) d -= 32; from += d; }; put(x, int(at) / wide * step); put(z, int(at) % wide * step); }
+    }
+    const uint8_t *world = read<const uint8_t*>(g_base, kWorld), *loaded = world ? read<const uint8_t*>(world, 0x280) : nullptr; const int half = (loaded ? read<uint16_t>(loaded, 0x1190) : 4000) >> 1;
+    sm::Spot s; s.material = kind; s.known = true; s.at[0] = (float(x - half * 32) + step * .5f) * kStud; s.at[1] = float(y) * kPlate; s.at[2] = (float(z - half * 32) + step * .5f) * kStud;
+    if (to < c.spots.size()) c.spots[to] = s; else c.spots.push_back(s);
 }
 typedef int (*WriteFn)(uint8_t*, void*, void*, const uint8_t*, int, uint8_t, uint8_t); static WriteFn g_write;
 static int hkWrite(uint8_t* strip, void* terrain, void* part, const uint8_t* span, int mode, uint8_t a, uint8_t b) {
@@ -79,7 +93,7 @@ static int hkWrite(uint8_t* strip, void* terrain, void* part, const uint8_t* spa
         const Run &x = before[i], &y = after[j]; int n = std::min(x.top, y.top) - std::max(x.base, y.base) + 1;
         if (n > 0 && x.type != y.type) {
             int was = x.type == air ? -1 : g_kind[x.type], is = y.type == air ? -1 : g_kind[y.type]; bool undo = c->cause == sm::BY_UNDO;
-            if (was >= 0 && (y.type == air || undo)) c->dug[size_t(was)] += n;                            // painting over something doesn't free it, undoing the paint does
+            if (was >= 0 && (y.type == air || undo)) { c->dug[size_t(was)] += n; if (!undo) remember(*c, was, strip, (const uint8_t*)part, std::min(x.top, y.top) - n / 2); }                            // painting over something doesn't free it, undoing the paint does
             if (is >= 0 && (undo ? x.type == air : c->cause == sm::BY_TOOL)) { c->laid[size_t(is)] += n; c->left[size_t(is)] -= n; }
         }
         if (x.base >= y.base) i++; else j++;
@@ -98,7 +112,7 @@ static uintptr_t hkPerform(void* palette, uint8_t* params, void* locks) {
     const Cause* direct = find(kDirect, std::size(kDirect), __builtin_return_address(0)); Cause cause{}; bool ours = direct; if (direct) cause = *direct;
     else { std::lock_guard<std::mutex> l(g_mutex); auto it = g_jobs.find(params - 0x48); if (it != g_jobs.end()) { ours = true; cause = it->second; } }
     if (!ours || t_change || !realGround(params)) return g_perform(palette, params, locks);
-    Change c{cause, false, {}, {}, {}}; bool free = false;
+    Change c{cause, false, {}, {}, {}}; c.params = params; bool free = false;
     {
         std::lock_guard<std::mutex> l(g_lock); if (!g_game.enabled) return g_perform(palette, params, locks);
         readTypes(); size_t n = sm::gMaterials.size(); c.dug.resize(n); c.laid.resize(n); c.left = g_game.cells;
@@ -107,7 +121,7 @@ static uintptr_t hkPerform(void* palette, uint8_t* params, void* locks) {
     }
     t_change = &c; uintptr_t r = g_perform(palette, params, locks); t_change = nullptr;
     std::lock_guard<std::mutex> l(g_lock); if (free && cause == sm::BY_TOOL) std::fill(c.laid.begin(), c.laid.end(), 0);
-    g_game.terrainChanged(cause, c.dug, c.laid, c.refused, native::usedTool(), seconds(), rand() % 1000, rand()); return r;
+    g_game.terrainChanged(cause, c.dug, c.laid, c.refused, native::usedTool(), seconds(), rand() % 1000, rand(), c.spots); return r;
 }
 
 // --- Who asked ---------------------------------------------------------------------------------------------------------------

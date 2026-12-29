@@ -111,6 +111,23 @@ inline Bytes encodeDds(const Image& src, bool alpha, const uint8_t* mark = nullp
     return o;
 }
 
+// With parts that aren't there at all, in the smallest format and one size only, which is how the game stores sheets of icons.
+inline Bytes encodeCutout(const Image& im) {
+    Bytes o = encodeDds(Image{8, 8, std::vector<uint8_t>(256, 0)}, false); o.resize(128); auto put = [&](size_t at, uint32_t v) { for (size_t i = 0; i < 4; i++) o[at + i] = uint8_t(v >> (8 * i)); };
+    put(12, uint32_t(im.h)); put(16, uint32_t(im.w)); put(20, uint32_t(im.w / 4 * (im.h / 4) * 8)); put(28, 1); put(108, 0x1000);
+    for (int y = 0; y + 3 < im.h; y += 4) for (int x = 0; x + 3 < im.w; x += 4) {
+        uint8_t b[64], e[8]; int clear = 0, sum[3] = {}; for (int i = 0; i < 16; i++) { memcpy(b + i * 4, &im.px[(size_t(y + i / 4) * size_t(im.w) + size_t(x + i % 4)) * 4], 4); if (b[i * 4 + 3] < 128) clear++; else for (int k = 0; k < 3; k++) sum[k] += b[i * 4 + k]; }
+        if (clear == 16) { const uint8_t none[8] = {0, 0, 0, 0, 255, 255, 255, 255}; o.insert(o.end(), none, none + 8); continue; }
+        if (!clear) { encodeColor(b, e); o.insert(o.end(), e, e + 8); continue; }
+        for (int i = 0; i < 16; i++) if (b[i * 4 + 3] < 128) for (int k = 0; k < 3; k++) b[i * 4 + k] = uint8_t(sum[k] / (16 - clear));
+        encodeColor(b, e); uint16_t c0 = uint16_t(e[0] | e[1] << 8), c1 = uint16_t(e[2] | e[3] << 8); if (c0 > c1) std::swap(c0, c1);  // this order means: two colors, one between them, and nothing
+        int pal[3][3]; from565(c0, pal[0]); from565(c1, pal[1]); for (int k = 0; k < 3; k++) pal[2][k] = (pal[0][k] + pal[1][k]) / 2;
+        uint32_t bits = 0; for (int i = 0; i < 16; i++) { uint32_t best = 3; if (b[i * 4 + 3] >= 128) { int least = 1 << 30; for (uint32_t q = 0; q < 3; q++) { int d = 0; for (int k = 0; k < 3; k++) { const int z = pal[q][k] - b[i * 4 + k]; d += z * z; } if (d < least) { least = d; best = q; } } } bits |= best << (2 * i); }
+        const uint8_t r[8] = {uint8_t(c0), uint8_t(c0 >> 8), uint8_t(c1), uint8_t(c1 >> 8), uint8_t(bits), uint8_t(bits >> 8), uint8_t(bits >> 16), uint8_t(bits >> 24)}; o.insert(o.end(), r, r + 8);
+    }
+    return o;
+}
+
 struct Dds { int w = 0, h = 0, mips = 1; bool dxt1 = true; size_t size = 0; };  // size includes the header
 inline bool describe(const uint8_t* d, size_t n, Dds& o) {
     auto u = [&](int at) { return uint32_t(d[at] | d[at + 1] << 8 | d[at + 2] << 16) | uint32_t(d[at + 3]) << 24; };

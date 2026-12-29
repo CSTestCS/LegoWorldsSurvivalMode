@@ -30,19 +30,22 @@ with the app, switch to another one first.
   material. Spades, pickaxes, drills and pneumatic hammers collect more bricks.
 - **Materials** are the game's own: grass, mud, sand, stone, lava, ice, wood, crystal, candy, water, the LEGO colors,
   metals, see-through and glowing bricks, 160 in all. The app also adds any others it finds in your game files.
-- **Collecting:** whatever destroys terrain gives you its bricks: the Landscape and Build Tools, spades, pickaxes,
-  pneumatic hammers, explosions, things that dig where they land, and vehicles that dig, drill or flatten. The mod reads
-  this from the game's own terrain, so you get exactly what was removed, in the right material, on screen or not.
+- **Collecting:** whatever destroys terrain makes its bricks drop right there: the Landscape and Build Tools, spades, pickaxes,
+  pneumatic hammers, explosions, things that dig where they land, and vehicles that dig, drill or flatten. They look like Gold
+  Bricks made of that material, fall and bounce like studs, and are yours once you walk or drive over them. Like studs they blink and
+  disappear when nobody picks them up, here after two and a half minutes. A big dig drops a few bricks that are worth more each. The mod
+  reads what was removed from the game's own terrain, so it is always the exact amount.
 - **Spending:** building, painting, placing copies and raising land use up exactly the bricks you put down. When a material runs
   out, the build stops there. Undo gives the bricks back. What vehicles and paint bolts leave behind is free.
 - **Gear in every material:** your first brick of a material unlocks gear made from it in the F8 workshop. You can also
-  find finished gear: in chests, on defeated enemies, with big studs, and now and then while digging, the more so with big digs.
+  find finished gear: in chests, on defeated enemies, with big studs, and now and then while digging, the more so with big digs. It
+  drops on the ground like fruit and other items, and you have it once you pick it up.
   Each material has its own strength, durability, price and bonus. Gear is drawn as the material itself: lava flows and gives off
   light, metals mirror the surroundings, neon glows.
 - **Props and creatures:** the Discovery Tool only places as many things as you picked up with it (12 at most). What you take out of your backpack is
   always yours to place.
 - **Armor** for head, torso and legs shows on your character and reduces damage. A helmet hides hair and hats, chest armor hides
-  capes and things on the back or neck, until you take it off. **Weapons** add damage. Everything
+  capes and things on the back, until you take it off or it breaks. **Weapons** add damage. Everything
   breaks at zero durability and then disappears from your character.
 
 ## Survival Forge
@@ -56,6 +59,7 @@ with the app, switch to another one first.
   the character's own bone weights, and the mod moves it with the bones in the game. **Pose** under the preview shows how it bends.
 - **Character parts:** add hats, hair, back items, capes, beards, faces, and torso, arm, hip and leg prints to the
   game's character editor. Set a print's position, size and the color behind it here, and it looks the same everywhere it is used.
+  Each has its own icon there, and so does every character.
   A torso print only shows on the front, unless you give the back its own picture or the same one.
 - **Characters:** combine any part in the game with your own. Give each part one of the game's own colors or any other,
   and type or drag its position, rotation and size. Choose how the character moves, which of the game's weapons, tools and

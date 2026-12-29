@@ -1,4 +1,5 @@
-// The game's own side of the mod's gear: the backpack, the chests, who the player is, and what the player's character wears.
+// The game's own side of the mod's gear: the backpack, the chests, what drops into the world (pickups.h), who the player is, and what
+// the player's character wears.
 //
 // Forge adds places to the game's list of items (standins.txt), as many as the game has numbers for. The rules decide what is in
 // which. This file passes that on: it turns a place into the item it holds, with the function the game itself has for making one
@@ -24,7 +25,7 @@ static constexpr struct { uint32_t at; uint8_t start[5]; } kUsed[] = {
     {0x522300, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x6958E0, {0x48, 0x89, 0x5C, 0x24, 0x08}}, {0x6A74D0, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x138F9B0, {0x4C, 0x89, 0x44, 0x24, 0x18}},
     {0x6F5010, {0x48, 0x8B, 0x41, 0x20, 0x4C}}, {0x1391D60, {0x48, 0x89, 0x5C, 0x24, 0x08}}, {0x0B0170, {0x48, 0x89, 0x74, 0x24, 0x18}}, {0x1392200, {0x40, 0x53, 0x48, 0x83, 0xEC}},
     {0x696870, {0x89, 0x54, 0x24, 0x10, 0x48}}, {0x6A1BD0, {0x48, 0x85, 0xD2, 0x74, 0x49}}, {0x6E68D0, {0x40, 0x55, 0x56, 0x48, 0x83}}, {0xD34350, {0x48, 0x8B, 0x81, 0xE8, 0x00}},
-    {0xA08DC0, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0xD22950, {0x40, 0x57, 0x48, 0x83, 0xEC}}, {0xD24F70, {0x4C, 0x8B, 0xDC, 0x57, 0x48}}, {0xD2F1E0, {0x48, 0x89, 0x5C, 0x24, 0x10}},
+    {0xA08DC0, {0x40, 0x53, 0x48, 0x83, 0xEC}}, 
     {0x75D350, {0x48, 0x8B, 0xC4, 0x57, 0x41}}, {0x789070, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x1153D0, {0x48, 0x83, 0xEC, 0x38, 0x48}}, {0x109230, {0x40, 0x57, 0x48, 0x83, 0xEC}},
     {0x12C390, {0x48, 0x89, 0x5C, 0x24, 0x08}}, {0x5A81A0, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x0F79E0, {0x48, 0x85, 0xD2, 0x0F, 0x84}},
 };
@@ -39,18 +40,19 @@ static LONG CALLBACK onError(EXCEPTION_POINTERS* e) {
     if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || g_guarded != GetCurrentThreadId()) return EXCEPTION_CONTINUE_SEARCH;
     e->ContextRecord->Rip = (DWORD64)goBack; e->ContextRecord->Rsp = (e->ContextRecord->Rsp & ~DWORD64(15)) - 0x108; return EXCEPTION_CONTINUE_EXECUTION;
 }
-// Runs f, which calls into the game. g_lock isn't held meanwhile: the game may come back to the mod.
-template <class F> static bool __attribute__((noinline)) safely(const char* what, F&& f) {
+// Runs f, which calls into the game. g_lock isn't held meanwhile: the game may come back to the mod. only: what is switched off if it
+// fails, instead of everything.
+template <class F> static bool __attribute__((noinline)) safely(const char* what, F&& f, std::atomic<bool>* only = nullptr) {
     const DWORD me = GetCurrentThreadId(); if (g_guarded == me) { f(); return true; }
     for (DWORD none = 0; !g_guarded.compare_exchange_weak(none, me); none = 0) Sleep(0);
-    if (__builtin_setjmp(g_back)) { g_guarded = 0; g_on = false; scene::playerAt(nullptr); logLine("%s failed, so the game's backpack isn't used until the next start", what); return false; }
+    if (__builtin_setjmp(g_back)) { g_guarded = 0; if (only) { *only = false; logLine("%s failed, so that is off until the next start", what); return false; } g_on = false; scene::playerAt(nullptr); logLine("%s failed, so the game's backpack isn't used until the next start", what); return false; }
     f(); g_guarded = 0; return true;
 }
 
 // --- The game's things ------------------------------------------------------------------------------------------------------------
 // Each of the two players controls something, and the game asks that for the character it is: a vehicle or a menu isn't one. Then the last
 // one still counts, as long as the game has it in its list of characters. The first player comes first. Game thread only.
-static std::atomic<uint8_t*> g_who;
+static std::atomic<uint8_t*> g_who; static bool g_riding;  // riding: the player controls something else at the moment
 static uint8_t* player() { return g_who; }
 template <class T = uint8_t*> static T look(const void* p, size_t offset) { T v{}; SIZE_T n = 0; return uintptr_t(p) > 0xFFFF && ReadProcessMemory(GetCurrentProcess(), (const uint8_t*)p + offset, &v, sizeof v, &n) && n == sizeof v ? v : T{}; }
 static uint8_t* findPlayer() {
@@ -60,7 +62,8 @@ static uint8_t* findPlayer() {
         uint8_t* c = nullptr; safely("Finding the player", [&] { c = ((uint8_t*(*)(void*))ask)(controls); }); if (c) maybe.push_back(c);
     }
     if (uint8_t* last = g_who) maybe.push_back(last);
-    size_t best = maybe.size(); int left = 4096; for (uint8_t* c = look(g_base, kCharacters); c && left-- && best; c = look(c, 0x138)) for (size_t i = 0; i < best; i++) if (maybe[i] == c) { found = c; best = i; }
+    const size_t asked = maybe.size() - !!g_who.load(); size_t best = maybe.size(); int left = 4096; for (uint8_t* c = look(g_base, kCharacters); c && left-- && best; c = look(c, 0x138)) for (size_t i = 0; i < best; i++) if (maybe[i] == c) { found = c; best = i; }
+    g_riding = found && best >= asked;
     return found;
 }
 static std::unordered_map<std::string, uint8_t*> g_types;  // game thread only. Items stay where they are once the game has read its list
@@ -125,28 +128,35 @@ static void armed(int& with, int& out) {
         with += has; out += has && holds;
     }
 }
-// Hair and hats don't show through a helmet, nor capes and backpacks through a chestplate. What was hidden comes back afterwards.
+// Hair and hats don't show through a helmet, nor capes and wings through a chestplate. Everything a character has on is a part in a list,
+// each in a named place, and each has a mark that keeps the game from drawing it. The marks come off again as soon as the armor is gone.
+static constexpr uint8_t kHidden = 4;
+static int hides(const std::string& place) {  // 1: a helmet, 2: a chestplate, 0: nothing
+    auto has = [&](const char* what) { return place.find(what) != place.npos; };
+    return has("Hat") || has("Hair") ? 1 : has("Cape") || has("Torso_Attachment") || has("Wings") ? 2 : 0;
+}
+template <class F> static void each(const void* list, size_t head, F&& f) { int left = 200; for (uint8_t* n = look(list, head); n && left--; n = look(n, 0)) if (uint8_t* item = look(n, 0x10)) f(item); }
 static void cover(uint8_t* who, bool head, bool back) {
-    static std::map<uint8_t*, uintptr_t> hidden; if (!head && !back && hidden.empty()) return;
-    uint8_t *body = at<uint8_t*>(who, 0x80), *kind = body ? call<uint8_t*>(0xA08DC0, who) : nullptr, *parts = kind ? call<uint8_t*>(0xD34350, kind) : nullptr; if (!parts) return;
-    std::map<uint8_t*, uintptr_t> still;
-    for (const char* name : {"Hat", "Hair", "Cape", "Torso_Attachment", "Neck"}) {
-        const int id = call<int>(0xD22950, parts, name); if (id < 0) continue;
-        void* held[4] = {}; call(0xD24F70, body, (void*)held, id); uint8_t* p = (uint8_t*)held[0]; if (!p) continue;
-        if (uint8_t* part = at<uint8_t*>(p, 0xA8)) {
-            const bool hide = name[0] == 'H' ? head : back; auto set = (uintptr_t(*)(void*, uintptr_t))at<void*>(at<void*>(part, 0), 0x18); const uintptr_t mask = call(0xD2F1E0, part); auto was = hidden.find(part);
-            if (hide) { still[part] = mask ? mask : was != hidden.end() ? was->second : 0; if (mask) set(part, 0); }
-            else if (was != hidden.end() && !mask && was->second) set(part, was->second);
-        }
-        ((uintptr_t(*)(void*))at<void*>(at<void*>(p, 0), 0x18))(p);  // done with it
+    static std::set<uint8_t*> hidden; static uint8_t *owner, *pool; static std::map<int, int> places; if (!head && !back && hidden.empty()) return;
+    uint8_t* body = look(who, 0x80); if (body != owner) { hidden.clear(); owner = body; pool = nullptr; } if (!body) return;
+    if (!pool) {
+        safely("What the character has on", [&] { uint8_t* kind = call<uint8_t*>(0xA08DC0, who); pool = kind ? call<uint8_t*>(0xD34350, kind) : nullptr; }); if (!pool) return;
+        places.clear(); std::string all; each(pool, 0x100, [&](uint8_t* p) { char name[40] = {}; if (const char* n = look<const char*>(p, 0x10)) for (size_t i = 0; i + 1 < sizeof name; i++) if (!(name[i] = look<char>(n, i))) break; if (int by = hides(name)) { places[look<int>(p, 8)] = by; all += std::string(all.empty() ? "" : ", ") + name; } });
+        static int told; if (told < 5) { told++; logLine("armor covers these places of the character: %s", all.empty() ? "none" : all.c_str()); }
     }
+    std::set<uint8_t*> still; each(body, 0x360, [&](uint8_t* p) {
+        auto by = places.find(look<int>(p, 0x84)); if (by == places.end() || look(p, 0x10) == nullptr) return;
+        const uint8_t marks = look<uint8_t>(p, 0xB0); const bool ours = hidden.count(p), hide = by->second == 1 ? head : back;
+        if (hide) { if (!(marks & kHidden)) { p[0xB0] = marks | kHidden; still.insert(p); static int told; if (told < 5) { told++; logLine("hidden under the %s: place %d", by->second == 1 ? "helmet" : "chestplate", by->first); } } else if (ours) still.insert(p); }
+        else if (ours) p[0xB0] = marks & uint8_t(~kHidden);
+    });
     hidden = still;
 }
 
 // --- A few times a second ---------------------------------------------------------------------------------------------------------
-struct Item { int number, state; std::string type, label, like, model; };  // state: 0 not there, 1 handed out by a chest, 2 owned
+struct Item { int number, state; std::string type, label, like, model; };  // state: 0 not there, 1 in a chest or in the world, 2 owned
 static void tick(uint8_t* who) {
-    std::vector<Item> items; std::set<std::string> people, unlocked, patterns; std::vector<int> picked; int held = -1, there = 0, mine = 0, inside = 0; int lost = 0; bool head, back; int request = g_request.exchange(-1);
+    std::vector<Item> items; std::set<std::string> people, unlocked, patterns; std::vector<int> picked; int held = -1, there = 0, mine = 0, inside = 0; int lost = 0; int request = g_request.exchange(-1);
     {
         std::lock_guard<std::mutex> l(g_lock); if (g_game.stands.empty()) return;
         std::unordered_map<int, std::pair<int, const sm::Owned*>> have; if (g_game.enabled) { for (auto& o : g_game.waiting) have[o.stand] = {1, &o}; for (auto& o : g_game.bag) have[o.stand] = {2, &o}; }
@@ -154,7 +164,6 @@ static void tick(uint8_t* who) {
             if (h == have.end()) items.push_back({s.number, 0, s.type, "", "", ""}); else { const sm::Owned& o = *h->second.second; const std::string m = g_game.modelOf(o); auto k = g_game.like.find(o.def); items.push_back({s.number, !m.empty() && k != g_game.like.end() ? h->second.first : 0, s.type, g_game.label(o), k != g_game.like.end() ? k->second : "", m}); } }
         patterns = g_game.patterns;
         for (auto& d : g_game.defs) people.insert(d.owners.begin(), d.owners.end());
-        head = g_game.enabled && scene::wearing(models::HEAD); back = g_game.enabled && scene::wearing(models::TORSO);
     }
     uint8_t *list = global(kOwned), *folk = global(kPeople); if (!list) return;
     uint8_t* hand = inHand(who);
@@ -164,7 +173,7 @@ static void tick(uint8_t* who) {
         if (type == hand && g_is[type] != i.like + "|" + i.model) { if (g_is[type].empty() && i.state == 2) request = i.number; if (uint8_t* c = carried(who, type); c && c[0x94] == 3) putAway(who, c); hand = nullptr; }  // what was in this place is gone, or the game kept it in hand from last time
         if (!become(type, i.like, i.model)) { takeAway(list, who, type); lost++; continue; }
         uint8_t* entry = nullptr; show(type, i.label); const bool owned = stateOf(list, (const char*)type + 0x10, &entry) >= 2; keepOut(entry);
-        if (i.state == 1) { if (owned) picked.push_back(i.number); }
+        if (i.state == 1) { if (owned || type == hand || carried(who, type)) picked.push_back(i.number); }
         else if (!owned) { alignas(16) uint8_t nobody[0x20] = {}; call(0x138F9B0, list, type, (void*)nobody, uintptr_t(0)); call(0x1392200, list, type); stateOf(list, (const char*)type + 0x10, &entry); keepOut(entry); }
         if (i.state == 2) { mine++; inside += stateOf(list, (const char*)type + 0x10) >= 2; }
         if (type == hand) held = i.number;
@@ -172,7 +181,6 @@ static void tick(uint8_t* who) {
     }
     for (auto& p : patterns) if (uint8_t* type = typeOf(p)) { uint8_t* entry = nullptr; stateOf(list, p.c_str(), &entry); keepOut(entry); *(int*)(type + 0x47C) = kNotForSale; }
     if (folk) for (auto& p : people) if (stateOf(folk, p.c_str()) >= 2) unlocked.insert(p);
-    cover(who, head, back);
     static bool told; if (!told) { told = true; logLine("the game's backpack is in use: %d of %zu places there, %zu of %zu characters with gear unlocked", there, items.size(), unlocked.size(), people.size()); }
     static int count = -1, times; if (count != mine * 1000 + inside && times < 40) { count = mine * 1000 + inside; times++; logLine("%d of the player's %d weapons and pieces of armor are in the backpack", inside, mine); }
     if (static int seen; seen < 5) { int with = 0, out = 0; armed(with, out); if (with > seen) { seen = with; logLine("%d of the player's own characters nearby carry a weapon, %d have it in hand", with, out); } }
@@ -246,6 +254,8 @@ int usedTool() { const int now = tool(); return now >= 0 && now != sm::DISCOVER 
 bool toolsActive() { return g_on && g_tools; }
 bool flyingActive() { return g_on && g_flying; }
 
+#include "pickups.h"
+
 // --- What the mod is in front of --------------------------------------------------------------------------------------------------
 // The game does this once each time the world moves on, before its characters do.
 typedef void (*FrameFn)(float); static FrameFn g_frame;
@@ -255,18 +265,21 @@ static void hkFrame(float step) {
         static bool told, missed; if (who && !told) { told = true; logLine("the player's character is found"); }
         if (!who && !told && !missed && now - first > 60) { missed = true; uint8_t* all = look(g_base, kPlayers); logLine("the player's character isn't found yet (players %d, first %d, controls %d, characters %d)", !!all, !!look(all, 0xA8), !!look(look(all, 0xA8), 0xD0), !!look(g_base, kCharacters)); }
         if (who != last) { last = who; since = now; if (!who) scene::playerAt(nullptr); }
+        if (who) { bool head, back; { std::lock_guard<std::mutex> l(g_lock); head = g_game.enabled && scene::covered(models::HEAD); back = g_game.enabled && scene::covered(models::TORSO); } cover(who, head, back); }
         if (who) { const float p[3] = {look<float>(who, 0x180), look<float>(who, 0x184), look<float>(who, 0x188)}; scene::playerAt(p); }
         if (who && g_tools) followTools(who); else { g_manager = nullptr; g_tool = -1; }
         if (g_on && who && now - since > 5 && now >= next) { next = now + .25; safely("The backpack", [&] { tick(who); }); }
     }
+    drops::frame(g_on ? player() : nullptr, g_riding);
     g_frame(step);
 }
 // The health of anything is kept by a part that knows whose it is, and that can be asked for its character.
 bool hasPlayer() { return g_on && g_who; }
-int isPlayers(const void* health) {
+int isPlayers(const void* health, sm::Spot* where) {
     if (!g_on || !g_who) return -1;
     uint8_t *owner = look(health, 0x30), *table = look(owner, 0), *who = nullptr; if (!table || table < g_base || table > g_base + 0x4000000) return -1;
     if (!safely("Finding whose health it is", [&] { uint8_t* thing = call<uint8_t*>(kThing, owner); if (thing) who = at<uint8_t* (*)(void*)>(at<uint8_t*>(thing, 0), 0x590)(thing); })) return -1;
+    if (who && where) { for (size_t i = 0; i < 3; i++) where->at[i] = look<float>(who, 0x180 + i * 4); where->at[1] += .2f; where->known = true; }
     return who && who == player();
 }
 // The player picked an item in the backpack.
@@ -352,6 +365,20 @@ static int64_t hkRead(uint8_t* file, uint8_t* to, uintptr_t most) {
 
 bool active() { return g_on; }
 void hold(int stand) { g_request = stand; }
+// The game's character editor looks for an icon by its name, on sheets that it has a fixed list of. The mod's names are on the mod's
+// own sheets. One function gets the sheet's file, the other a sheet that is loaded.
+static std::map<std::string, std::string> g_icons;  // name -> file
+static const char* sheetOf(const char* name) {
+    if (!name || (name[0] | 32) != 'l' || (name[1] | 32) != 'w') return nullptr;
+    std::string n = name; for (char& c : n) c = char(std::toupper(uint8_t(c))); auto it = g_icons.find(n); if (it == g_icons.end()) return nullptr;
+    return it->second.c_str();
+}
+static void iconShown(const char* name, bool there) { static int told; if (told < 4) { told++; logLine("the character editor's icon %s is %s", name, there ? "there" : "missing"); } }
+typedef uint8_t (*IconFn)(void*, const char*, const char*); static IconFn g_icon;
+static uint8_t hkIcon(void* to, const char* file, const char* name) { const char* mine = sheetOf(name); if (!mine) return g_icon(to, file, name); const uint8_t r = g_icon(to, mine, name); iconShown(name, r); return r; }
+typedef uint8_t (*SpriteFn)(void*, void**, const char*); static SpriteFn g_sprite;
+static uint8_t hkSprite(void* to, void** sheet, const char* name) { const char* mine = sheetOf(name); if (!mine) return g_sprite(to, sheet, name); const uint8_t r = g_icon(to, mine, name); iconShown(name, r); return r; }
+
 void install(bool backpack) {
     static std::atomic<bool> done; if (done.exchange(true)) return;
     bool test = false; g_base = patch::gameBase(&test);
@@ -359,10 +386,12 @@ void install(bool backpack) {
     if (!backpack) return;
     for (auto& u : kUsed) if (!test && !patch::same(g_base + u.at, u.start, 5)) { logLine("backpack: the game's code at %x is different, so this is off", u.at); return; }
     const std::vector<uint8_t> frame = {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA1};
-    for (auto& s : sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")).shapes) g_stored[s.number] = s;
+    const sm::Standins in = sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")); for (auto& i : in.icons) g_icons[i.first] = "icons\\LWSM\\parts" + std::to_string(i.second) + ".tsh";
+    for (auto& s : in.shapes) g_stored[s.number] = s;
     AddVectoredExceptionHandler(0, onError);
     g_on = patch::put(g_base, {{0xA22FE0, {0x48, 0x8B, 0xC4, 0x55, 0x48, 0x8D, 0x68, 0xA1, 0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00}, (void*)hkFrame, (void**)&g_frame}, {0xB7EF49, frame, (void*)hkTake, (void**)&g_take}, {0x1390840, frame, (void*)hkLoot, (void**)&g_loot},
         {0x1A2940, {0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x53, 0x55, 0x56, 0x41, 0x54}, (void*)hkFind, (void**)&g_find}, {0x1AE900, {0x40, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x28, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkRead, (void**)&g_read}}, "backpack");
-    if (g_on) installTools(test);
+    if (g_on) { installTools(test); drops::install(test); }
+    if (g_on && !g_icons.empty()) patch::put(g_base, {{0x52A5F0, {0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x70}, (void*)hkIcon, (void**)&g_icon}, {0x52A3F0, {0x40, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x49, 0x8B, 0xF0, 0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xD9}, (void*)hkSprite, (void**)&g_sprite}}, "icon");
 }
 }  // namespace native

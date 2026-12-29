@@ -394,6 +394,23 @@ inline void writeGear(const World& w, const fs::path& game, const content::Templ
 }
 inline void removePatch(const fs::path& game) { for (auto& p : content::Files::patches(game)) if (content::Files::isOurs(p.second)) { std::error_code ec; fs::remove(p.second, ec); if (ec) throw content::Problem("Windows wouldn't let me replace the mod's files. Close LEGO Worlds and try again."); } }
 
+// The brick that comes out of the ground: the shape of the game's Gold Brick, without its color. Its middle is at 0, and it is as big as a
+// brick of 2 by 2 studs in the world.
+inline Mesh looseBrick(const World& w, bool* own = nullptr) {
+    static constexpr float kLongest = .18f / kUnit; Mesh m; if (own) *own = false;
+    try {
+        std::string file = w.finder->model("CHARS\\MISC\\ITEMS\\DISCOVERYBRICK"); if (file.empty()) file = w.finder->named("DISCOVERYBRICK_DX11.GSC");
+        if (!file.empty()) { content::ModelFile from; from.file = file; for (auto& b : readModel(w.files, from).bits) if (!b.glass) m.insert(m.end(), b.mesh.begin(), b.mesh.end()); }
+    } catch (std::exception&) { m.clear(); }
+    if (m.empty()) { if (own) *own = true; prism(m, {0, 0, 0}, {1, .6f, 1}); for (float x : {-.5f, .5f}) for (float z : {-.5f, .5f}) cylinder(m, {x, .6f, z}, .3f, .2f); }
+    Vec lo, hi; bounds(m, lo, hi); const Vec mid = (lo + hi) * .5f, size = hi - lo; const float k = kLongest / std::max({size.x, size.y, size.z, 1e-6f});
+    for (auto& v : m) { v.p = (v.p - mid) * k; std::fill_n(v.c, 4, uint8_t(255)); } return m;
+}
+
+}  // namespace studio
+#include "icons.h"
+
+namespace studio {
 // Builds everything again from what's in the SurvivalMode folder.
 inline Report rebuild(const fs::path& game, const World& w, const Progress& say) {
     Report rep; rep.notes = w.notes; const fs::path mod = modDir(game); std::error_code ec; fs::create_directories(mod / "models", ec); fs::create_directories(mod / "characters", ec); fs::create_directories(mod / "parts", ec);
@@ -403,7 +420,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say)
     say("Preparing models"); const content::Template base = content::findTemplate(w.files); auto items = allItems(game, &w);
     auto shape = [&](const sm::ItemDef& d, tex::Image* picture = nullptr) { Mesh m; tex::Image im; try { itemShape(&w, mod / "items", d, m, im); } catch (std::exception& e) { rep.notes.push_back(d.name + ": " + e.what()); m = simpleShape(d); } if (picture) *picture = std::move(im); return m; };
     auto save = [&](const std::string& name, const std::string& bytes) { if (!sm::writeFile(mod / "models" / name, bytes)) throw content::Problem("Windows wouldn't let me write to the game folder."); };
-    std::set<std::string> keep, shaped;
+    const std::string kBrickMesh = std::string(sm::kLooseBrick) + "." + models::kPieceIds[models::HAND] + ".mesh"; std::set<std::string> keep{kBrickMesh}, shaped;
     for (auto& d : items) {
         if (d.game) { keep.insert(d.id + "." + models::kPieceIds[models::HAND] + ".mesh"); continue; }
         tex::Image sheet; Mesh m = shape(d, &sheet); if (m.empty()) { rep.notes.push_back(d.name + " isn't in the game yet, because it has no model. Import one or pick one from the game."); continue; }
@@ -459,6 +476,10 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say)
             standins += "like " + d.id + " " + type + "\n"; likes[d.id] = like; if (!fresh.usual) fresh.usual = like;
             if (last < sm::kCopies - 500) { const int n = number(); const std::string file = "LWSM\\M" + std::to_string(n); fresh.models.push_back({file, n, low}); standins += "model " + std::to_string(n) + " " + file + " " + d.id + "\n"; }
         }
+        if (!fresh.models.empty()) {  // last, because the first one is what empty places look like
+            const Mesh m = looseBrick(w); gsc::Mesh g = toGame(m, moveBy({}), {}); const int n = number(); const std::string file = "LWSM\\M" + std::to_string(n); fresh.models.push_back({file, n, toGame(m, moveBy({}), {}, 500)});
+            base.orient(g); save(kBrickMesh, models::toFile(models::pack(g, base.streams))); standins += "model " + std::to_string(n) + " " + file + " " + sm::kLooseBrick + "\n";
+        }
         // What the player's own characters carry is an item of its own, used like the one it is based on. The player doesn't get those.
         std::set<std::string> held; for (auto& c : people) if (!c.weapon.compare(0, 5, "item:")) held.insert(c.weapon.substr(5));
         for (auto& k : held) {
@@ -490,8 +511,10 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say)
     sm::writeFile(mod / "owners.txt", owners);
 
     { std::error_code none; for (const char* old : {"pictures.txt", "tools.txt"}) fs::remove(mod / old, none); }  // from before the mod asked the game which tool is out
-    sm::writeFile(mod / "materials.txt", sm::materialsToText(w.materials, w.biomes)); say("Building the new game files");
-    content::Builder b(w.files, w.catalog, built, fresh); content::Result r = b.build(people); sm::writeFile(mod / "standins.txt", standins + r.places);
+    sm::writeFile(mod / "materials.txt", sm::materialsToText(w.materials, w.biomes));
+    say("Drawing icons"); std::map<std::string, tex::Image> portraits; for (auto& p : people) try { portraits[p.id] = portrait(w, built, p); } catch (std::exception& e) { rep.notes.push_back(p.name + "'s icon: " + e.what()); }
+    for (auto& p : built) try { p.icon = partIcon(w, p); } catch (std::exception& e) { rep.notes.push_back(p.part.name + "'s icon: " + e.what()); }
+    say("Building the new game files"); content::Builder b(w.files, w.catalog, built, fresh); b.portraits = std::move(portraits); content::Result r = b.build(people); sm::writeFile(mod / "standins.txt", standins + r.places);
     for (auto& n : r.notes) rep.notes.push_back(n);
     rep.characters = r.added.size(); rep.items = r.items; content::Bytes data = r.files.build(content::Files::kTitle);
     say("Writing the new game files"); fs::path tmp = mod / "patch.tmp"; if (!sm::writeFile(tmp, std::string(data.begin(), data.end()))) throw content::Problem("Windows wouldn't let me write to the game folder.");

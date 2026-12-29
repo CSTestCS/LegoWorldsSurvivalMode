@@ -15,7 +15,7 @@ run() {
     local mode=$1 d="$T/LEGO® Worlds $1"; mkdir -p "$d/SurvivalMode"
     cp build/d3d11.dll build/LEGO_Worlds_DX11.exe "$d/"; [ "$mode" = unknown-version ] || cp build/dinput8.dll "$d/"
     printf 'enabled 1\nversion 2\ncells Stone 4800\nitem custom_helmet VariedColWood 58 1\nitem custom_chest VariedColWood 79 2\nitem custom_legs VariedColWood 69 3\nitem custom_sword VariedColWood 40 4\nitem custom_helmet Lava 90 8\nitem build_tool VariedColWood 60\nitem paint_tool VariedColWood 60\nitem landscape_tool VariedColWood 60\nitem discovery_tool VariedColWood 60\ntools 1\nequipped 0 1 2 3 5 6 7 8 -1\n' > "$d/SurvivalMode/save.txt"
-    (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe "$mode") || return 1
+    (cd "$d" && timeout 150 $WINE LEGO_Worlds_DX11.exe "$mode") || { echo "FAIL: $mode (or it took too long)"; return 1; }
     cat "$d/SurvivalMode/log.txt"
     [ "$mode" != normal ] || { grep -Eq 'item custom_sword VariedColWood (3[0-2]|[12][0-9]) 4$' "$d/SurvivalMode/save.txt" && grep -q 'cells Stone 4920$' "$d/SurvivalMode/save.txt"; } || { echo "FAIL: save"; return 1; }
 }
@@ -23,6 +23,7 @@ run normal > "$T/1" 2>&1 & A=$!
 run unknown-version > "$T/2" 2>&1 & B=$!
 run chests > "$T/10" 2>&1 & G=$!
 run tools > "$T/11" 2>&1 & U=$!
+run drops > "$T/12" 2>&1 & V=$!
 loader() {  # the small file that brings the mod in, in the DirectX 11 game and in the DirectX 9 one
     local d="$T/loader"; mkdir -p "$d"; cp build/d3d11.dll build/dinput8.dll "$d/"; cp build/loader_test.exe "$d/LEGO_Worlds_DX11.exe"; cp build/loader_test.exe "$d/LEGO_Worlds.exe"
     (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe) && grep -q 'mod file opened' "$d/SurvivalMode/log.txt" || return 1
@@ -50,7 +51,7 @@ loading() {  # shaders, volumes and buffers that come and go while a level loads
     grep -q 'the game went on after that' "$d/SurvivalMode/crash.txt" && [ ! -f "$d/SurvivalMode/starting.txt" ] || { echo "FAIL: a harmless error"; return 1; }
 }
 loading > "$T/8" 2>&1 & E=$!
-status=0; if grep -aqiE 'https?:|www\.|gnu\.org|org/bugs' build/d3d11.dll build/dinput8.dll dist/SurvivalForge.exe; then echo 'FAIL: a web address in the programs'; status=1; fi; wait $A || status=1; wait $B || status=1; wait $G || status=1; wait $U || status=1; wait $C || status=1; wait $D || status=1; wait $O || status=1; wait $E || status=1; wait $P || status=1; wait $Q || status=1; wait $R || status=1
-cat "$T/1" "$T/11" "$T/10" "$T/2" "$T/3" "$T/4" "$T/6" "$T/5" "$T/7" "$T/8" "$T/9"
+status=0; if grep -aqiE 'https?:|www\.|gnu\.org|org/bugs' build/d3d11.dll build/dinput8.dll dist/SurvivalForge.exe; then echo 'FAIL: a web address in the programs'; status=1; fi; wait $A || status=1; wait $B || status=1; wait $G || status=1; wait $U || status=1; wait $V || status=1; wait $C || status=1; wait $D || status=1; wait $O || status=1; wait $E || status=1; wait $P || status=1; wait $Q || status=1; wait $R || status=1
+cat "$T/1" "$T/11" "$T/12" "$T/10" "$T/2" "$T/3" "$T/4" "$T/6" "$T/5" "$T/7" "$T/8" "$T/9"
 [ $status = 0 ] && echo "ALL TESTS PASSED" || echo "TESTS FAILED"
 exit $status

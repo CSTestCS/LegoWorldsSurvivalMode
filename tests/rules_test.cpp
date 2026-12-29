@@ -133,6 +133,19 @@ int main() {
     { std::vector<Material> before = gMaterials; std::string text = "material\tSpookyGrass01\tSpooky Grass\t.3 .36 .22\tSpooky\nmaterial\tToxicGoo\tSlime\t.45 .85 .15\tSpooky\nmaterial\tMud\tMud\t.36 .24 .15\tSwamp\nmaterial\tStone\tStone\t.55 .55 .54\tSpooky,Swamp\nmaterial\tSwampWater\tSwamp Water\t.3 .36 .18\tSwamp\nmaterial\tNewRock\tNew Rock\t.1 .9 .9\t\nmaterial\tbad id\tx\t0 0 0\t\nrubbish\n"; applyMaterials(text);
       CHECK(gMaterials.size() == before.size() + 1 && gMaterials.back().look == ROCK && gBiomes.size() == 2); std::string out = materialsToText(gMaterials, gBiomes); auto copy = before; std::vector<std::string> bio; applyMaterials(out, copy, bio); CHECK(materialsToText(copy, bio) == out);
       gMaterials = before; gBiomes.clear(); }
+    {   // Bricks that drop: nothing is the player's before it is picked up, and nothing gets lost or made up on the way.
+        Survival t; t.setEnabled(true); t.bricksDrop = true; const std::vector<int> none(gMaterials.size()); double now = 100; int64_t dug = 0, there = 0; unsigned r = 7;
+        auto change = [&](Cause c, int in, int out, const std::vector<Spot>& spots = {}) { auto a = none, b = none; a[1] = in; b[1] = out; t.terrainChanged(c, a, b, -1, -1, now += 5, 999, 0, spots); };
+        Spot here; here.material = 1; here.at[0] = 5; here.known = true; Spot other = here; other.material = 2; other.at[0] = 9;
+        for (int i = 0; i < 400; i++) { r = r * 1103515245 + 12345; const int n = int(r >> 16) % (i % 50 ? 40 : 60000); change(i % 2 ? BY_FORCE : BY_HAND, n, 0, {other, here}); dug += n; CHECK(t.cells[1] == 0 && t.loose.size() <= Survival::kMostLoose); }
+        for (auto& l : t.loose) { there += l.cells; CHECK(l.material == 1 && l.cells > 0 && l.cells % Survival::kBrick == 0 && l.from.known && l.from.at[0] == 5); }
+        CHECK(there + t.crumbs[1] == dug && t.crumbs[1] < Survival::kBrick);
+        for (auto& l : t.loose) t.collected(l.material, l.cells);
+        t.loose.clear(); CHECK(t.cells[1] == there && t.lastDug == 1 && t.known[1]);
+        // Undoing a dig before its bricks were picked up can't be used to get them twice.
+        const int64_t had = t.cells[1]; t.cells[1] = 0; t.crumbs[1] = 0; change(BY_HAND, 120, 0); change(BY_UNDO, 0, 120); CHECK(t.cells[1] == 0); for (auto& l : t.loose) t.collected(1, l.cells);
+        CHECK(t.cells[1] == 0); t.collected(1, 24); CHECK(t.cells[1] == 24 && had > 0);
+    }
     CHECK(safeId("../My  Hat!! ") == "my_hat"); CHECK(safeId("®®").empty());
     printf(failed ? "%d FAILED\n" : "rules: all passed\n", failed);
     return failed != 0;

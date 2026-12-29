@@ -308,7 +308,21 @@ inline NewPart partFromText(const std::string& id, const std::string& t) {
 
 // What the app hands over for each new model or picture. Meshes are in game units, relative to the locator they hang from.
 inline bool isSheet(const tex::Image& im) { return im.w >= 1024 && im.w == im.h; }  // a face with all its expressions
-struct Built { NewPart part; gsc::Mesh mesh; tex::Image picture, back; int mark = 0; std::vector<std::string> wornBy, changedBy; };  // back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. changedBy: characters that have a recolored or moved copy of it
+inline constexpr int kPartIcon = 256, kIconsPerSide = 8;  // an icon in the game's character editor, and a sheet of them
+struct IconSheet { std::vector<std::string> names; tex::Image im; };
+// A sheet the way the game stores them: where each icon is, by the hash of its name, and then the picture. The numbers are in the other byte order.
+inline Bytes iconSheet(const IconSheet& s) {
+    Bytes o; auto put = [&](uint32_t v) { for (int i = 3; i >= 0; i--) o.push_back(uint8_t(v >> (8 * i))); }; auto real = [&](float f) { uint32_t v; memcpy(&v, &f, 4); put(v); }; auto text = [&](const char* t, size_t n) { o.insert(o.end(), t, t + n); }; auto name = [&](const char* t) { const size_t n = strlen(t) + 1; o.push_back(uint8_t(n >> 8)); o.push_back(uint8_t(n)); text(t, n); };
+    put(0x4D); text(".CC4HSERHSER", 12); put(6); put(0); text("ROTV", 4); put(0); put(0x15); name("ProjectBlack_QA"); text("\0\0\0\0\0\x6b\x9c\xff", 8); name("alub_packer"); o.pop_back(); text("\0\x18\0\x01\0\x0e", 6);
+    put(uint32_t(24 + 56 * s.names.size())); text(".CC4HSXTHSXT", 12); put(4); text("ROTV", 4); put(uint32_t(s.names.size()));
+    for (size_t i = 0; i < s.names.size(); i++) {
+        const uint32_t x = uint32_t(i) % kIconsPerSide * kPartIcon, y = uint32_t(i) / kIconsPerSide * kPartIcon; const float w = float(s.im.w), h = float(s.im.h), side = kPartIcon;
+        real(float(x) / w); real(1 - (float(y) + side) / h); real((float(x) + side) / w); real(1 - float(y) / h); put(x); put(y); put(kPartIcon); put(kPartIcon); text("1TXD", 4); for (int k = 0; k < 4; k++) put(0);
+        uint32_t hash = 0x811C9DC5; for (char c : upper(s.names[i])) hash = (hash * 0x1000193) ^ uint8_t(c); put(hash);
+    }
+    const Bytes dds = tex::encodeCutout(s.im); o.insert(o.end(), dds.begin(), dds.end()); return o;
+}
+struct Built { NewPart part; gsc::Mesh mesh; tex::Image picture, back, icon; int mark = 0; std::vector<std::string> wornBy, changedBy; };  // back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. changedBy: characters that have a recolored or moved copy of it
 // The game makes a record for everything the player can have, and crashes when there is no room for one. How many it has room for is in
 // one of its settings files, and this raises it. (How many go into a saved game is in there too. That stays as it is: it decides how
 // big those files are, the game takes files of another size for damaged, and the mod keeps its items out of them.)
@@ -461,6 +475,16 @@ class Builder {
     const std::string kDir = "CHARS\\MINIFIG\\LWSM\\";
     static constexpr const char* kSuper = "Chars\\Super_Character\\"; static constexpr const char* kTex = "Chars\\Super_Character_Texture\\";
 
+    // Icons go on sheets of their own. The in-game mod tells the game which sheet a name is on.
+    std::vector<IconSheet> icons_;
+    std::string iconName(const std::string& name, const tex::Image& im) {
+        if (im.w != kPartIcon || im.h != kPartIcon) return "";
+        if (icons_.empty() || icons_.back().names.size() == size_t(kIconsPerSide * kIconsPerSide)) { IconSheet s; s.im.w = s.im.h = kPartIcon * kIconsPerSide; s.im.px.assign(size_t(s.im.w) * size_t(s.im.h) * 4, 0); icons_.push_back(std::move(s)); }
+        IconSheet& s = icons_.back(); const size_t i = s.names.size(), x = i % kIconsPerSide * kPartIcon, y = i / kIconsPerSide * kPartIcon; for (size_t l = 0; l < size_t(kPartIcon); l++) memcpy(&s.im.px[((y + l) * size_t(s.im.w) + x) * 4], &im.px[l * kPartIcon * 4], kPartIcon * 4);
+        s.names.push_back(name); r_.places += "icon " + std::to_string(icons_.size() - 1) + " " + name + "\n"; return name;
+    }
+    void addIcons() { for (size_t i = 0; i < icons_.size(); i++) r_.files.add("ICONS\\LWSM\\PARTS" + std::to_string(i) + "_DX11.TSH", iconSheet(icons_[i])); }
+
     std::string& edit(const std::string& path, const std::string& empty) { auto it = text_.find(path); if (it != text_.end()) return it->second; return text_[path] = f_.has(path) ? f_.readText(path) : empty; }
     void note(const std::string& s) { if (std::find(r_.notes.begin(), r_.notes.end(), s) == r_.notes.end()) r_.notes.push_back(s); }
 
@@ -543,7 +567,7 @@ class Builder {
             change(im, ch, true); addFace(from, up, im);
         } catch (std::exception& e) { note(p.name + ": " + e.what()); return resource(p.main.path, &s, p.special, p.main.tinted ? &p.main : nullptr, p.icon, p.linked, {hash}, false); }
         for (auto& a : u.att) a.file = "FaceTex_" + up;
-        return resource("FaceTex_" + up, &s, "", nullptr, "", {}, {hash}, false);
+        return resource("FaceTex_" + up, &s, "", nullptr, p.icon, {}, {hash}, false);
     }
     // Applies a new color and placement, and returns the customizer entry for the changed part.
     std::string recolor(const Part& p, const Choice& ch, Use& u, const std::string& name, int hash) {
@@ -580,13 +604,13 @@ class Builder {
 
     static Bytes picture(tex::Image im, const uint8_t* mark) { if (im.w < 1) { im.w = im.h = 8; im.px.assign(256, 200); } int side = 64; while (side < 1024 && side < std::max(im.w, im.h)) side *= 2; return tex::encodeDds(tex::resize(im, side, side), false, mark); }
     void addPart(const Built& b, const std::vector<int>& owners, bool open) {
-        const std::string up = "LWSM_" + b.part.id;
+        const std::string up = "LWSM_" + b.part.id, icon = iconName("LWSM_part." + b.part.id, b.icon);
         if (spotFor(b.part.pool)) {
             uint8_t id[16]; if (b.mark) models::mark(b.mark, id);
             addModel(kSuper + pathOf(b), b.mesh, picture(b.picture, b.mark ? id : nullptr));
             // Armor is among the hats and back items. Weapons and leggings have no list of their own in the game's character editor.
             const std::string pool = b.part.pool == "Worn Head" ? "Hat" : b.part.pool == "Worn Torso" ? "Torso_Attachment" : b.part.pool; if (pool == "Hand" || !pool.compare(0, 5, "Worn ")) return;
-            fresh_[pool] += resource(pathOf(b), spotFor(pool), object_, nullptr, "", {}, owners, open); return;
+            fresh_[pool] += resource(pathOf(b), spotFor(pool), object_, nullptr, icon, {}, owners, open); return;
         }
         const char* d = pictureDir(b.part.pool); if (!d || b.picture.w < 1) throw Problem(b.part.name + " needs a picture.");
         if (b.part.pool == "FaceTex") {  // a small character of its own whose texture is a sheet of 4 x 4 expressions
@@ -596,11 +620,11 @@ class Builder {
             if (sheet) out = tex::resize(b.picture, 1024, 1024);
             else { tex::Image one = tex::resize(b.picture, 256, 256); out.w = out.h = 1024; out.px.resize(1024 * 1024 * 4); for (int y = 0; y < 1024; y++) for (int q = 0; q < 4; q++) memcpy(&out.px[size_t(y * 1024 + q * 256) * 4], &one.px[size_t(y % 256) * 1024], 1024); }
             addFace(from, up, out); Spot s{"", 11, 5, 0, ""};
-            fresh_["FaceTex"] += resource("FaceTex_" + up, &s, "", nullptr, "", {}, owners, open); return;
+            fresh_["FaceTex"] += resource("FaceTex_" + up, &s, "", nullptr, icon, {}, owners, open); return;
         }
         const PrintSize s = printSize(b.part.pool); std::string p = pathOf(b); auto save = [&](const std::string& to, const tex::Image& im) { r_.files.add(kTex + to + "_DX11.TEX", tex::encodeDds(tex::resize(im, s.w, s.h), false)); }; save(p, b.picture);
         std::vector<Tinted> l(linkCount(b.part.pool)); if (torso(b)) { save(l[0].path = p + "_back", backOf(b)); } else if (b.part.pool != "Hips") l[0].path = p;  // the first one linked is the back of a torso, or the left arm or leg
-        fresh_[b.part.pool] += resource(p, nullptr, "", nullptr, "", l, owners, open);
+        fresh_[b.part.pool] += resource(p, nullptr, "", nullptr, icon, l, owners, open);
     }
     // The back of a torso is always a picture, just like the front. One without anything on it has the color around the print.
     tex::Image backOf(const Built& b) const {
@@ -677,7 +701,8 @@ public:
 
         // Behaviour.
         const std::string tag = "lwsm_name_" + n.id; const Character *w = c_.find(n.weapon), *v = c_.find(n.voice); if (!v) v = base;
-        std::string t = "txt_file \"Chars\\TemplateCharacters\\MinifigTemplate_standard\"\r\n\r\nname_override_tag " + tag + "\r\nicon_override \"GenericMinifig\"\r\n\r\nhit_points " + std::to_string(n.health) + "\r\ncombat_damage_points " + std::to_string(n.damage) + "\r\n\r\n";
+        const std::string icon = portraits.count(n.id) ? iconName("LWSM_" + n.id, portraits[n.id]) : "";
+        std::string t = "txt_file \"Chars\\TemplateCharacters\\MinifigTemplate_standard\"\r\n\r\nname_override_tag " + tag + "\r\nicon_override \"" + (icon.empty() ? "GenericMinifig" : icon) + "\"\r\n\r\nhit_points " + std::to_string(n.health) + "\r\ncombat_damage_points " + std::to_string(n.damage) + "\r\n\r\n";
         if (n.mood == HOSTILE || n.mood == FIGHTS_BACK) {
             t += "Ability \"LWSM_" + n.id + "_Fight\"\r\n";
             abilities_ += "ability_start \"LWSM_" + n.id + "_Fight\"\r\n" + (n.mood == HOSTILE ? "\tsubability \"AggressiveBehaviour\"\r\n" : "") + "\tsubability \"SolidarityBehaviour\"\r\n\tsubability \"FightReaction\"\r\n";
@@ -731,8 +756,9 @@ public:
         if (!minifigs_.empty()) list("CHARS\\BADGER_MINIFIG.CPJ", minifigs_);
         if (!faces_.empty()) list("CHARS\\BADGER_FACETEX.CPJ", faces_);
         for (auto& t : text_) if (!f_.has(t.first) || f_.readText(t.first) != t.second) r_.files.add(t.first, t.second);
-        return std::move(r_);
+        addIcons(); return std::move(r_);
     }
+    std::map<std::string, tex::Image> portraits;                         // the icons of the characters
     void list(const char* path, const std::vector<cd::Entry>& add) { cd::File x(f_.read(path)); auto* l = x.list("Char Def Files"); if (!l) throw Problem("The game's character list has an unexpected layout."); for (auto& e : add) l->push_back(cd::make(e, "CharDef File")); r_.files.add(path, x.build()); }
 };
 }  // namespace content

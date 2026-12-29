@@ -13,6 +13,7 @@
 #include "../src/rig.h"
 #include "../src/rules.h"
 #include "fake_tools.h"
+#include "fake_pickups.h"
 #include "fake_overlay.h"
 
 static char bigData[0x2C00000];  // makes the published pointer offsets land inside this program
@@ -42,7 +43,7 @@ static int failed;
 static int deeper(int n); static int (*volatile again)(int) = deeper;
 [[gnu::noinline]] static int deeper(int n) { volatile char here[8]; volatile char* below = (volatile char*)(uintptr_t(here) - 0x3000); *below = char(n); const int r = again(n + 1); return r + here[1]; }
 int main(int argc, char** argv) {
-    bool unknownVersion = argc > 1 && !strcmp(argv[1], "unknown-version"), interactive = argc > 1 && !strcmp(argv[1], "show"), stress = argc > 1 && !strcmp(argv[1], "loading"), crashes = argc > 1 && !strcmp(argv[1], "crash"), overlaid = argc > 1 && !strncmp(argv[1], "overlay", 7), tools = argc > 1 && !strcmp(argv[1], "tools"), endless = argc > 1 && !strcmp(argv[1], "endless");
+    bool unknownVersion = argc > 1 && !strcmp(argv[1], "unknown-version"), interactive = argc > 1 && !strcmp(argv[1], "show"), stress = argc > 1 && !strcmp(argv[1], "loading"), crashes = argc > 1 && !strcmp(argv[1], "crash"), overlaid = argc > 1 && !strncmp(argv[1], "overlay", 7), tools = argc > 1 && !strcmp(argv[1], "tools"), endless = argc > 1 && !strcmp(argv[1], "endless"), drops = argc > 1 && !strcmp(argv[1], "drops");
     const bool ownWay = !unknownVersion && !(argc > 1 && !strcmp(argv[1], "overlay-unknown"));  // the place where the game shows pictures is known
     char* base = (char*)GetModuleHandleW(nullptr);
     if (!(bigData < base + 0x2AB3750 && base + 0x2B04978 < bigData + sizeof bigData)) { printf("layout\n"); return 2; }
@@ -51,7 +52,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x3B\xDF", 2)) memcpy(p + i, "\x39\xFB", 2);
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x48\x89\x7B\x30\x48\x89\x7B\x28", 8)) memcpy(p + i, "\x48\x89\x7B\x28\x48\x89\x7B\x30", 8);
     }
-    fake::build(); fake::buildItems(); fake::buildTools(); if (unknownVersion) { fake::image[0x1161D10 + 5] ^= 1; fake::image[0x1390840 + 12] ^= 1; }
+    fake::build(); fake::buildItems(); fake::buildPickups(); fake::buildTools(); if (unknownVersion) { fake::image[0x1161D10 + 5] ^= 1; fake::image[0x1390840 + 12] ^= 1; }
     if (!ownWay) fake::image[0xA9670 + 10] ^= 1;
     uint8_t* before = (uint8_t*)malloc(0x1200000); memcpy(before, fake::image, 0x1200000);
     // What Forge leaves in the SurvivalMode folder: a new shape for the helmet.
@@ -64,7 +65,7 @@ int main(int argc, char** argv) {
     for (const char* f : {"custom_helmet.helmet", "custom_helmet.item", "custom_sword.weapon"}) sm::writeFile(std::string("SurvivalMode/models/") + f + ".mesh", models::toFile(swapped));
     { struct { const char *id, *name; int slot, power, lasts; } made[] = {{"helmet", "Helmet", sm::HEAD, 12, 120}, {"chest", "Chestplate", sm::TORSO, 20, 320}, {"legs", "Leggings", sm::LEGS, 14, 280}, {"sword", "Sword", sm::WEAPON, 50, 80}, {"secret", "Secret", sm::WEAPON, 60, 80}};
       for (auto& m : made) { sm::ItemDef d; d.name = m.name; d.slot = m.slot; d.power = m.power; d.durability = m.lasts; sm::writeFile(std::string("SurvivalMode/items/") + m.id + ".txt", sm::itemToText(d)); } }
-    { std::string t = "look 7 VariedColWood custom_helmet 0\npattern LWSM_like_001\n"; int m = 100; for (int i = 1; i <= 60; i++) { char n[40]; snprintf(n, sizeof n, "slot %d LWSM_place_%03d\n", i, i); t += n; } for (const char* d : {"custom_helmet", "custom_chest", "custom_legs", "custom_sword", "custom_secret"}) { t += std::string("like ") + d + (strstr(d, "helmet") ? " Hat\n" : " Sword\n"); m++; const std::string n = std::to_string(m); t += "model " + n + " LWSM\\M" + n + " " + d + "\nbytes " + n + " id 333\nbytes " + n + " texture 21\nbytes " + n + " mark 400 33168 41360\n"; } sm::writeFile("SurvivalMode/standins.txt", t); }
+    { std::string t = "look 7 VariedColWood custom_helmet 0\nicon 1 LWSM_part.cap\nicon 0 LWSM_kai\npattern LWSM_like_001\n"; int m = 100; for (int i = 1; i <= 60; i++) { char n[40]; snprintf(n, sizeof n, "slot %d LWSM_place_%03d\n", i, i); t += n; } for (const char* d : {"custom_helmet", "custom_chest", "custom_legs", "custom_sword", "custom_secret"}) { t += std::string("like ") + d + (strstr(d, "helmet") ? " Hat\n" : " Sword\n"); m++; const std::string n = std::to_string(m); t += "model " + n + " LWSM\\M" + n + " " + d + "\nbytes " + n + " id 333\nbytes " + n + " texture 21\nbytes " + n + " mark 400 33168 41360\n"; } if (drops) t += "model 120 LWSM\\M120 material_brick\nbytes 120 id 333\nbytes 120 texture 21\nbytes 120 mark 400 33168 41360\n"; sm::writeFile("SurvivalMode/standins.txt", t); }
     sm::writeFile("SurvivalMode/owners.txt", "custom_secret LWSM_kai\n");
     { tex::Image im; im.w = im.h = 64; for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) for (int k = 0; k < 4; k++) im.px.push_back(uint8_t(k < 3 ? 190 : x > 15 && x < 48 && y > 15 && y < 48 ? 255 : 0)); auto b = tex::encodeDds(im, true); for (const char* n : {"custom_helmet", "custom_sword"}) sm::writeFile(std::string("SurvivalMode/models/") + n + ".icon.dds", std::string(b.begin(), b.end())); }
     {   // the helmet bends: all of it follows the second bone of this "body"
@@ -200,11 +201,13 @@ int main(int argc, char** argv) {
         auto look = [&](int x) { Spot s; for (int t : {0, 2}) { ctx->CopyResource(read, tex[t]); D3D11_MAPPED_SUBRESOURCE m; ctx->Map(read, 0, D3D11_MAP_READ, 0, &m); const uint8_t* p = (uint8_t*)m.pData + 9 * m.RowPitch + x * 4; if (!t) { float k = p[3] * .0221837424f; s.light = p[0] / 255.f * k * k; } else for (int i = 0; i < 4; i++) s.c[i] = p[i]; ctx->Unmap(read, 0); } return s; };
         auto until = [&](auto&& f) { return wait(120, [&] { draw(); return f(); }); };
         CHECK(until([&] { return look(54).c[3] == 192; })); const Spot wood = look(54), other = look(9); CHECK(wood.c[0] > wood.c[1] && wood.c[1] > wood.c[2] && wood.light > .01f && wood.light < .6f && other.c[3] != 192);  // brown and lit, on the player and nobody else
-        CHECK(until([] { return !fake::hat.mask; }) && fake::cape.mask == 0x0F && !fake::handles);                                 // no hat under a helmet. The chestplate has no model here, so the cape stays
+        CHECK(until([] { return fake::hat.hidden() && fake::hair.hidden(); }) && !fake::cape.hidden() && !fake::neck.hidden() && !fake::torso.hidden() && fake::hat.b[0xB0] == 0x44);  // no hat or hair under a helmet. The chestplate has no model here, so the cape stays
+        fake::dress(); CHECK(!fake::hat.hidden()); CHECK(fake::step() && fake::hat.hidden());                                       // another hat is hidden before it is drawn
+        { bool flash = false; for (int i = 0; i < 150; i++) { CHECK(fake::step()); frame(1); flash = flash || !fake::hat.hidden(); } CHECK(!flash); }  // also when the player hasn't been in sight for a while
         fake::pick("LWSM_place_008"); CHECK(until([&] { return look(54).c[3] == 64; })); const Spot lava = look(54); printf("wood %.3f (%d %d %d), lava %.3f (%d %d %d)\n", wood.light, wood.c[0], wood.c[1], wood.c[2], lava.light, lava.c[0], lava.c[1], lava.c[2]); CHECK(lava.light > 1 && lava.c[0] > 200 && lava.c[2] < 80);  // gives off light
         { std::set<int> seen; for (int i = 0; i < 12; i++) { until([] { return true; }); Sleep(120); seen.insert(look(54).c[1]); } CHECK(seen.size() > 3); }                                   // and flows
         pass = psh; draw(); CHECK(!look(54).c[3]); pass = nullptr; draw(); pass = firstPs;                                          // not in the passes that add light
-        fake::pick("LWSM_place_008"); CHECK(until([&] { return !look(54).c[3]; })); CHECK(wait(200, [] { return fake::hat.mask == 0xFF; }));
+        fake::pick("LWSM_place_008"); CHECK(until([&] { return !look(54).c[3]; })); CHECK(fake::step() && fake::hat.b[0xB0] == 0x40 && fake::hair.b[0xB0] == 0x40);  // back at once
         fake::pick("LWSM_place_001"); away = 1; CHECK(wait(5, [] { return false; }) == false); draw(); CHECK(!look(54).c[3]); away = 0;   // that body isn't where the player is
         const std::string l = sm::readFile("SurvivalMode/log.txt"); CHECK(l.find("with the game's light: solid") != l.npos && l.find("the material shaders are ready") != l.npos);
     };
@@ -236,6 +239,7 @@ int main(int argc, char** argv) {
     for (const char* n : {"LWSM_place_001", "LWSM_place_004", "LWSM_place_008"}) CHECK(fake::owned[n].package == -1);
     CHECK(fake::owned["Apple"].package == 0); CHECK(log().find("the player's character is found") != std::string::npos && log().find("5 of the player's 5 weapons and pieces of armor are in the backpack") != std::string::npos);
     fake::driving = true; fake::owned.erase("LWSM_place_008"); CHECK(wait(60, [] { return fake::have("LWSM_place_008") == 2; })); fake::driving = false;  // in a vehicle the player is still there
+    CHECK(fake::icon("LWSM_part.Cap", false, "icons\\LWSM\\parts1.tsh") && fake::icon("LWSM_kai", true, "icons\\LWSM\\parts0.tsh") && fake::icon("Pirate_Hat", false, "icons\\customiserparts\\icontpage_hat.tsh") && fake::icon("Cowboy", true, "loaded") && fake::icon("LWSM_other", true, "loaded"));
     // Every item in every material is a model of its own to the game, made of the one file that is there.
     { using namespace fake; const std::string dir = "CHARS\\MISC\\ITEMS\\"; const auto shape = stored(false), skin = stored(true); auto differ = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) { std::set<size_t> d; if (a.size() == b.size()) for (size_t i = 0; i < a.size(); i++) if (a[i] != b[i]) d.insert(i); return d; };
       for (size_t piece : {7, 24, 402, 4096, 1000000}) {
@@ -255,7 +259,7 @@ int main(int argc, char** argv) {
     fake::pick("LWSM_place_004"); CHECK(fake::inHand() == "LWSM_place_004"); wait(60, [] { return false; });
     fake::pick("LWSM_place_001"); player.hp() = 12; { int lost = 0; for (int i = 0; i < 12; i++) { player.hp() = 12; player.set(11); lost += 12 - player.hp(); } CHECK(lost == 9 || lost == 10); if (failed) printf("lost %d\n", lost); }  // off: 17% less instead of 23%
     fake::pick("LWSM_place_001"); CHECK(fake::inHand() == "LWSM_place_004" && log().find("backpack is in use: 60 of 60 places there, 0 of 1 characters") != std::string::npos);
-    if (!interactive && !tools) worn(wait);
+    if (!interactive && !tools && !drops) worn(wait);
     // The save file for this run starts with survival on and the Wood set: 23% protection, +25% damage.
     int lost = 0; notified = 0;
     for (int i = 0; i < 36; i++) { player.hp() = 12; player.set(11); lost += 12 - player.hp(); }
@@ -270,7 +274,7 @@ int main(int argc, char** argv) {
     game_setStuds(&studs, 5000); CHECK(studs.real == 5000 && studs.shown == 5000);
     CHECK(studs.state == 2); studs.state = 7; game_setStuds(&studs, 5010); CHECK(studs.state == 7);  // flags survive the hook
     const bool chests = argc > 1 && !strcmp(argv[1], "chests");
-    if (!interactive && !chests && !tools) {
+    if (!interactive && !chests && !tools && !drops) {
         // Everything that digs, blasts, builds or paints, with the exact number of cells it changes.
         using namespace fake; CHECK(memcmp(before, image, 0x1200000)); static Column col[8]; for (auto& c : col) { std::vector<uint8_t> v(4096, AIR); for (int y = 0; y < 100; y++) v[size_t(y)] = y < 90 ? STONE : GRASS; store(c, v); }
         auto on = [&](int n, int base, int height, uint8_t type) { Palette p; for (int i = 0; i < n; i++) p.push_back({&col[i], base, height, type}); return p; };
@@ -313,6 +317,36 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 14; i++) pickUp(things);
         CHECK(pickUps == 13 && carrying() == 12); out(-1);
         CHECK(!flies(who) && !flights && flies(fake::other) && flights == 1);                                                             // the player stays on the ground, everyone else flies
+    }
+    if (drops) {
+        // What comes out of the ground lies there as bricks until the player walks over them.
+        using namespace fake; static Column col[4]; auto fill = [&] { for (auto& c : col) { std::vector<uint8_t> v(4096, AIR); for (int y = 0; y < 100; y++) v[size_t(y)] = y < 90 ? STONE : GRASS; store(c, v); } };
+        auto have = [&](const char* id) { frame(130); std::string t = sm::readFile("SurvivalMode/save.txt"), k = std::string("cells ") + id + " "; size_t p = t.find(k); return p == t.npos ? 0 : atoi(t.c_str() + p + k.size()); };
+        auto pass = [&](int n) { for (int i = 0; i < n; i++) CHECK(step()); }; auto stand = [&](float x, float y, float z) { at3[0] = x; at3[1] = y; at3[2] = z; };
+        auto dig = [&](int y, int n) { Palette p; for (int i = 0; i < 4; i++) p.push_back({&col[i], y, n, AIR, i, i}); static int turn; if (turn++ % 2) direct(0x1070290, p); else change(0x118FE10, p); }; const float start[3] = {at3[0], at3[1], at3[2]};
+        fill(); origin[0] = 3200 + 125; origin[1] = 60; origin[2] = 3200 - 70; const float x = 125 * .08f, z = -70 * .08f; stand(x + 3, 2, z); pass(1); const int stone = have("Stone"), grass = have("Grass_Plains");
+        dig(60, 15); CHECK(have("Stone") == stone && !lyingBricks() && !asked); pass(6);                                                 // 60 cells: 5 bricks, once their model is there
+        CHECK(asked == 1 && loadedFiles.size() == 1 && loadedFiles.begin()->rfind("Chars/Misc/Items/LWSM\\M120_", 0) == 0 && loadedFiles.begin()->find(".GSC") != std::string::npos); CHECK(lyingBricks() == 5);
+        for (auto& b : loose) if (of<void*>(b, 0x28)) { const float *p = (float*)(b + 0x60); CHECK(p[0] > x - .01f && p[0] < x + .33f && p[2] > z - .01f && p[2] < z + .33f && p[1] > 60 * .032f && p[1] < 75 * .032f + .1f && fabsf((p[0] - x) - (p[2] - z)) < .01f); }  // each where it came out
+        pass(8); CHECK(have("Stone") == stone && lyingBricks() == 5 && !jingles); stand(x + .15f, 2.2f, z + .15f); pass(2); CHECK(!lyingBricks() && jingles == 5 && have("Stone") == stone + 60);
+        stand(x + .15f, 2.9f, z + .15f); dig(90, 7); pass(8); CHECK(asked == 2 && loadedFiles.size() == 2); pass(4); CHECK(have("Grass_Plains") == grass + 24); dig(97, 2); pass(4); CHECK(have("Grass_Plains") == grass + 36);  // what is left of a brick counts with the next
+        // Nobody picks them up: gone after a while. No room: they wait. Undone: nothing for free.
+        stand(x + 3, 2, z); dig(40, 6); pass(4); CHECK(lyingBricks() == 2); pass(700); CHECK(!lyingBricks() && have("Stone") == stone + 60);
+        noRoom = true; dig(30, 6); pass(4); CHECK(!lyingBricks()); noRoom = false; Sleep(600); pass(2); CHECK(lyingBricks() == 2); change(0, Palette{{&col[0], 30, 6, STONE}, {&col[1], 30, 6, STONE}, {&col[2], 30, 6, STONE}, {&col[3], 30, 6, STONE}}, UNDO); const int undone = have("Stone"); CHECK(undone == stone + 36);
+        stand(x + .15f, 1, z + .15f); pass(4); CHECK(!lyingBricks() && have("Stone") == stone + 60);
+        // Many at once: the game's own studs keep their room, and nothing is lost.
+        stand(x + 3, 2, z); fill(); for (int y = 0; y < 90; y += 9) dig(y, 9); pass(4); const int most = lyingBricks(); printf("%d bricks lie there\n", most); CHECK(most >= 8 && most <= kRoom / 2); for (int i = 0; i < 40; i++) { stand(x + .15f, float(i % 12) * .3f, z + .15f); pass(3); } CHECK(!lyingBricks() && have("Stone") == stone + 60 + 360);
+        for (auto& b : loose) if (!of<void*>(b, 0x28)) { of<void*>(b, 0x28) = b; of<float>(b, 0xEC) = 9; break; }
+        pass(2); CHECK(lyingBricks() == 1); removePart(loose[0], 0, 0);                    // one of the game's own is left alone
+        // Defeated enemies drop things where they stood. The game hands them over.
+        float* there = (float*)(fake::other + 0x180); there[0] = 40; there[1] = 3; there[2] = -8; auto swords = [&] { frame(130); const std::string t = sm::readFile("SurvivalMode/save.txt"); int n = 0; for (size_t at = 0; (at = t.find("\nitem ", at)) != t.npos; at++) n++; return n; };
+        const int had = swords(); auto defeat = [&] { for (int i = 0; i < 400 && lying.empty(); i++) { enemy.hp() = 1; enemy.set(0); pass(1); } }; defeat(); CHECK(lying.size() == 1);
+        if (lying.size() == 1) { const Item3 i = lying[0]; CHECK(i.pushed && fabsf(i.at[0] - 40) < .1f && fabsf(i.at[2] + 8) < .1f && i.at[1] > 3 && i.at[1] < 4 && visible(i.type.c_str()) && !label(i.type.c_str()).empty()); wait(40, [] { return false; }); CHECK(!fake::have(i.type.c_str()) && swords() == had);
+            owned[i.type] = {i.type.c_str(), 3}; wait(60, [] { return false; }); CHECK(swords() == had + 1 && fake::have(i.type.c_str()) && owned[i.type].package == -1); }
+        lying.clear(); noItems = true; for (int i = 0; i < 400 && swords() == had + 1; i++) for (int k = 0; k < 20; k++) { enemy.hp() = 1; enemy.set(0); pass(1); } CHECK(swords() > had + 1 && lying.empty()); noItems = false;  // couldn't be dropped, so the player has it
+        // Something in the game fails: bricks go to the player directly, and everything else goes on.
+        fill(); const int before = have("Stone"); brokenParts = true; stand(x + 3, 2, z); dig(50, 15); pass(4); CHECK(log().find("Dropping bricks failed") != std::string::npos); pass(2); dig(20, 3); CHECK(have("Stone") >= before + 12 && fake::step()); CHECK(log().find("The backpack failed") == std::string::npos);
+        CHECK(!badCalls); stand(start[0], start[1], start[2]);
     }
     if (chests) {
         // Chests: gear among other things, never what belongs to someone who hasn't been unlocked.

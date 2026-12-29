@@ -1,0 +1,52 @@
+// A stand-in for the game's loose models, its loading of models in the background and its items that drop.
+#pragma once
+#include "fake_items.h"
+
+namespace fake {
+static constexpr int kRoom = 48; static uint8_t loose[kRoom][0x410], partKinds[0x280], land[0x200], disk[0x40], sounds[0x40]; static int jingles, badCalls, asked; static bool missing, noRoom, brokenParts;
+struct File { std::string path; int wait = 3; }; struct Handle { File* file; File* job; }; static std::vector<Handle*> loading; static std::set<std::string> loadedFiles;
+#define FINE(x) ((x) ? (void)0 : (void)(badCalls++, printf("FAIL pickups: %s\n", #x)))
+static void makeRequest(uint8_t* r, const char* path) { FINE(uintptr_t(r) % 16 == 0); strcpy((char*)r + 0x40, path); r[0x19] = 0; r[8] = 0x77; }
+static void endRequest(uint8_t* r) { FINE(r[8] == 0x77); r[8] = 0; }
+static void askFor(void* mgr, void* zero, uint8_t* what, uintptr_t d, void* e, Handle* to) { FINE(mgr == disk && !zero && !d && !e && what[0] == 0x77 && what[0x11] == 0x13 && !to->file && !to->job); asked++; to->job = new File{(char*)what + 0x38}; loading.push_back(to); }
+static uint8_t isLoaded(Handle* h) { return !h->job && h->file; }
+static void* sceneOf(Handle* h) { return h->file; }
+static void letFileGo(Handle* h) { *h = {}; }
+static uint8_t findShape(File* f, void** out, const char* name, uint8_t zero) { FINE(!out[0] && !out[1] && !zero); if (strcmp(name, "item")) return 0; out[0] = f; out[1] = f; return 1; }
+static uint8_t isShape(void** s) { return s[0] != nullptr; }
+template <class T> static T& of(uint8_t* p, size_t where) { return *(T*)(p + where); }
+static void newParams(uint8_t* p) { FINE(uintptr_t(p) % 16 == 0); memset(p + 0xB0, 0, 0x200); }
+static void fromKind(uint8_t* p, void* kind) { FINE(kind == partKinds); memset(p, 0, 0xB0); of<int>(p, 0x48) = -1; of<float>(p, 0x30) = -5; of<float>(p, 0x34) = .75f; of<float>(p, 0x1FC) = 3.4e38f; of<float>(p, 0x23C) = 1; }
+static void endParams(uint8_t* p) { FINE(of<int>(p, 0x4C) == 0x214); of<int>(p, 0x4C) = 0; }
+static uint8_t* dropPart(uint8_t* p, void* where) {
+    if (brokenParts) return *(uint8_t* volatile*)0x40;
+    FINE(where == land + 0x100); if (noRoom) return nullptr;
+    void** shape = of<void**>(p, 0x38); const float *at_ = of<const float*>(p, 8), *v = of<const float*>(p, 0x10); FINE(shape && shape[0] && uintptr_t(at_) % 16 == 0 && v[1] > 0 && of<float>(p, 0x188) > 0);
+    for (auto& x : loose) if (!of<void*>(x, 0x28)) { memset(x, 0, sizeof x); of<void*>(x, 0x28) = shape[0]; memcpy(x + 0x60, at_, 12); memcpy(x + 0x70, v, 12); of<float>(x, 0xEC) = of<float>(p, 0x1FC); of<int>(x, 0x110) = of<int>(p, 0x4C); of<void*>(x, 0x1A0) = of<void*>(p, 0x80); return x; }
+    return nullptr;
+}
+static void removePart(uint8_t* x, int why, uint8_t now) { if (!of<void*>(x, 0x28)) return; FINE(!now); if (auto gone = of<void (*)(uint8_t*, int)>(x, 0x1A0)) { of<void*>(x, 0x1A0) = nullptr; gone(x, why); } of<void*>(x, 0x28) = nullptr; }
+static void* worldOf(uint8_t* c) { FINE(c == who); return land; }
+static float frameTime() { return .016f; }
+static void playSound(void* s, void* c, const int16_t* id, const float* at_, void* e, float loud, float pitch, uint8_t h, int i) { FINE(s == sounds && c == who && *id == 321 && at_[3] == 1 && !e && loud > 0 && pitch > .5f && !h && !i); jingles++; }
+// Items: the maker puts one in the world, and it gets a push.
+struct Item3 { std::string type; float at[3]; bool pushed; }; static std::vector<Item3> lying; static bool noItems;
+static void* makeItem(void* m, void* world, ItemType* t, void* d, uint8_t e, const float* at_) { FINE(m == image + 0x30000 && world == land && !d && !e && uintptr_t(at_) % 16 == 0); if (noItems) return nullptr; lying.push_back({t->b + 0x10, {at_[0], at_[1], at_[2]}, false}); return &lying.back(); }
+static void* bodyOf(Item3* i) { return i; }
+static void push(Item3* b, Item3* i, const float* v) { FINE(b == i && v[1] > 0); i->pushed = true; }
+static void moment(float);
+
+static void buildPickups() {
+    const std::pair<uint32_t, void*> all[] = {{0x44F600, (void*)makeRequest}, {0x450440, (void*)endRequest}, {0x455C90, (void*)askFor}, {0x453E40, (void*)isLoaded}, {0x453AB0, (void*)sceneOf}, {0x4522C0, (void*)letFileGo}, {0x1F5710, (void*)findShape}, {0x1F5650, (void*)isShape},
+        {0xE450B0, (void*)newParams}, {0xE4ADE0, (void*)fromKind}, {0xE4DE60, (void*)dropPart}, {0x58E6C0, (void*)endParams}, {0xE76020, (void*)removePart}, {0x796310, (void*)worldOf}, {0x7B2CC0, (void*)frameTime}, {0x7D6FB0, (void*)playSound}, {0xC8E520, (void*)bodyOf}, {0xC8EAF0, (void*)push}};
+    for (auto& f : all) plant(f.first, {}, {}, f.second);
+    auto put = [](void* to, void* p) { memcpy(to, &p, 8); }; put(image + 0x2A8D2D8, disk); put(image + 0x2B06B48, partKinds); put(image + 0x2B06208, loose); *(int*)(image + 0x28E3A0C) = kRoom; put(image + 0x2A98F58, sounds); *(int16_t*)(image + 0x2114704) = 321; put(land + 0x1C0, land + 0x100);
+    passing = moment; static void* ways[0x200 / 8]; ways[0x1A8 / 8] = (void*)makeItem; put(image + 0x30000, ways); put(image + 0x2AA19D8, image + 0x30000);
+}
+// A moment passes: files arrive, and what is loose falls to the ground, gets older and disappears in the end.
+static void moment(float dt) {
+    for (size_t i = 0; i < loading.size();) { Handle* h = loading[i]; if (h->job && --h->job->wait <= 0) { h->file = missing ? nullptr : h->job; if (h->file) loadedFiles.insert(h->file->path); h->job = nullptr; loading.erase(loading.begin() + long(i)); } else i++; }
+    for (auto& x : loose) if (of<void*>(x, 0x28)) { of<float>(x, 0xE8) += dt; if ((of<float>(x, 0xEC) -= dt) <= 0) removePart(x, 0, 0); }
+}
+static int lyingBricks() { int n = 0; for (auto& x : loose) n += of<void*>(x, 0x28) != nullptr; return n; }
+}  // namespace fake

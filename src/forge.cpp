@@ -159,8 +159,7 @@ static void buildBody(const std::vector<body::Piece>& real) {
             add(p.pool, skin ? .95f : legs ? .12f : .75f, skin ? .78f : legs ? .25f : .15f, skin ? .2f : legs ? .6f : .13f, [&](Mesh& m) { for (uint32_t i : p.mesh.idx) { auto& v = p.mesh.verts[i]; m.push_back({onMannequin({v.p.x, v.p.y, v.p.z}), {v.n.x, v.n.y, -v.n.z}, v.u, v.v}); } g_body.back().soft.rest = m; });
             for (uint32_t i : p.mesh.idx) g_body.back().soft.weights.push_back(p.weights[i]);
         }
-        // Faces are printed on a thin shell in front of the head. One face is a quarter of the picture wide.
-        add("FaceTex", .95f, .78f, .2f, [](Mesh& m) { cylinder(m, onMannequin({0, .3049f, 0}), .0512f / kUnit, .0725f / kUnit, -1, -1.33f, 1.33f, false); for (auto& v : m) { float a = std::atan2(v.p.x, v.p.z) / 1.33f, k = 1 - .035f * a * a * a * a; v.p.x *= k; v.p.z *= k; v.u = std::clamp(.125f + v.p.x * kUnit * 2.557f, .001f, .249f); v.v = std::clamp(.065f + (.3769f - v.p.y * kUnit) * 2.557f, .001f, .249f); } });
+        add("FaceTex", .95f, .78f, .2f, [](Mesh& m) { faceShell(m); });
         add("DefaultFace", .08f, .08f, .08f, eyes); return;
     }
     add("Head Front", .95f, .78f, .2f, [](Mesh& m) { cylinder(m, {0, 3.25f, 0}, .3f, .2f); cylinder(m, {0, 3.42f, 0}, .5f, .08f, .58f); cylinder(m, {0, 3.5f, 0}, .58f, .85f); cylinder(m, {0, 4.35f, 0}, .58f, .08f, .5f); cylinder(m, {0, 4.43f, 0}, .29f, .18f); });

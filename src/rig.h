@@ -319,4 +319,47 @@ public:
         return r;
     }
 };
+
+// --- In the game: which of the bodies that are drawn is the player's ------------------------------------------------------------------
+// The game moves the player on one thread and draws on others, a little later. So where a body is drawn never quite is where the player
+// is said to be, the less so the faster they move. Bodies are followed from picture to picture instead, and the player's stays the
+// player's until another one clearly is closer to where the player has just been.
+class Follow {
+    struct One { int id; P3 at, move; double off; uint32_t frame; };
+    std::vector<One> all_; std::vector<P3> path_; uint32_t frame_ = 0; int mine_ = -1, ids_ = 0; double step_ = 0, off_ = 0;
+    static constexpr double kFar = .8, kClearly = .15;
+    // From the way the player came, and from where the next step leads.
+    double offPath(P3 p) const {
+        double best = 1e30; if (path_.empty()) return best;
+        P3 a = path_.size() > 1 ? path_[0] * 2 - path_[1] : path_[0]; for (auto& b : path_) { const P3 d = b - a; const double l = dot(d, d), t = l > 1e-12 ? std::clamp(dot(p - a, d) / l, 0., 1.) : 0; best = std::min(best, len(p - (a + d * t))); a = b; }
+        return best;
+    }
+    bool seen(const One& o, uint32_t lately) const { return frame_ - o.frame <= lately; }
+    void choose() {
+        const One *best = nullptr, *now = nullptr; for (auto& o : all_) if (seen(o, 1)) { if (!best || o.off < best->off) best = &o; if (o.id == mine_) now = &o; }
+        if (!best || best->off > kFar) { if (now && now->off > kFar) mine_ = -1; return; }
+        if (!now || now->off > best->off + kClearly) mine_ = best->id;
+    }
+public:
+    void lost() { path_.clear(); step_ = 0; mine_ = -1; }
+    void player(P3 p) {
+        if (!path_.empty()) { const double d = len(p - path_[0]); if (d < 1e-6) { step_ *= .7; return; } step_ = d; }
+        if (step_ > 2) path_.clear();  // somewhere else all of a sudden
+        path_.insert(path_.begin(), p); if (path_.size() > 5) path_.pop_back();
+    }
+    double off() const { return off_; }  // how far the player's body was drawn from where the player was, last time
+    double step() const { return std::min(step_, 2.); }
+    // A body drawn at this place in this frame: is it the player's?
+    bool is(uint32_t frame, P3 at) {
+        if (path_.empty()) return false;
+        if (frame != frame_) { choose(); frame_ = frame; all_.erase(std::remove_if(all_.begin(), all_.end(), [&](const One& o) { return !seen(o, 3); }), all_.end()); }
+        One* me = nullptr; for (auto& o : all_) if (o.frame == frame && len(o.at - at) < 1e-3) me = &o;  // another piece of it, or another pass
+        const double off = offPath(at);
+        if (!me) { double least = .5 + 2 * step(); for (auto& o : all_) if (o.frame != frame) if (const double d = len(o.at + o.move * double(frame - o.frame) - at); d < least) { least = d; me = &o; } if (me) { me->move = (at - me->at) * (1. / double(frame - me->frame)); me->at = at; me->frame = frame; me->off += (off - me->off) * .3; } }
+        if (!me) { if (all_.size() > 500) return false; all_.push_back({++ids_, at, {}, off, frame}); me = &all_.back(); }
+        bool about = false; for (auto& o : all_) about = about || (o.id == mine_ && seen(o, 1) && o.off < kFar); if (!about && me->off < kFar) mine_ = me->id;
+        if (me->id == mine_) off_ = off;
+        return me->id == mine_;
+    }
+};
 }  // namespace rig

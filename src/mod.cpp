@@ -62,7 +62,7 @@ static bool isPlayer(uintptr_t obj) {
 }
 
 extern "C" int __attribute__((used)) lwsm_onHealth(uintptr_t obj, int oldHp, int newHp, const void* part) {
-    const int mine = native::isPlayers(part); std::lock_guard<std::mutex> l(g_lock);
+    sm::Spot where; const int mine = native::isPlayers(part, &where); std::lock_guard<std::mutex> l(g_lock);
     g_healthEvents++;
     if (mine > 0 || (mine < 0 && isPlayer(obj))) {
         if (!g_playerSeen) logLine("player health identified (%d -> %d)", oldHp, newHp);
@@ -72,7 +72,7 @@ extern "C" int __attribute__((used)) lwsm_onHealth(uintptr_t obj, int oldHp, int
     // Until the player has been recognised once, this could be the player, and extra damage must not go to them.
     if (mine < 0 && !g_playerSeen) return newHp;
     int hp = g_game.onEnemyHealth(oldHp, newHp, rand() % 100);
-    if (hp < oldHp && hp <= 0) g_game.enemyDefeated(rand() % 100, rand());
+    if (hp < oldHp && hp <= 0) g_game.enemyDefeated(rand() % 100, rand(), where);
     return hp;
 }
 
@@ -360,7 +360,7 @@ static void drawMenu() {
                 if (i < 0) ImGui::TextUnformatted("none. Make or buy one in the Workshop"); else ImGui::Text("%s, %d uses left", g_game.label(g_game.bag[size_t(i)]).c_str(), g_game.bag[size_t(i)].durability);
             }
             ImGui::Spacing();
-            ImGui::TextWrapped("Building, painting and raising land use up bricks of the material you put down. Whatever breaks terrain gives you its bricks: tools, spades, pickaxes, pneumatic hammers, explosions and vehicles. The Discovery Tool only places what you picked up with it, %d things at most. What you take out of your backpack is always yours to use.", sm::Survival::kMaxCarried);
+            ImGui::TextWrapped("Building, painting and raising land use up bricks of the material you put down. Whatever breaks terrain makes its bricks drop there for you to pick up: tools, spades, pickaxes, pneumatic hammers, explosions and vehicles. The Discovery Tool only places what you picked up with it, %d things at most. What you take out of your backpack is always yours to use.", sm::Survival::kMaxCarried);
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Status")) {
@@ -373,6 +373,7 @@ static void drawMenu() {
             row("Your character", native::hasPlayer() || g_playerSeen, "found", "not in a world yet");
             row("Stud counter", g_studsObject != 0, "recognised", "not recognised yet, pick up a few studs");
             row("Backpack code", native::active(), "found", "not found in this game version, so weapons and armor only work from this menu");
+            if (native::hasPlayer()) { row("Bricks", g_game.bricksDrop, "drop where you dig", "go straight to you, because their model isn't there. Press Install in Survival Forge"); row("Found gear", g_game.gearDrops, "drops on the ground", "goes straight to you"); }
             char places[64]; snprintf(places, sizeof places, "room for %zu in the backpack, %zu in use", g_game.stands.size(), size_t(std::count_if(g_game.bag.begin(), g_game.bag.end(), [](const sm::Owned& o) { return o.stand >= 0; }))); row("Items", !g_game.stands.empty(), places, "not added yet. Press Install in Survival Forge again");
             row("Item models", scene::armorSeen(), "loaded", "none seen yet. Take something out of your backpack");
             if (g_care) ImGui::TextWrapped("The game crashed while starting, so %s. \"Install again\" in Survival Forge turns everything on again.", crash::kCare[g_care]);
@@ -458,7 +459,7 @@ static void drawFrame(IDXGISwapChain* chain) {
         std::lock_guard<std::mutex> l(g_lock);
         auto custom = sm::loadItems(g_dir / L"items");
         auto gear = sm::gearFromText(sm::readFile(g_dir / L"gear.txt")); sm::addGear(g_game.defs, gear);
-        g_game.defs.insert(g_game.defs.end(), custom.begin(), custom.end());
+        g_game.defs.insert(g_game.defs.end(), custom.begin(), custom.end()); g_game.defs.push_back(sm::looseBrick());
         sm::applyOwners(sm::readFile(g_dir / L"owners.txt"), g_game.defs); g_game.places(sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")));
         g_game.fromText(sm::readFile(g_dir / L"save.txt"));
         if (g_game.enabled && !g_game.toolsGiven) g_game.setEnabled(true);  // a save from before tools existed

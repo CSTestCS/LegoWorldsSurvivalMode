@@ -1,5 +1,5 @@
 // What the in-game parts share. mod.cpp owns the rules and the overlay, scene.cpp the drawing of gear, input.cpp keeps
-// the game still while the menu is open, terrain.cpp counts bricks, native.cpp is the backpack, the tools and the player.
+// the game still while the menu is open, terrain.cpp counts bricks, native.cpp is the backpack, the tools, what can be picked up and the player.
 #pragma once
 #include <windows.h>
 #include <d3d11.h>
@@ -21,7 +21,7 @@ namespace scene {
 void hookDevice(ID3D11Device* device, ID3D11DeviceContext** context);  // context: what the game is about to get
 void beforeOverlay(ID3D11Device* device, ID3D11DeviceContext* context);  // once per frame, g_lock held
 void playerAt(const float* position);                                // where the player stands, or null when that isn't known
-bool wearing(int piece);                                             // armor for that part of the body is being drawn on the player
+bool covered(int piece);                                             // the player wears armor there, and it has been drawn
 ID3D11ShaderResourceView* iconOf(ID3D11Device* device, const sm::ItemDef& d, int material);  // its picture, made of that. g_lock held
 tex::Bytes skinFile(const sm::ItemDef& d, int material, int number);  // the picture on its model, for the game to read. Any thread
 tex::Bytes pictureFile(const sm::ItemDef& d, int material);           // the same, as a file for the game. Any thread
@@ -37,7 +37,7 @@ bool active();                                                      // the game'
 int tool();                                                          // the building tool in the player's hands: a sm::Slot, or -1
 int usedTool();                                                      // the one last used: the ground changes a little later
 bool toolsActive(); bool flyingActive(); bool hasPlayer();
-int isPlayers(const void* health);                                   // 1: that health is the player's, 0: someone else's, -1: not known. g_lock not held
+int isPlayers(const void* health, sm::Spot* where = nullptr);        // where: gets the place of whoever it is. 1: that health is the player's, 0: someone else's, -1: not known. g_lock not held
 void hold(int stand);                                               // takes an item out of the backpack, or puts it away
 }
 namespace input {

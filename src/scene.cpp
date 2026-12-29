@@ -51,10 +51,12 @@ struct Shown { std::string def; int material = 0, piece = 0; ID3D11ShaderResourc
 static std::atomic<const Shown*> g_show[1 << 16]; static std::atomic<uint8_t> g_want[1 << 16];  // by number. want: the game has drawn it lately
 static std::atomic<const Shown*> g_worn[models::PIECES];                                       // armor on the player
 static std::map<std::string, Shape> g_shapes; static std::map<std::string, ID3D11ShaderResourceView*> g_skins; static std::map<std::string, std::unique_ptr<Shown>> g_made;
-static std::atomic<float> g_me[3]; static std::atomic<bool> g_meKnown; static std::atomic<float> g_time;  // where the player is, from native.cpp
+static std::mutex g_followLock; static rig::Follow g_follow; static std::atomic<bool> g_meKnown; static std::atomic<float> g_time, g_step;  // the player among the bodies that are drawn. Where the player is comes from native.cpp
 struct Hung { std::atomic<uint32_t> frame{0}; std::atomic<float> at[3]; }; static Hung g_hung[models::PIECES];  // where the armor was drawn last
-bool wearing(int piece) { return g_worn[piece] && g_hung[piece].frame && g_frame - g_hung[piece].frame < 90; }
-void playerAt(const float* p) { if (p) for (int i = 0; i < 3; i++) g_me[i] = p[i]; g_meKnown = p != nullptr; }
+static std::atomic<const void*> g_drawn[models::PIECES];  // the armor that has been drawn on the player
+bool covered(int piece) { const void* w = g_worn[piece]; return w && g_drawn[piece] == w; }
+static bool wearing(int piece) { return g_worn[piece] && g_hung[piece].frame && g_frame - g_hung[piece].frame < 90; }
+void playerAt(const float* p) { std::lock_guard<std::mutex> l(g_followLock); if (p) g_follow.player({p[0], p[1], p[2]}); else g_follow.lost(); g_step = float(g_follow.step()); g_meKnown = p != nullptr; }
 
 // The bones of the game's body, and which draw calls belong to it. Read when something that bends is worn for the first time.
 static rig::Skeleton g_bones; static std::vector<bool> g_counts; static std::mutex g_poseLock; static rig::Poses g_poses; static std::atomic<uint32_t> g_watching; static uint32_t g_watches;  // watching: 0, or a number that is new each time
@@ -325,7 +327,7 @@ static bool drawPiece(Ctx* c, UINT count, UINT start, INT base, UINT instances, 
     const Shown* w = g_show[number]; const Shape* m = w ? w->shape : nullptr; if (!m) return done(false);
     ID3D11Buffer** bent = nullptr; if (m->bent && g_watching) { const shader::Vertex t = shaderOf(c); if (const float* place = t.place ? numbersAt(c, stateOf(c), t.place - 1u, 64) : nullptr) {
         // A character that comes with armor doesn't show it under what the player put on.
-        if (const int p = w->piece; p < models::PIECES && p != models::HAND && wearing(p)) { const rig::M34 at = rig::fromPlace(place); double off = 0; for (int i = 0; i < 3; i++) { double d = at.m[3][i] - g_hung[p].at[i]; off += d * d; } if (off < .04) return done(true); }
+        if (const int p = w->piece; p < models::PIECES && p != models::HAND && wearing(p)) { const rig::M34 at = rig::fromPlace(place); double off = 0; for (int i = 0; i < 3; i++) { double d = at.m[3][i] - g_hung[p].at[i]; off += d * d; } const double close = .2 + 1.5 * g_step; if (off < close * close) return done(true); }
         bent = bentAt(c, *m, rig::fromPlace(place)); } }
     if (instances < 2 && drawMine(c, *m, bent ? bent : const_cast<ID3D11Buffer**>(m->vb), *w, nullptr)) return done(true);
     if (stride[0] != m->stride[0] || (vb[1] && m->vb[1] && stride[1] != m->stride[1] && stride[1] != 0)) return done(false);
@@ -342,14 +344,11 @@ static bool drawPiece(Ctx* c, UINT count, UINT start, INT base, UINT instances, 
 // Armor on the player, whoever they play as: right after the part of the body it hangs on, in the same pass.
 static void drawWorn(Ctx* c, const Body& body) {
     if (!body.draw || !g_meKnown) return;
-    // The player is whoever stands where the game says the player is. Others can come close, so the nearest one counts.
-    static std::atomic<uint32_t> frame; static std::atomic<float> best{1e9f}, now{1e9f}; if (uint32_t f = g_frame; frame.exchange(f) != f) { best = now.load(); now = 1e9f; }
-    double off = 0; for (int i = 0; i < 3; i++) { double d = body.at.place.m[3][i] - g_me[i]; off += d * d; } off = std::sqrt(off); if (off < now) now = float(off);
-    if (off > .8 || off > best + .02) return;
+    { std::lock_guard<std::mutex> l(g_followLock); const double (&at)[3] = body.at.place.m[3]; if (!g_follow.is(g_frame, {at[0], at[1], at[2]})) return; static bool told; if (!told) { told = true; logLine("the player's body is found, %.3f from the player", g_follow.off()); } }
     for (int p = 0; p < models::PIECES; p++) {
         const Shown* w = g_worn[p]; if (!w || !w->shape || !w->shape->bent) continue;
         rig::M34 m; if (!rig::Poses::bone(body.at, w->shape->bent->rig.anchor, m)) continue;
-        const rig::M34 hung = rig::mul(rig::mul(rig::moved(w->shape->bent->rig.spot), m), body.at.place); if (ID3D11Buffer** vb = bentAt(c, *w->shape, hung)) if (drawMine(c, *w->shape, vb, *w, &hung)) { for (int i = 0; i < 3; i++) g_hung[p].at[i] = float(hung.m[3][i]); g_hung[p].frame = g_frame.load(); }
+        const rig::M34 hung = rig::mul(rig::mul(rig::moved(w->shape->bent->rig.spot), m), body.at.place); if (ID3D11Buffer** vb = bentAt(c, *w->shape, hung)) if (drawMine(c, *w->shape, vb, *w, &hung)) { for (int i = 0; i < 3; i++) g_hung[p].at[i] = float(hung.m[3][i]); g_hung[p].frame = g_frame.load(); g_drawn[p] = w; }
     }
 }
 static void STDMETHODCALLTYPE hkDrawIndexed(Ctx* c, UINT n, UINT start, INT base) { if (drawPiece(c, n, start, base, 0, 0)) return; const Body b = watchBody(c, n, start, base); g_orig.DrawIndexed(c, n, start, base); drawWorn(c, b); }
