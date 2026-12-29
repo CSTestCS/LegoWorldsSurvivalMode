@@ -21,7 +21,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #include "stb_image.h"
-#include "ingame.h"
+#include "patch.h"
 #include "crash.h"
 
 extern "C" __declspec(dllexport) const char LWSM_MOD_MARKER[] = "LWSM_SURVIVAL_MOD";  // Forge looks for this
@@ -156,43 +156,6 @@ static uint8_t* allocNear(uint8_t* site) {
     return nullptr;
 }
 
-static void patchCode(uint8_t* site, const uint8_t* bytes, int n) {
-    // Stop the other threads so none of them runs a half-written instruction.
-    std::vector<HANDLE> stopped;
-    for (int attempt = 0; attempt < 50; attempt++) {
-        bool inside = false;
-        stopped.clear();
-        stopped.reserve(1024);
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-        std::vector<DWORD> ids;
-        THREADENTRY32 te{}; te.dwSize = sizeof te;
-        for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
-            if (te.th32OwnerProcessID == GetCurrentProcessId() && te.th32ThreadID != GetCurrentThreadId()) ids.push_back(te.th32ThreadID);
-        CloseHandle(snap);
-        if (ids.size() > stopped.capacity()) stopped.reserve(ids.size());
-        // No memory allocation between here and ResumeThread: a stopped thread may hold the heap lock.
-        for (DWORD id : ids) {
-            HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, id);
-            if (!h) continue;
-            if (SuspendThread(h) == (DWORD)-1) { CloseHandle(h); continue; }
-            stopped.push_back(h);
-            CONTEXT c; c.ContextFlags = CONTEXT_CONTROL;
-            if (GetThreadContext(h, &c) && c.Rip > (DWORD64)site && c.Rip < (DWORD64)site + n) inside = true;
-        }
-        if (!inside) {
-            DWORD old;
-            if (VirtualProtect(site, n, PAGE_EXECUTE_READWRITE, &old)) {
-                memcpy(site, bytes, n);
-                VirtualProtect(site, n, old, &old);
-                FlushInstructionCache(GetCurrentProcess(), site, n);
-            }
-        }
-        for (HANDLE h : stopped) { ResumeThread(h); CloseHandle(h); }
-        if (!inside) return;
-        Sleep(1);
-    }
-}
-
 static void installHooks() {
     uint8_t* base = moduleBase();
     auto* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
@@ -219,7 +182,7 @@ static void installHooks() {
         uint8_t jump[16]; memset(jump, 0x90, sizeof jump);
         int32_t rel = (int32_t)(near_ - (site + 5));
         jump[0] = 0xE9; memcpy(jump + 1, &rel, 4);
-        patchCode(site, jump, h.length);
+        patch::write(site, jump, h.length);
         h.active = *site == 0xE9;
         logLine("%s: hooked at +%llX (%s)", h.name, (unsigned long long)(site - base), h.active ? "ok" : "failed");
     }
@@ -604,7 +567,7 @@ static bool hookGame() {
         uint8_t* near_ = allocNear(site); if (!near_) return;
         const uint8_t far_[6] = {0xFF, 0x25, 0, 0, 0, 0}; void* to = (void*)shownByGame; memcpy(near_, far_, 6); memcpy(near_ + 6, &to, 8);
         uint8_t call[9] = {0xE8, 0, 0, 0, 0, 0x0F, 0x1F, 0x40, 0}; int32_t rel = int32_t(near_ - (site + 7)); memcpy(call + 1, &rel, 4);
-        patchCode(site + 2, call, sizeof call); in = site[2] == 0xE8; if (in) logLine("the mod runs where the game shows its pictures");
+        patch::write(site + 2, call, sizeof call); in = site[2] == 0xE8; if (in) logLine("the mod runs where the game shows its pictures");
     });
     return in;
 }

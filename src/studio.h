@@ -461,7 +461,7 @@ inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const
             gsc::Mesh low; if (!like || !lowFromFile(sm::readFile(mod / "models" / (d.id + ".low")), low)) { skipped++; continue; }
             std::string& type = used[like]; if (type.empty()) { type = like->id; if (!w.catalog.items.collectable(*like)) { char t[24]; snprintf(t, sizeof t, "LWSM_like_%03d", int(fresh.patterns.size()) + 1); type = t; fresh.patterns.push_back({type, like}); standins += "pattern " + type + "\n"; } }
             standins += "like " + d.id + " " + type + "\n"; if (!fresh.usual) fresh.usual = like;
-            for (int k = 0; k < (d.game ? 2 : 4) && last < models::kIcon - 1000; k++) { const int n = number(); const std::string file = "LWSM\\M" + std::to_string(n); fresh.models.push_back({file, n, low}); standins += "model " + std::to_string(n) + " " + file + " " + d.id + "\n"; }
+            if (last < sm::kCopies - 500) { const int n = number(); const std::string file = "LWSM\\M" + std::to_string(n); fresh.models.push_back({file, n, low}); standins += "model " + std::to_string(n) + " " + file + " " + d.id + "\n"; }
         }
         rep.places = fresh.models.empty() ? 0 : std::clamp(980 - w.catalog.items.listed - int(fresh.patterns.size()), 0, kPlaces);
         for (int n = 1; n <= rep.places; n++) { char type[24]; snprintf(type, sizeof type, "LWSM_place_%03d", n); fresh.places.push_back({type, n}); standins += "slot " + std::to_string(n) + " " + type + "\n"; }
@@ -485,10 +485,10 @@ inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const
         // What nobody has on is still in the lists.
         for (auto& d : items) if (d.custom && d.slot == s.slot && shaped.count(d.id)) { bool has = false; for (auto& k : who) has = has || !k.first.compare(0, d.id.size() + 1, d.id + "|"); if (!has) who[d.id + "|" + w.materials[size_t(std::max(0, sm::findMaterial(w.materials, "LegoBrick_Metal_SilverMetallic")))].id]; }
         for (auto& k : who) lookOf(k.first, s.piece, s.pool, k.second); }
-    sm::writeFile(mod / "standins.txt", standins); sm::writeFile(mod / "owners.txt", owners);
+    sm::writeFile(mod / "owners.txt", owners);
 
     writePictures(w, game, say); sm::writeFile(mod / "materials.txt", sm::materialsToText(w.materials, w.biomes)); say("Building the new game files");
-    content::Builder b(w.files, w.catalog, built, fresh); content::Result r = b.build(people, {noFlying});
+    content::Builder b(w.files, w.catalog, built, fresh); content::Result r = b.build(people, {noFlying}); sm::writeFile(mod / "standins.txt", standins + r.places);
     for (auto& n : r.notes) rep.notes.push_back(n);
     rep.characters = r.added.size(); rep.items = r.items; content::Bytes data = r.files.build(content::Files::kTitle);
     say("Writing the new game files"); fs::path tmp = mod / "patch.tmp"; if (!sm::writeFile(tmp, std::string(data.begin(), data.end()))) throw content::Problem("Windows wouldn't let me write to the game folder.");

@@ -291,7 +291,7 @@ inline const Spot* spotFor(const std::string& pool) {
 inline const char* pictureDir(const std::string& pool) { return pool == "Body Front" ? "Body" : pool == "Right Arm" ? "Arm" : pool == "Hips" ? "Hip" : pool == "Right Leg" ? "Leg" : pool == "FaceTex" ? "FaceTex" : nullptr; }
 
 struct Options { bool noFlying = true; };
-struct Result { dat::Writer files; std::vector<std::string> notes; std::vector<std::string> added; int items = 0; };
+struct Result { std::string places; dat::Writer files; std::vector<std::string> notes; std::vector<std::string> added; int items = 0; };
 
 // Shades of the part's main color become shades of the new one; printed details in other colors stay.
 inline std::function<void(int*)> shadesOf(const tex::Image& im, const float* to) {
@@ -408,12 +408,13 @@ class Builder {
     std::string& edit(const std::string& path, const std::string& empty) { auto it = text_.find(path); if (it != text_.end()) return it->second; return text_[path] = f_.has(path) ? f_.readText(path) : empty; }
     void note(const std::string& s) { if (std::find(r_.notes.begin(), r_.notes.end(), s) == r_.notes.end()) r_.notes.push_back(s); }
 
-    void addModel(const std::string& base, const gsc::Mesh& mesh, const Bytes& dds) {
+    std::pair<Bytes, Bytes> addModel(const std::string& base, const gsc::Mesh& mesh, const Bytes& dds) {
         gsc::Model m(f_.read(base_->path + ".GSC")); gsc::Textures t(f_.read(base_->path + ".NXG_TEXTURES")); gsc::Mesh turned = mesh; base_->orient(turned); Bytes g = m.withMesh(turned);
         uint8_t id[16]; uint64_t h = 0xcbf29ce484222325ull; for (char c : base) h = (h ^ uint8_t(c)) * 0x100000001b3ull;
         for (int i = 0; i < 16; i++) { if (i == 8) h = (h ^ 0x4c57534d) * 0x100000001b3ull; id[i] = uint8_t(h >> (8 * (i % 8))); }
+        id[2] = 0;  // 1 in what the in-game mod makes of it (copies.h)
         Bytes x = t.withTexture(dds, id, g);
-        r_.files.add(base + "_DX11.GSC", g); r_.files.add(base + "_DX11.NXG_TEXTURES", x); r_.files.add(base + "_DX11.PC_SHADERS", f_.read(base_->path + ".PC_SHADERS"));
+        r_.files.add(base + "_DX11.GSC", g); r_.files.add(base + "_DX11.NXG_TEXTURES", x); r_.files.add(base + "_DX11.PC_SHADERS", f_.read(base_->path + ".PC_SHADERS")); return {Bytes(id, id + 16), x};
     }
     static std::string resource(const std::string& path, const Spot* s, const std::string& special, const Tinted* tint, const std::string& icon, const std::vector<Tinted>& links, const std::vector<int>& owners, bool open) {
         std::string o = "    <resource"; auto a = [&](const char* k, const std::string& v) { o += std::string(" ") + k + "=\"" + v + "\""; };
@@ -552,7 +553,11 @@ class Builder {
         const std::string dir = itemFolder(); if (c_.items.main.empty() || dir.empty()) { note("The game's list of items has an unexpected layout, so weapons and armor can't be added to the backpack."); return; }
         std::string add = "\r\n\r\n// Survival Forge\r\n"; uint8_t id[16];
         tex::Image grey, clear; grey.w = grey.h = 32; grey.px.assign(32 * 32 * 4, 190); for (size_t k = 3; k < grey.px.size(); k += 4) grey.px[k] = 255; clear.w = clear.h = 64; clear.px.assign(64 * 64 * 4, 0);
-        for (auto& m : items_.models) { models::mark(m.mark, id); addModel(dir + upper(m.file), m.mesh, tex::encodeDds(grey, false, id)); }
+        for (auto& m : items_.models) {
+            models::mark(m.mark, id); const std::string base = dir + upper(m.file); auto [own, textures] = addModel(base, m.mesh, tex::encodeDds(grey, false, id));
+            auto where = [&](const char* what, const Bytes& in, const uint8_t* bytes) { std::string l; for (auto it = in.begin(); (it = std::search(it, in.end(), bytes, bytes + 16)) != in.end(); it += 16) l += " " + std::to_string(it - in.begin()); if (!l.empty()) r_.places += "bytes " + std::to_string(m.mark) + " " + what + l + "\n"; };
+            where("id", r_.files.files().at(dat::norm(base + "_DX11.GSC")), own.data()); where("texture", textures, own.data()); where("mark", textures, id);
+        }
         for (auto& p : items_.patterns) add += c_.items.variant(*p.like, p.type, items_.models[0].file, object_, "Survival Mode", "", 0);
         for (auto& p : items_.places) { models::mark(p.mark | models::kIcon, id); const std::string icon = "LWSM\\" + p.type; r_.files.add("ICONS\\" + icon + "_DX11.TEX", tex::encodeDds(clear, true, id)); add += c_.items.variant(*items_.usual, p.type, items_.models[0].file, object_, "Survival Mode", icon, 0); }
         edit(c_.items.main, "") += add; r_.items = int(items_.places.size());

@@ -449,6 +449,7 @@ void beforeOverlay(ID3D11Device* dev, ID3D11DeviceContext*) {
         };
         for (auto* list : {&g_game.bag, &g_game.waiting}) for (auto& o : *list) if (o.stand > 0) show(o.stand, o.def, o.material, models::LOOSE, models::kIcon);
         for (auto& s : g_game.shown()) if (const sm::ItemDef* d = g_game.def(s.second->def)) show(s.first, d->id, s.second->material, d->slot < sm::WEAPON ? models::LOOSE : models::HAND, 0);
+        for (auto& c : g_game.looks) if (g_want[c.second]) if (const sm::ItemDef* d = g_game.def(c.first.first)) show(c.second, d->id, c.first.second, d->slot < sm::WEAPON ? models::LOOSE : models::HAND, 0);
         for (auto& l : g_looks) for (int icon : {0, models::kIcon}) show(l.first, l.second.def, l.second.material, l.second.piece, icon);
     }
     for (int p = 0; p < models::PIECES; p++) {

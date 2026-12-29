@@ -7,6 +7,7 @@
 //
 // The places below belong to the last Steam version of the game. If the code there is different, nothing is touched. Should one
 // of the game's functions fail when it is used from here, this part switches itself off and the game goes on.
+#include "copies.h"
 #include "patch.h"
 #include <map>
 #include <unordered_map>
@@ -131,7 +132,7 @@ static void tick(uint8_t* who) {
         std::lock_guard<std::mutex> l(g_lock); if (g_game.stands.empty()) return;
         std::unordered_map<int, std::pair<int, const sm::Owned*>> have; if (g_game.enabled) { for (auto& o : g_game.waiting) have[o.stand] = {1, &o}; for (auto& o : g_game.bag) have[o.stand] = {2, &o}; }
         for (auto& s : g_game.stands) { auto h = have.find(s.number); if (h != have.end()) if (const sm::ItemDef* d = g_game.def(h->second.second->def); d && g_game.locked(*d)) h = have.end();
-            if (h == have.end()) items.push_back({s.number, 0, s.type, "", "", ""}); else { const sm::Owned& o = *h->second.second; const sm::Shape* m = g_game.shapeOf(o.shape); auto k = g_game.like.find(o.def); items.push_back({s.number, m && k != g_game.like.end() ? h->second.first : 0, s.type, g_game.label(o), k != g_game.like.end() ? k->second : "", m ? m->file : ""}); } }
+            if (h == have.end()) items.push_back({s.number, 0, s.type, "", "", ""}); else { const sm::Owned& o = *h->second.second; const std::string m = g_game.modelOf(o); auto k = g_game.like.find(o.def); items.push_back({s.number, !m.empty() && k != g_game.like.end() ? h->second.first : 0, s.type, g_game.label(o), k != g_game.like.end() ? k->second : "", m}); } }
         patterns = g_game.patterns;
         for (auto& d : g_game.defs) people.insert(d.owners.begin(), d.owners.end());
         head = g_game.enabled && scene::wearing(models::HEAD); back = g_game.enabled && scene::wearing(models::TORSO);
@@ -188,11 +189,29 @@ static uint8_t* hkLoot(uint8_t* list, uintptr_t b, uintptr_t c, uintptr_t d) {
         std::lock_guard<std::mutex> l(g_lock); bool gear = false; for (auto& x : g_game.defs) gear = gear || (x.game && x.source == name);
         if (theirs && !gear && rand() % 100 >= 45) return theirs;
         const int n = g_game.chestLoot(rand(), rand() % 1000); if (n < 0) return theirs;
-        const sm::Stand* s = g_game.standOf(n); type = s->type; const sm::Owned& o = g_game.waiting.back(); label = g_game.label(o); like = g_game.like[o.def]; if (const sm::Shape* m = g_game.shapeOf(o.shape)) model = m->file;
+        const sm::Stand* s = g_game.standOf(n); type = s->type; const sm::Owned& o = g_game.waiting.back(); label = g_game.label(o); like = g_game.like[o.def]; model = g_game.modelOf(o);
     }
     uint8_t* mine = nullptr; safely("A chest", [&] { mine = typeOf(type); if (!mine) return; takeAway(list, player(), mine); if (!become(mine, like, model)) { mine = nullptr; return; } show(mine, label); });
     static int told; if (mine && told < 10) { told++; logLine("a chest gives a %s", label.c_str()); }
     return mine ? mine : theirs;
+}
+
+// The game looks a file up in its archives. A copy of one of the mod's models gets the stored file.
+struct Path { const char* text; int16_t length, room; uint32_t rest; };
+typedef uintptr_t (*FindFn)(void*, const Path*, void*, void*); static FindFn g_find;
+static uintptr_t hkFind(void* disk, const Path* path, void* where, void* archive) {
+    copies::Name n; if (!path || !copies::parse(path->text, n)) return g_find(disk, path, where, archive);
+    std::string stored(path->text, n.from); stored += path->text + n.to; const Path p{stored.c_str(), int16_t(stored.size() + 1), int16_t(stored.size() + 1), 0}; return g_find(disk, &p, where, archive);
+}
+// The game reads from a file in an archive. It knows its own name and how far it is.
+static std::map<int, sm::Shape> g_stored;  // filled before the first of these
+typedef int64_t (*ReadFn)(uint8_t*, uint8_t*, uintptr_t); static ReadFn g_read;
+static int64_t hkRead(uint8_t* file, uint8_t* to, uintptr_t most) {
+    const int64_t got = g_read(file, to, most); copies::Name n; if (got <= 0 || at<void*>(file, 0x138) || !copies::parse(at<const char*>(file, 0x18), n)) return got;
+    auto s = g_stored.find(n.model); const uint8_t* entry = at<const uint8_t*>(file, 0x130); if (s == g_stored.end() || !entry) return got;
+    const int64_t end = at<int64_t>(entry, 0x10) - at<int64_t>(entry, 8); if (end >= got) copies::fill(s->second, n, size_t(end - got), to, size_t(got));
+    static std::atomic<bool> told; if (n.textures && !told.exchange(true)) logLine("the game has read its first copy of a model");
+    return got;
 }
 
 bool active() { return g_on; }
@@ -202,7 +221,9 @@ void install() {
     bool test = false; g_base = patch::gameBase(&test);
     for (auto& u : kUsed) if (!test && !patch::same(g_base + u.at, u.start, 5)) { logLine("backpack: the game's code at %x is different, so this is off", u.at); return; }
     const std::vector<uint8_t> frame = {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA1};
+    for (auto& s : sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")).shapes) g_stored[s.number] = s;
     AddVectoredExceptionHandler(0, onError);
-    g_on = patch::put(g_base, {{0x5FF680, {0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57}, (void*)hkUpdate, (void**)&g_update}, {0xB7EF49, frame, (void*)hkTake, (void**)&g_take}, {0x1390840, frame, (void*)hkLoot, (void**)&g_loot}}, "backpack");
+    g_on = patch::put(g_base, {{0x5FF680, {0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57}, (void*)hkUpdate, (void**)&g_update}, {0xB7EF49, frame, (void*)hkTake, (void**)&g_take}, {0x1390840, frame, (void*)hkLoot, (void**)&g_loot},
+        {0x1A2940, {0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x53, 0x55, 0x56, 0x41, 0x54}, (void*)hkFind, (void**)&g_find}, {0x1AE900, {0x40, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x28, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkRead, (void**)&g_read}}, "backpack");
 }
 }  // namespace native

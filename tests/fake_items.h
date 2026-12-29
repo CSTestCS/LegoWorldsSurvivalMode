@@ -66,6 +66,17 @@ static uintptr_t maskOf(Part* p) { return p->mask; }
 static void setMask(Part* p, uintptr_t m) { p->mask = m; }
 static float at3[3]; static void position(void*, float* o) { memcpy(o, at3, 12); }
 
+// The files in the game's archives. A model comes in two: the shape with the id of its texture, and the texture with its id and its picture.
+static std::vector<uint8_t> stored(bool textures) { std::vector<uint8_t> d(700); for (size_t i = 0; i < d.size(); i++) d[i] = uint8_t(i * 7 + 3); for (int i = 0; i < 16; i++) d[size_t(textures ? 21 : 333) + size_t(i)] = uint8_t(i == 2 ? 0 : 0x90 + i); if (textures) for (size_t at : {400, 560}) models::mark(104, &d[at]); return d; }
+static std::string lastFound; static bool findFile(void*, const char** path, void*, void*) { lastFound = *path; const std::string& p = lastFound; return strlen(*path) + 1 == *(uint16_t*)(path + 1) && (p == "CHARS\\MISC\\ITEMS\\LWSM\\M104_DX11.GSC" || p == "CHARS\\MISC\\ITEMS\\LWSM\\M104_DX11.NXG_TEXTURES" || p == "chars/misc/items/lwsm/m104_dx11.nxg_textures" || p == "ICONS\\APPLE_DX11.TEX"); }
+struct FileEntry { void* archive; int64_t first, now; int size; }; struct File { uint8_t b[0x18] = {}; const char* name; uint8_t c[0x110] = {}; FileEntry* entry; void* packed = nullptr; }; static_assert(offsetof(File, name) == 0x18 && offsetof(File, entry) == 0x130 && offsetof(File, packed) == 0x138);
+static int64_t readFile(File* f, uint8_t* to, uintptr_t most) { const auto d = stored(strstr(f->name, "TEX") || strstr(f->name, "tex")); const int64_t n = std::min(int64_t(most), f->entry->first + int64_t(d.size()) - f->entry->now); if (n > 0) memcpy(to, &d[size_t(f->entry->now - f->entry->first)], size_t(n)); f->entry->now += n; return n; }
+// What the game has in memory once it has loaded this file, `piece` bytes at a time.
+static std::vector<uint8_t> load(const std::string& path, size_t piece) {
+    struct { const char* p; uint16_t n, room; } name{path.c_str(), uint16_t(path.size() + 1), uint16_t(path.size() + 1)}; uint64_t a[4], b; std::vector<uint8_t> d, part(piece); if (!at<bool (*)(void*, void*, void*, void*)>(0x1A2940)(nullptr, &name, a, &b)) return d;
+    FileEntry e{nullptr, 5000, 5000, 700}; File f; f.name = path.c_str(); f.entry = &e; for (int64_t n; (n = at<int64_t (*)(File*, uint8_t*, uintptr_t)>(0x1AE900)(&f, part.data(), piece)) > 0;) d.insert(d.end(), part.begin(), part.begin() + n); return d;
+}
+
 static void buildItems() {
     std::vector<std::string> all = {"Apple", "Sword", "Hat", "LWSM_like_001"}; for (int i = 1; i <= 60; i++) { char n[32]; snprintf(n, sizeof n, "LWSM_place_%03d", i); all.push_back(n); }
     for (auto& name : all) { const char* n = name.c_str(); ItemType t{}; in<char*>(&t, 0x428) = _strdup("LWSM\\M100"); in<char*>(&t, 0x430) = _strdup("item"); char *rows = (char*)calloc(1, 0x90), *f = _strdup((std::string("Icons/") + n).c_str()); memcpy(rows, &f, 8); in<char*>(&t, 0x440) = rows; in<int>(&t, 0x46C) = 8; in<int>(&t, 0x1F0) = 0x3B; memset(t.b + 0x460, 255, 10);
@@ -74,6 +85,8 @@ static void buildItems() {
     const std::initializer_list<int> frame = {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA1}, back = {0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5D};
     plant(0x5FF680, {0x48, 0x89, 0x4C, 0x24, 0x08, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57}, {0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D}, (void*)update);
     plant(0xB7EF49, frame, back, (void*)takeOut); plant(0x1390840, frame, back, (void*)loot); const uint8_t start[9] = {0x48, 0x85, 0xC9, 0x0F, 0x84, 0x8C, 3, 0, 0}; memcpy(image + 0xB7EF40, start, 9); image[0xB7F2D5] = 0xC3;
+    plant(0x1A2940, {0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x53, 0x55, 0x56, 0x41, 0x54}, {0x41, 0x5C, 0x5E, 0x5D, 0x5B}, (void*)findFile);
+    plant(0x1AE900, {0x40, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x28, 0xFE, 0xFF, 0xFF, 0xFF}, {0x48, 0x83, 0xC4, 0x40, 0x41, 0x5F, 0x41, 0x5E, 0x5F, 0x5E, 0x5D}, (void*)readFile);
     const std::pair<uint32_t, void*> rest[] = {{0x522300, (void*)findType}, {0x6958E0, (void*)find}, {0x6A74D0, (void*)state}, {0x138F9B0, (void*)collect}, {0x6F5010, (void*)forget}, {0x1391D60, (void*)erase}, {0x0B0170, (void*)setText}, {0x1392200, (void*)notNew},
         {0x696870, (void*)carried}, {0x6A1BD0, (void*)away}, {0x6E68D0, (void*)finish}, {0xD34350, (void*)partsOf}, {0xA08DC0, (void*)kindOf}, {0xD22950, (void*)partId}, {0xD24F70, (void*)partAt}, {0xD2F1E0, (void*)maskOf}, {0x75D350, (void*)copyType}, {0x789070, (void*)clearFound}, {0x1153D0, (void*)heap}, {0x109230, (void*)heapOf}, {0x12C390, (void*)take}, {0x0F79E0, (void*)give}};
     for (auto& r : rest) plant(r.first, {}, {}, r.second);
