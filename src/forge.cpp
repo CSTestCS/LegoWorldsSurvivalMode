@@ -591,7 +591,7 @@ static void installTab() {
     ImGui::BulletText("Make gear in that menu or find it in chests. It is in your backpack like any other item.");
     ImGui::BulletText("Pick armor in the backpack to put it on or take it off. It shows on whoever you play as.");
     ImGui::BulletText("What belongs to a character you made shows up once you unlock that character.");
-    ImGui::BulletText("Take damage once and pick up a few studs so the mod recognises your character.");
+    ImGui::BulletText("Armor starts to protect you after the first time you lose health.");
     if (!g_notes.empty() && !busy()) { ImGui::Spacing(); ImGui::SeparatorText("Notes"); ImGui::PushTextWrapPos(); for (auto& n : g_notes) ImGui::TextUnformatted(n.c_str()); ImGui::PopTextWrapPos(); }
 }
 
@@ -1123,7 +1123,8 @@ static void peopleTab() {
         if (g_who.spawns) {
             ImGui::SameLine(); ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 130); std::string shown = g_who.themes.empty() ? "Every biome" : g_who.themes.size() == 1 ? content::pretty(g_who.themes[0]) : std::to_string(g_who.themes.size()) + " biomes";
             if (ImGui::BeginCombo("Biomes", shown.c_str())) { for (auto& t : cat.themes) { auto it = std::find(g_who.themes.begin(), g_who.themes.end(), t); bool on = it != g_who.themes.end(); if (ImGui::Checkbox(content::pretty(t).c_str(), &on)) { if (on) g_who.themes.push_back(t); else g_who.themes.erase(it); ch = true; } } ImGui::EndCombo(); }
-            ch |= ImGui::SliderFloat("How common", &g_who.weight, .05f, 3, g_who.weight < .3f ? "Rare" : g_who.weight < 1 ? "Sometimes" : "Often", ImGuiSliderFlags_AlwaysClamp);
+            int common = content::howCommon(g_who.weight); if (ImGui::Combo("How common", &common, content::kCommon, 4)) { g_who.weight = content::kCommonWeight[common]; ch = true; }
+            ImGui::SetItemTooltip("Of the characters that appear in a biome, this one is about\nRare: 1 in 500\nSometimes: 1 in 150\nOften: 1 in 40\nVery often: 1 in 10\nThere is never more than one at a time of a rare or occasional character.");
         }
         ch |= ImGui::InputInt("Price", &g_who.price, 500, 5000); g_who.price = std::clamp(g_who.price, 0, 1000000);
     }

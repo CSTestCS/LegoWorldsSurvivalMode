@@ -385,13 +385,13 @@ inline std::map<std::string, std::vector<std::string>> ownersOf(const std::vecto
     return o;
 }
 inline void writeGear(const World& w, const fs::path& game, const content::Template& base, const std::vector<sm::ItemDef>& items, Report& rep, const Progress& say) {
-    const fs::path dir = modDir(game) / "models"; std::string stamp = stampOf(game, "# 2 ") + " " + base.path; bool fresh = sm::readFile(dir / "gear.stamp") == stamp; std::vector<sm::ItemDef> gear; int n = 0, bad = 0;
+    const fs::path dir = modDir(game) / "models"; std::string stamp = stampOf(game, "# 3 ") + " " + base.path; bool fresh = sm::readFile(dir / "gear.stamp") == stamp; std::vector<sm::ItemDef> gear; int n = 0, bad = 0;
     for (auto& d : items) if (d.game) {
         const std::string name = d.id + "." + models::kPieceIds[models::HAND] + ".mesh"; std::error_code ec; if (n++ % 20 == 0) say("Preparing the game's weapons and tools (" + std::to_string(n) + ")");
         if (!fresh || !fs::exists(dir / name, ec)) try {
             Mesh m; tex::Image sheet; gearShape(w, d.id, m, sheet); gsc::Mesh g = pieceMesh(m, d, hangs(d.slot)[0]); if (g.idx.empty()) throw content::Problem("empty"); base.orient(g);
             auto save = [&](const std::string& to, const content::Bytes& b) { if (!sm::writeFile(dir / to, std::string(b.begin(), b.end()))) throw content::Problem("Windows wouldn't let me write to the game folder."); };
-            save(d.id + ".dds", tex::encodeDds(sheet, false)); save(d.id + ".icon.dds", tex::encodeDds(drawIcon(m, sheet, 64), true)); sm::writeFile(dir / (d.id + ".low"), lowToFile(pieceMesh(m, d, hangs(d.slot)[0], 500))); sm::writeFile(dir / name, models::toFile(models::pack(g, base.streams)));
+            save(d.id + ".dds", tex::encodeDds(sheet, false)); save(d.id + ".icon.dds", tex::encodeDds(drawIcon(m, sheet, models::kPicture), true)); sm::writeFile(dir / (d.id + ".low"), lowToFile(pieceMesh(m, d, hangs(d.slot)[0], 500))); sm::writeFile(dir / name, models::toFile(models::pack(g, base.streams)));
         } catch (std::exception& e) { bad++; if (bad < 6) rep.notes.push_back(d.name + " can't be used as gear: " + e.what()); continue; }
         gear.push_back(d);
     }
@@ -414,7 +414,7 @@ inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const
         if (d.game) { keep.insert(d.id + "." + models::kPieceIds[models::HAND] + ".mesh"); continue; }
         tex::Image sheet; Mesh m = shape(d, &sheet); if (m.empty()) { rep.notes.push_back(d.name + " isn't in the game yet, because it has no model. Import one or pick one from the game."); continue; }
         shaped.insert(d.id); if (!d.model.empty() && sheet.w) { save(d.id + ".dds", [&] { auto b = tex::encodeDds(sheet, false); return std::string(b.begin(), b.end()); }()); keep.insert(d.id + ".dds"); }
-        { auto b = tex::encodeDds(drawIcon(m, sheet, 64), true); save(d.id + ".icon.dds", std::string(b.begin(), b.end())); keep.insert(d.id + ".icon.dds"); }
+        { auto b = tex::encodeDds(drawIcon(m, sheet, models::kPicture), true); save(d.id + ".icon.dds", std::string(b.begin(), b.end())); keep.insert(d.id + ".icon.dds"); }
         const bool armor = d.slot < sm::WEAPON; const Bent bent = !armor || !w.rig.ok() ? Bent() : d.bends ? bendable(m, d, w.rig) : rigid(m, d, w.rig);
         if (armor || d.custom) { const Hang loose = {models::LOOSE, armor ? d.slot == sm::HEAD ? 3 : d.slot == sm::LEGS ? 8 : 9 : 0, 0}; gsc::Mesh low = pieceMesh(m, d, loose, 1500), g = armor ? pieceMesh(m, d, loose) : gsc::Mesh(); save(d.id + ".low", lowToFile(low)); keep.insert(d.id + ".low"); if (armor) { base.orient(g); const std::string n = d.id + "." + models::kPieceIds[models::LOOSE] + ".mesh"; save(n, models::toFile(models::pack(g, base.streams))); keep.insert(n); } }
         for (auto& h : hangs(d.slot)) {
@@ -448,6 +448,8 @@ inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const
         if (c.key.compare(0, 5, "lwsm:")) { if (const content::Part* p = w.catalog.part(c.key)) toOffset(c, w.catalog.pools[size_t(p->pool)].name, p->locator); continue; }
         for (auto& p : parts) if ("lwsm:" + p.id == c.key) { for (auto& b : built) if (b.part.id == p.id) b.changedBy.push_back(who.id); std::string id = wornId(p.id, c); if (worn.insert(id).second) try { build(p, &c); } catch (std::exception&) { continue; } c = {"lwsm:" + id}; break; }
     }
+    // "<item>|<material>", as something the player's own characters carry or wear.
+    auto carried = [&](const std::string& k, const sm::ItemDef*& d) { const size_t bar = k.find('|'); d = nullptr; for (auto& i : items) if (i.id == k.substr(0, bar)) d = &i; if (!d) rep.notes.push_back("Something one of your characters carries or wears no longer exists."); return std::max(0, sm::findMaterial(w.materials, bar == k.npos ? "Stone" : k.substr(bar + 1))); };
     // Places in the backpack that can be any weapon or armor. The game has a thousand numbers for the items of its own list, and the mod takes
     // what is left of them. Their names and numbers stay the same from one time to the next, because the player's items know them by those.
     static constexpr int kPlaces = 900, kModels = 1000; int last = kModels; auto number = [&] { return ++last; }; content::NewItems fresh; std::string standins, owners;
@@ -455,31 +457,37 @@ inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const
     {
         auto find = [&](const std::string& id) { const content::GameItem* i = id.empty() ? nullptr : w.catalog.items.find(id); return i && !i->block.empty() ? i : nullptr; };
         int skipped = 0; for (auto& g : w.gear) if (g.id == sm::starterWeapon(w.gear)) fresh.usual = find(g.source);
-        std::map<const content::GameItem*, std::string> used;
+        std::map<const content::GameItem*, std::string> used; std::map<std::string, const content::GameItem*> likes;
         for (auto& d : items) if (d.slot <= sm::WEAPON && (d.game || shaped.count(d.id))) {
             const content::GameItem* like = nullptr; for (const std::string& k : {d.game ? d.source : d.like, d.model.compare(0, 5, "item:") ? std::string() : d.model.substr(5)}) if (!like) like = find(k); if (!like) like = fresh.usual;
             gsc::Mesh low; if (!like || !lowFromFile(sm::readFile(mod / "models" / (d.id + ".low")), low)) { skipped++; continue; }
             std::string& type = used[like]; if (type.empty()) { type = like->id; if (!w.catalog.items.collectable(*like)) { char t[24]; snprintf(t, sizeof t, "LWSM_like_%03d", int(fresh.patterns.size()) + 1); type = t; fresh.patterns.push_back({type, like}); standins += "pattern " + type + "\n"; } }
-            standins += "like " + d.id + " " + type + "\n"; if (!fresh.usual) fresh.usual = like;
+            standins += "like " + d.id + " " + type + "\n"; likes[d.id] = like; if (!fresh.usual) fresh.usual = like;
             if (last < sm::kCopies - 500) { const int n = number(); const std::string file = "LWSM\\M" + std::to_string(n); fresh.models.push_back({file, n, low}); standins += "model " + std::to_string(n) + " " + file + " " + d.id + "\n"; }
         }
-        rep.places = fresh.models.empty() ? 0 : std::clamp(980 - w.catalog.items.listed - int(fresh.patterns.size()), 0, kPlaces);
+        // What the player's own characters carry is an item of its own, used like the one it is based on. The player doesn't get those.
+        std::set<std::string> held; for (auto& c : people) if (!c.weapon.compare(0, 5, "item:")) held.insert(c.weapon.substr(5));
+        for (auto& k : held) {
+            const sm::ItemDef* d = nullptr; tex::Image im; const int mat = carried(k, d); if (!d) continue;
+            Mesh m = shape(*d, &im); content::NewItems::Weapon x; if (!m.empty()) x.mesh = pieceMesh(m, *d, hangs(sm::WEAPON)[0]); auto l = likes.find(d->id);
+            if (x.mesh.verts.empty() || l == likes.end()) { rep.notes.push_back(d->name + " can't be carried by a character, because it has no model that can be used."); continue; }
+            char t[24]; snprintf(t, sizeof t, "LWSM_hold_%03d", int(fresh.weapons.size()) + 1); x.type = t; x.id = heldId(k); x.name = w.materials[size_t(mat)].name + " " + d->name; x.like = l->second; x.mark = number(); x.picture = models::skin(im.w ? &im : nullptr, w.materials[size_t(mat)], d->materialTint);
+            standins += "pattern " + x.type + "\nlook " + std::to_string(x.mark) + " " + w.materials[size_t(mat)].id + " " + d->id + " " + std::to_string(models::HAND) + "\n"; fresh.weapons.push_back(std::move(x));
+        }
+        rep.places = fresh.models.empty() ? 0 : std::clamp(980 - w.catalog.items.listed - int(fresh.patterns.size() + fresh.weapons.size()), 0, kPlaces);
         for (int n = 1; n <= rep.places; n++) { char type[24]; snprintf(type, sizeof type, "LWSM_place_%03d", n); fresh.places.push_back({type, n}); standins += "slot " + std::to_string(n) + " " + type + "\n"; }
         if (skipped) rep.notes.push_back(std::to_string(skipped) + " weapons can't be added to the backpack, because their models can't be used.");
         if (!fresh.models.empty() && rep.places < 50) rep.notes.push_back("The game's list of items is almost full, so there is room for only " + std::to_string(rep.places) + " weapons and pieces of armor in the backpack at a time. The rest can be taken out from the F8 menu.");
     }
-    // What the player's own characters always carry and wear: "<item>|<material>".
+    // What the player's own characters always wear.
     auto lookOf = [&](const std::string& k, int piece, const std::string& pool, const std::vector<std::string>& wornBy) {
-        size_t bar = k.find('|'); int mat = std::max(0, sm::findMaterial(w.materials, bar == k.npos ? "Stone" : k.substr(bar + 1))); const sm::ItemDef* d = nullptr; for (auto& i : items) if (i.id == k.substr(0, bar)) d = &i;
-        if (!d) { rep.notes.push_back("Something one of your characters carries or wears no longer exists."); return; }
+        const sm::ItemDef* d = nullptr; const int mat = carried(k, d); if (!d) return;
         content::Built b; b.part.id = heldId(k) + (piece == models::HAND ? "" : std::string("_") + models::kPieceIds[piece]); b.part.name = d->name; b.part.pool = pool; tex::Image im; Mesh m = shape(*d, &im); if (m.empty()) return;
         for (auto& h : hangs(d->slot)) if (h.piece == piece) b.mesh = pieceMesh(m, *d, h);
         if (b.mesh.verts.empty()) return;
         b.picture = models::skin(im.w ? &im : nullptr, w.materials[size_t(mat)], d->materialTint); b.wornBy = wornBy; b.mark = number(); standins += "look " + std::to_string(b.mark) + " " + w.materials[size_t(mat)].id + " " + d->id + " " + std::to_string(piece) + "\n"; built.push_back(b);
     };
-    std::set<std::string> held; for (auto& c : people) if (!c.weapon.compare(0, 5, "item:")) held.insert(c.weapon.substr(5));
     for (auto& c : people) if (!c.weapon.compare(0, 5, "item:")) c.weapon = "item:" + heldId(c.weapon.substr(5));
-    for (auto& k : held) lookOf(k, models::HAND, "Hand", {});
     static const struct { int slot, piece; const char* pool; } kWorn[] = {{sm::HEAD, models::HEAD, "Worn Head"}, {sm::TORSO, models::TORSO, "Worn Torso"}, {sm::LEGS, models::LEG_RIGHT, "Worn Right Leg"}, {sm::LEGS, models::LEG_LEFT, "Worn Left Leg"}};
     for (auto& s : kWorn) { std::map<std::string, std::vector<std::string>> who; for (auto& c : people) if (!c.armor[s.slot].empty()) who[c.armor[s.slot]].push_back(c.id);
         // What nobody has on is still in the lists.

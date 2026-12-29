@@ -51,22 +51,12 @@ template <class T> static bool peek(uintptr_t address, T& out) {
     SIZE_T n = 0;
     return address > 0xFFFF && ReadProcessMemory(GetCurrentProcess(), (void*)address, &out, sizeof(T), &n) && n == sizeof(T);
 }
-static uintptr_t followPointers(uintptr_t offset, std::initializer_list<uintptr_t> steps) {
-    uintptr_t p = 0;
-    if (!peek((uintptr_t)moduleBase() + offset, p)) return 0;
-    size_t left = steps.size();
-    for (uintptr_t s : steps) { if (--left == 0) return p ? p + s : 0; if (!peek(p + s, p)) return 0; }
-    return 0;
-}
-
 static uintptr_t g_playerSeen, g_studsObject;  // last confirmed objects, 0 until identified
-static uintptr_t g_studGuess; static int g_studGuessHits;
 static int64_t g_studs = -1;
 static int g_healthEvents, g_studEvents;
 
-// Two independent published ways to recognise the player's health: a pointer path, and a marker value next to it.
+// The player's health has a marker next to it.
 static bool isPlayer(uintptr_t obj) {
-    if (followPointers(0x2AB3750, {0x278, 0x8, 0x128, 0x78, 0x50, 0x8, 0xB18}) == obj + 0x48) return true;
     int marker = 0;
     return peek(obj + 0x7C, marker) && marker == 0x3C003266;
 }
@@ -90,15 +80,8 @@ extern "C" int64_t __attribute__((used)) lwsm_onStuds(uintptr_t obj, int64_t old
     std::lock_guard<std::mutex> l(g_lock);
     g_studEvents++;
     if (obj != g_studsObject) {
-        uintptr_t known = followPointers(0x2B04970, {0x7C8, 0xA0, 0x98, 0x0, 0x8, 0x28, 0x930});
-        bool match = known && (known == obj + 0x28 || known == obj + 0x30);
-        // Without the pointer path: studs only ever go up in tens, so three such pickups on one counter identify it.
-        int64_t gain = newStuds - oldStuds;
-        if (!match && gain >= 10 && gain <= 10000 && gain % 10 == 0) {
-            if (g_studGuess != obj) { g_studGuess = obj; g_studGuessHits = 0; }
-            match = ++g_studGuessHits >= 3;
-        }
-        if (!match) return newStuds;
+        // The game has one object for all coins. The player's studs are in the first of its counters; others hold what is still on its way there.
+        uintptr_t coins = 0, first = 0; if (!peek((uintptr_t)patch::gameBase() + 0x2AA0228, coins) || !peek(coins + 0x130, first) || !first || obj != first + 0x40) return newStuds;
         logLine("stud counter identified (%lld)", (long long)newStuds);
         g_studsObject = obj;
     }

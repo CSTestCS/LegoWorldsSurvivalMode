@@ -146,11 +146,15 @@ static ID3D11ShaderResourceView* skinFor(ID3D11Device* dev, const sm::ItemDef& d
     return g_skins[d.id + "|" + std::to_string(material)] = viewOf(dev, models::skin(b->second.w ? &b->second : nullptr, sm::gMaterials[size_t(material)], d.materialTint));
 }
 // The item's picture in the backpack, in its material.
+static tex::Image pictureOf(const sm::ItemDef& d, int material) {
+    tex::Image grey = modelPicture(d.id + ".icon.dds"); if (!grey.w) return grey;
+    tex::Image im = models::skin(&grey, sm::gMaterials[size_t(material)], d.materialTint); grey = tex::resize(grey, im.w, im.h); const float up = 1 + .25f * std::min(1.f, sm::glowOf(sm::gMaterials[size_t(material)]));
+    for (size_t i = 0; i + 3 < im.px.size(); i += 4) { for (size_t k = 0; k < 3; k++) im.px[i + k] = uint8_t(std::min(255.f, im.px[i + k] * up)); im.px[i + 3] = grey.px[i + 3]; } return im;
+}
+tex::Bytes pictureFile(const sm::ItemDef& d, int material) { tex::Image im = pictureOf(d, material); return im.w ? tex::encodeDds(tex::resize(im, models::kPicture, models::kPicture), true) : tex::Bytes(); }
 static ID3D11ShaderResourceView* iconFor(ID3D11Device* dev, const sm::ItemDef& d, int material) {
     const std::string key = d.id + "|" + std::to_string(material) + "|icon"; auto it = g_skins.find(key); if (it != g_skins.end()) return it->second;
-    tex::Image grey = modelPicture(d.id + ".icon.dds"); if (!grey.w) return g_skins[key] = nullptr;
-    tex::Image im = models::skin(&grey, sm::gMaterials[size_t(material)], d.materialTint); grey = tex::resize(grey, im.w, im.h); const float up = 1 + .25f * std::min(1.f, sm::glowOf(sm::gMaterials[size_t(material)]));
-    for (size_t i = 0; i + 3 < im.px.size(); i += 4) { for (size_t k = 0; k < 3; k++) im.px[i + k] = uint8_t(std::min(255.f, im.px[i + k] * up)); im.px[i + 3] = grey.px[i + 3]; } return g_skins[key] = viewOf(dev, im);
+    tex::Image im = pictureOf(d, material); return g_skins[key] = im.w ? viewOf(dev, im) : nullptr;
 }
 ID3D11ShaderResourceView* iconOf(ID3D11Device* dev, const sm::ItemDef& d, int material) { return iconFor(dev, d, material); }
 static void makeShaders(ID3D11Device* dev) {
@@ -188,7 +192,7 @@ struct Moving { ID3D11Buffer* vb[2] = {}; uint64_t id = 0; };  // this context's
 struct State { std::atomic<Ctx*> ctx; uint16_t mark[8]; std::unordered_map<void*, Numbers>* numbers; std::map<const Bent*, Moving>* moving; ID3D11Buffer *place, *made; };  // place, made: what our own shaders read
 static State g_states[64];
 static State& stateOf(Ctx* c) { for (State& s : g_states) { Ctx* x = s.ctx.load(std::memory_order_acquire); if (x == c) return s; if (!x) { Ctx* none = nullptr; if (s.ctx.compare_exchange_strong(none, c) || none == c) return s; } } static State spare; return spare; }
-static int markOf(const State& s) { for (uint16_t m : s.mark) if (m && !(m & models::kIcon)) return m; return 0; }
+static int markOf(const State& s) { for (uint16_t m : s.mark) if (m) return m; return 0; }
 static thread_local bool t_ours;  // set while the mod itself draws
 
 // Views made before their texture was filled get their tag once the picture arrives.
@@ -441,16 +445,17 @@ void beforeOverlay(ID3D11Device* dev, ID3D11DeviceContext*) {
     auto make = [&](const std::string& id, int material, int piece) -> const Shown* {
         const std::string key = id + "|" + std::to_string(material) + "|" + std::to_string(piece); auto it = g_made.find(key); if (it != g_made.end()) return it->second.get();
         const sm::ItemDef* d = g_game.def(id); if (!d || left-- <= 0) return nullptr;
-        auto w = std::make_unique<Shown>(); w->def = id; w->material = material; w->piece = piece; if (piece < 0) w->skin = iconFor(dev, *d, material); else { w->skin = skinFor(dev, *d, material); w->shape = shapeFor(dev, id, piece); } return (g_made[key] = std::move(w)).get();
+        auto w = std::make_unique<Shown>(); w->def = id; w->material = material; w->piece = piece; w->skin = skinFor(dev, *d, material); w->shape = shapeFor(dev, id, piece); return (g_made[key] = std::move(w)).get();
     };
     if (g_armorSeen) {
-        auto show = [&](int number, const std::string& id, int material, int piece, int icon) {
-            { const int n = number | icon; if (!g_want[n]) return; const Shown* have = g_show[n]; if (have && have->def == id && have->material == material) { bends = bends || (have->shape && have->shape->bent); return; } if (const Shown* w = make(id, material, icon ? -1 : piece)) g_show[n] = w; }
+        auto show = [&](int number, const std::string& id, int material, int piece) {
+            if (!g_want[number]) return;
+            const Shown* have = g_show[number]; if (have && have->def == id && have->material == material) { bends = bends || (have->shape && have->shape->bent); return; }
+            if (const Shown* w = make(id, material, piece)) g_show[number] = w;
         };
-        for (auto* list : {&g_game.bag, &g_game.waiting}) for (auto& o : *list) if (o.stand > 0) show(o.stand, o.def, o.material, models::LOOSE, models::kIcon);
-        for (auto& s : g_game.shown()) if (const sm::ItemDef* d = g_game.def(s.second->def)) show(s.first, d->id, s.second->material, d->slot < sm::WEAPON ? models::LOOSE : models::HAND, 0);
-        for (auto& c : g_game.looks) if (g_want[c.second]) if (const sm::ItemDef* d = g_game.def(c.first.first)) show(c.second, d->id, c.first.second, d->slot < sm::WEAPON ? models::LOOSE : models::HAND, 0);
-        for (auto& l : g_looks) for (int icon : {0, models::kIcon}) show(l.first, l.second.def, l.second.material, l.second.piece, icon);
+        for (auto& s : g_game.shown()) if (const sm::ItemDef* d = g_game.def(s.second->def)) show(s.first, d->id, s.second->material, d->slot < sm::WEAPON ? models::LOOSE : models::HAND);
+        for (auto& c : g_game.looks) if (g_want[c.second]) if (const sm::ItemDef* d = g_game.def(c.first.first)) show(c.second, d->id, c.first.second, d->slot < sm::WEAPON ? models::LOOSE : models::HAND);
+        for (auto& l : g_looks) show(l.first, l.second.def, l.second.material, l.second.piece);
     }
     for (int p = 0; p < models::PIECES; p++) {
         const Shown* w = nullptr; const int slot = models::kPieceSlot[p], i = g_game.enabled && slot < sm::WEAPON ? g_game.equipped[slot] : -1;

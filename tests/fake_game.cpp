@@ -62,6 +62,7 @@ int main(int argc, char** argv) {
       for (auto& m : made) { sm::ItemDef d; d.name = m.name; d.slot = m.slot; d.power = m.power; d.durability = m.lasts; sm::writeFile(std::string("SurvivalMode/items/") + m.id + ".txt", sm::itemToText(d)); } }
     { std::string t = "look 7 VariedColWood custom_helmet 0\npattern LWSM_like_001\n"; int m = 100; for (int i = 1; i <= 60; i++) { char n[40]; snprintf(n, sizeof n, "slot %d LWSM_place_%03d\n", i, i); t += n; } for (const char* d : {"custom_helmet", "custom_chest", "custom_legs", "custom_sword", "custom_secret"}) { t += std::string("like ") + d + (strstr(d, "helmet") ? " Hat\n" : " Sword\n"); m++; const std::string n = std::to_string(m); t += "model " + n + " LWSM\\M" + n + " " + d + "\nbytes " + n + " id 333\nbytes " + n + " texture 21\nbytes " + n + " mark 400 560\n"; } sm::writeFile("SurvivalMode/standins.txt", t); }
     sm::writeFile("SurvivalMode/owners.txt", "custom_secret LWSM_kai\n");
+    { tex::Image im; im.w = im.h = 64; for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) for (int k = 0; k < 4; k++) im.px.push_back(uint8_t(k < 3 ? 190 : x > 15 && x < 48 && y > 15 && y < 48 ? 255 : 0)); auto b = tex::encodeDds(im, true); for (const char* n : {"custom_helmet", "custom_sword"}) sm::writeFile(std::string("SurvivalMode/models/") + n + ".icon.dds", std::string(b.begin(), b.end())); }
     {   // the helmet bends: all of it follows the second bone of this "body"
         rig::Skeleton k; k.bones = {{"Root", -1, {}}, {"Head", 0, {}}, {"Tip", 1, {.7, .7, 0}}}; k.draws = {{3, 3, 0, {1, 2}, -1, {}}}; sm::writeFile("SurvivalMode/models/body.rig", rig::toText(k));
         rig::Rigged r; r.anchor = 1; r.pos = {0, 0, 6}; r.normal = {1, 0, 8}; for (auto& v : quad(.5f, .9f).verts) { r.rest.push_back({v.p.x, v.p.y, v.p.z, 0, 0, 1}); rig::Weight w; w.bone[0] = 2; w.w[0] = 1; r.weights.push_back(w); } sm::writeFile("SurvivalMode/models/custom_helmet.helmet.bend", rig::toFile(r));
@@ -159,14 +160,8 @@ int main(int argc, char** argv) {
     static Health enemy, other, marked; Health& player = *(Health*)(fake::who + 0xAD0);
     player.hp() = 12; enemy.hp() = 100; other.hp() = 50;
     struct Counter { char pad[0x20]; int state; int pad2; int64_t shown, real; } studs{}, bricks{};
-    // Build the published pointer paths.
-    auto path = [&](size_t root, std::initializer_list<size_t> steps, char* target) {
-        char* at = (char*)calloc(1, 0x1000); *(char**)(base + root) = at;
-        for (const size_t* s = steps.begin(); s != steps.end() - 1; s++) {
-            bool last = s == steps.end() - 2;
-            char* next = last ? target - *(s + 1) : (char*)calloc(1, 0x1000);
-            *(char**)(at + *s) = next; at = next;
-        } };
+    // The game's object for all coins, and the first of its counters.
+    static char coins[0x200]; auto count = [&](Counter& c) { uintptr_t at = uintptr_t(&c) - 0x40; memcpy(coins + 0x130, &at, 8); void* o = coins; memcpy(fake::image + 0x2AA0228, &o, 8); };
 
     frame(5);
     auto sky = [](const int* c) { return c[2] > 200 && c[0] < 110; }; auto brown = [](const int* c) { return c[0] > c[1] + 15 && c[1] > c[2] + 10; };
@@ -218,7 +213,7 @@ int main(int argc, char** argv) {
         int left = 0; for (int i = 0; i < 4; i++) { marked.hp() = 6; marked.set(5); left += marked.hp(); }
         CHECK(left == 20 || left == 21);
     }
-    path(0x2AB3750, {0x278, 0x8, 0x128, 0x78, 0x50, 0x8, 0xB18}, player.data + 0x48); memcpy(fake::image + 0x2AB3750, base + 0x2AB3750, 8);
+    *(int*)(player.data + 0x7C) = 0x3C003266;
     if (unknownVersion) {
         player.set(11); CHECK(player.hp() == 11); game_setStuds(&studs, 50); CHECK(studs.real == 50 && studs.shown == 50);
         fake::loadItems(9999); CHECK(fake::records == 3 && fake::savedOnes == 3); CHECK(sm::readFile("SurvivalMode/log.txt").find("backpack isn't used") != std::string::npos);
@@ -226,22 +221,30 @@ int main(int argc, char** argv) {
         frame(5); printf(failed ? "%d FAILED\n" : "unknown version: game untouched, no crash\n", failed); return failed;
     }
     // The game's own backpack, chests and characters. Nothing happens until the player has been there for a while.
-    auto log = [] { return sm::readFile("SurvivalMode/log.txt"); }; auto wait = [&](int most, auto&& until) { for (int i = 0; i < most; i++) { CHECK(fake::step() == 42); frame(1); if (until()) return true; } return false; };
+    auto log = [] { return sm::readFile("SurvivalMode/log.txt"); }; auto wait = [&](int most, auto&& until) { for (int i = 0; i < most; i++) { CHECK(fake::step()); frame(1); if (until()) return true; } return false; };
     fake::loadItems(9999); CHECK(fake::records == 64 && fake::savedOnes == 3); CHECK(log().find("the game has loaded its items: 3, and 61 of the mod's, 61 of them kept out of saved games") != std::string::npos);
+    CHECK(!fake::visible("LWSM_place_001") && !fake::visible("LWSM_place_050") && !fake::visible("LWSM_like_001") && fake::visible("Apple"));  // empty places never show
+    { void* none = nullptr; memcpy(fake::controls + 0x20, &none, 8); wait(30, [] { return false; }); CHECK(!fake::have("LWSM_place_001") && log().find("character is found") == std::string::npos); void* stranger = (void*)0x123450; memcpy(fake::controls + 0x20, &stranger, 8); wait(5, [] { return false; }); CHECK(log().find("character is found") == std::string::npos); void* w = fake::who; memcpy(fake::controls + 0x20, &w, 8); }  // nobody to give things to, or someone the game doesn't know
     CHECK(wait(20, [] { return true; }) && fake::label("LWSM_place_001").empty()); CHECK(wait(900, [] { return fake::have("LWSM_place_001") == 2; }));
     CHECK(fake::label("LWSM_place_001") == "Wood Helmet" && fake::label("LWSM_place_008") == "Lava Helmet" && fake::have("LWSM_place_008") == 2 && fake::have("LWSM_place_004") == 2 && fake::visible("LWSM_place_004") && fake::label("LWSM_place_004") == "Wood Sword");
     CHECK(!fake::have("LWSM_place_005") && !fake::visible("LWSM_place_005") && !fake::visible("LWSM_place_006") && !fake::visible("LWSM_like_001") && fake::have("Apple") == 2 && fake::visible("Apple") && fake::visible("Sword"));  // what the player doesn't own is out of sight, and the game's own things are left alone
     // The places are what the player has now, with their own names, pictures and models, and stay out of the game's saved games.
-    CHECK(fake::likeSword("LWSM_place_004") && fake::cleared == 5 && fake::text("LWSM_place_004", 0x428) == "LWSM\\M104_8195" && fake::text("LWSM_place_004", 0x430) == "item" && fake::picture("LWSM_place_004") == "Icons/LWSM_place_004" && fake::text("LWSM_place_001", 0x428) != fake::text("LWSM_place_008", 0x428) && fake::text("Sword", 0x428) == "LWSM\\M100" && fake::blocks == 6);
+    CHECK(fake::likeSword("LWSM_place_004") && fake::cleared == 5 && fake::text("LWSM_place_004", 0x428) == "LWSM\\M104_8195" && fake::text("LWSM_place_004", 0x430) == "item" && fake::picture("LWSM_place_004") == "Icons/LWSM\\I8195" && fake::picture("LWSM_place_005") == "Icons/LWSM_place_005" && fake::text("LWSM_place_001", 0x428) != fake::text("LWSM_place_008", 0x428) && fake::text("Sword", 0x428) == "LWSM\\M100" && fake::blocks == 6);
     for (const char* n : {"LWSM_place_001", "LWSM_place_004", "LWSM_place_008"}) CHECK(fake::owned[n].package == -1);
-    CHECK(fake::owned["Apple"].package == 0);
+    CHECK(fake::owned["Apple"].package == 0); CHECK(log().find("the player's character is found") != std::string::npos && log().find("5 of the player's 5 weapons and pieces of armor are in the backpack") != std::string::npos);
+    fake::driving = true; fake::owned.erase("LWSM_place_008"); CHECK(wait(60, [] { return fake::have("LWSM_place_008") == 2; })); fake::driving = false;  // in a vehicle the player is still there
     // Every item in every material is a model of its own to the game, made of the one file that is there.
     { using namespace fake; const std::string dir = "CHARS\\MISC\\ITEMS\\"; const auto shape = stored(false), skin = stored(true); auto differ = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) { std::set<size_t> d; if (a.size() == b.size()) for (size_t i = 0; i < a.size(); i++) if (a[i] != b[i]) d.insert(i); return d; };
       for (size_t piece : {1, 7, 24, 402, 4096}) {
           auto a = load(dir + "LWSM\\M104_8195_DX11.GSC", piece), b = load(dir + "LWSM\\M104_8195_DX11.NXG_TEXTURES", piece), c = load("chars/misc/items/lwsm/m104_9000_dx11.nxg_textures", piece); CHECK(lastFound == "chars/misc/items/lwsm/m104_dx11.nxg_textures");
           CHECK(differ(a, shape) == std::set<size_t>({333, 334, 335})); CHECK(differ(b, skin).size() == 3 + 8); for (size_t i : {400, 560}) CHECK(b.size() == 700 && models::findMark(&b[i]) == 8195 && models::findMark(&b[i + 8]) == 0 && b[i + 12] == b[i + 4] && c.size() == 700 && models::findMark(&c[i]) == 9000);
-          CHECK(a.size() == 700 && b.size() == 700 && !memcmp(&a[333], &b[21], 16) && memcmp(&b[21], &c[21], 16)); CHECK(load(dir + "LWSM\\M104_DX11.GSC", piece) == shape && load("ICONS\\APPLE_DX11.TEX", piece) == skin);
+          CHECK(a.size() == 700 && b.size() == 700 && !memcmp(&a[333], &b[21], 16) && memcmp(&b[21], &c[21], 16)); CHECK(load(dir + "LWSM\\M104_DX11.GSC", piece) == shape && load("ICONS\\APPLE_DX11.TEX", piece) == empty());
       }
+      // And the picture the game shows for it is of that item, in that material.
+      auto shown = [](const std::string& place, size_t piece) { const std::string f = "ICONS\\" + picture(place.c_str()).substr(6) + "_DX11.TEX"; auto d = load(f, piece); tex::Image im; CHECK(lastFound == "ICONS\\LWSM\\I_DX11.TEX" && d.size() == empty().size() && d != empty() && tex::decode(d, im) && im.w == models::kPicture); im.px.resize(size_t(models::kPicture * models::kPicture) * 4); return im; };
+      const auto wooden = shown("LWSM_place_004", 4096), hot = shown("LWSM_place_008", 7); CHECK(wooden.px == shown("LWSM_place_004", 13).px && wooden.px == shown("LWSM_place_001", 100000).px); auto px = [](const tex::Image& im, int at) { return &im.px[size_t(at * im.w + at) * 4]; };
+      CHECK(!px(wooden, 0)[3] && !px(wooden, 127)[3] && px(wooden, 64)[3] > 250 && px(hot, 64)[3] > 250); { const uint8_t *a = px(wooden, 64), *b = px(hot, 64); printf("pictures: wood %d %d %d, lava %d %d %d\n", a[0], a[1], a[2], b[0], b[1], b[2]); CHECK(a[0] > a[2] + 15 && b[0] > a[0] + 20); }
+      CHECK(load("ICONS\\LWSM\\I20000_DX11.TEX", 64) == empty() && load("ICONS\\LWSM\\I_DX11.TEX", 64) == empty() && load("ICONS\\LWSM\\I77_DX11.TEX", 64).empty() && log().find("the game reads its first picture of an item") != std::string::npos);
       CHECK(load(dir + "LWSM\\M999_8195_DX11.GSC", 64).empty() && load(dir + "OTHER\\M104_8195_DX11.GSC", 64).empty() && load(dir + "LWSM\\M104_12_DX11.GSC", 64).empty()); }
     enemy.hp() = 100; for (int i = 0; i < 8; i++) enemy.set(enemy.hp() - 1); CHECK(enemy.hp() == 92);  // empty hands
     fake::pick("LWSM_place_004"); CHECK(fake::inHand() == "LWSM_place_004"); wait(60, [] { return false; });
@@ -257,7 +260,8 @@ int main(int argc, char** argv) {
     enemy.hp() = 100; for (int i = 0; i < 8; i++) enemy.set(enemy.hp() - 1); CHECK(enemy.hp() == 90);
 
     game_setStuds(&bricks, 1); game_setStuds(&bricks, 2); CHECK(bricks.real == 2);
-    path(0x2B04970, {0x7C8, 0xA0, 0x98, 0x0, 0x8, 0x28, 0x930}, (char*)&studs.real);
+    for (int i = 1; i < 9; i++) game_setStuds(&bricks, i * 10);
+    CHECK(log().find("stud counter identified") == std::string::npos); count(studs);  // counts in tens too, but isn't the player's studs
     game_setStuds(&studs, 5000); CHECK(studs.real == 5000 && studs.shown == 5000);
     CHECK(studs.state == 2); studs.state = 7; game_setStuds(&studs, 5010); CHECK(studs.state == 7);  // flags survive the hook
     const bool chests = argc > 1 && !strcmp(argv[1], "chests");
@@ -313,7 +317,7 @@ int main(int argc, char** argv) {
           std::map<std::string, std::string> model; std::set<std::string> models; std::set<std::array<int, 3>> colors; for (auto& n : mine) { const std::string f = fake::text(n.c_str(), 0x428), l = fake::label(n.c_str()); CHECK(!model.count(l) || model[l] == f); model[l] = f; models.insert(f); } CHECK(models.size() == model.size() && model.size() >= 7);
           auto usual = armorView; for (int pass = 0; pass < 2; pass++) for (auto& m : model) { uint8_t k[16]; models::mark(atoi(m.second.c_str() + 10), k); armorView = makeView(tex::encodeDds(grey, false, k), false); frame(pass ? 2 : 12); if (pass) { CHECK(sky(left)); colors.insert({right[0], right[1], right[2]}); } } armorView = usual; printf("%zu swords, %zu models, %zu colors\n", mine.size(), models.size(), colors.size()); CHECK(colors.size() + 2 >= models.size()); }
         // One of the game's functions fails: the game goes on without this part.
-        fake::broken = true; wait(60, [] { return false; }); CHECK(log().find("The backpack failed") != std::string::npos); fake::chest = "Apple"; CHECK(fake::open() == "Apple" && fake::step() == 42);
+        fake::broken = true; wait(60, [] { return false; }); CHECK(log().find("The backpack failed") != std::string::npos); fake::chest = "Apple"; CHECK(fake::open() == "Apple" && fake::step());
     }
     if (!interactive) fake::end();
     frame(interactive ? 1 : 130);  // long enough for the once-a-second save

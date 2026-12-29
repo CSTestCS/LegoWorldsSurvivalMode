@@ -80,6 +80,10 @@ with the app, switch to another one first.
   you own more than there are places, the rest stay in the F8 menu, where "Take out" swaps them in. F8 > Status shows
   how many places there are. Every item has a model of its own for every material, so any number of materials can be
   seen at the same time.
+- **How common a character is:** of everyone who appears in a biome, a rare character is about 1 in 500, one that appears
+  sometimes 1 in 150, often 1 in 40 and very often 1 in 10. There is never more than one at a time of a rare or occasional character, and however
+  many of those you make, together they are at most 1 in 10.
+- **Weapons that characters carry** are items of the game itself, so characters hold them and use them when they fight. Those don't go into your backpack.
 - **See-through bricks** make shiny gear, but you can't look through it.
 - **The backpack part** belongs to the last Steam version of the game, like the terrain part. In another version, or if something in it
   fails, it switches itself off and the F8 menu is used to wield and wear things.
@@ -108,7 +112,8 @@ with the app, switch to another one first.
 - `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`, `rig.h`, `shape.h`, `gameitems.h`: the game's file formats. `src/content.h`, `studio.h`, `wardrobe.h`: what gets built from them.
 - `src/forge.cpp`: the app.
 
-The health and stud code locations come from Cheat Engine tables published on fearlessrevolution.com; see `src/mod.cpp`.
+The byte patterns for the health and stud code come from Cheat Engine tables published on fearlessrevolution.com; see `src/mod.cpp`. Everything else the
+in-game part uses was read from the code of the last Steam version, and `tests/fake_items.h` is laid out the same way.
 Third-party code: Dear ImGui (MIT), stb (public domain or MIT), ufbx (MIT or Unlicense).
 
 Not affiliated with the LEGO Group, TT Games or Warner Bros.
