@@ -11,6 +11,7 @@
 #include "cd.h"
 #include "dat.h"
 #include "gsc.h"
+#include "limbs.h"
 #include "models.h"
 #include "rules.h"
 #include "tex.h"
@@ -97,7 +98,9 @@ namespace content {
 // --- The catalog: characters, parts, weapons ------------------------------------------------------------------------------
 struct Character { std::string id, dir, label; int hash = 0; std::string anims, items, voice; std::vector<std::string> abilities; bool hostile = false; };
 struct Tinted { std::string path; bool tinted = false; int tint = 0; };
-struct Part { int pool = 0; Tinted main; std::vector<Tinted> linked; std::string special, icon, name, key, xml; int locator = -1, layer = -1; std::vector<int> owners; size_t at = 0, end = 0; };
+struct Part { int pool = 0; Tinted main; std::vector<Tinted> linked; std::string special, icon, name, key, xml; int locator = -1, layer = -1; std::vector<int> owners; size_t at = 0, end = 0;
+    bool both() const { return main.path.empty() && !main.tinted; }  // bones instead of a limb: a switch in the character file, which goes for both sides
+};
 struct Pool { std::string name, title; std::vector<int> materials; bool body = false; };
 
 inline std::string attr(const std::string& tag, const char* name) { std::string k = std::string(" ") + name + "=\""; size_t a = tag.find(k); if (a == tag.npos) return ""; a += k.size(); size_t b = tag.find('"', a); return b == tag.npos ? "" : tag.substr(a, b - a); }
@@ -231,7 +234,9 @@ struct NewCharacter {
 enum Back { BACK_PLAIN, BACK_OWN, BACK_SAME }; inline const char* const kBackIds[] = {"plain", "own", "same"};
 struct NewPart {
     std::string id, name = "New part", pool = "Hat"; float pos[3] = {}, rot[3] = {}, scale = 1;  // pictures: across, up and size, like on a character
-    int back = BACK_PLAIN; float backPos[2] = {}, backScale = 1; bool behind = false; float base[3] = {1, 1, 1};  // behind: a chosen color shows where the picture doesn't reach or is see-through
+    int back = BACK_PLAIN; float backPos[2] = {}, backScale = 1; bool behind = false; float base[3] = {1, 1, 1};
+    bool model = false, both = false;  // model: a body, arms, hands, hips or legs with a shape of their own. both: it has the left and the right one; otherwise the left is a mirror image
+    // behind: a chosen color shows where the picture doesn't reach or is see-through
 };
 
 // How often a character turns up. The number stored with it is only a name for one of these.
@@ -272,6 +277,12 @@ inline std::string spawnText(const std::vector<Spawn>& list, double usual) {
     return o.str();
 }
 
+// Arms, hands and legs come in pairs from the lists for the right ones. A character whose left one is different has that under this name.
+inline std::string leftOf(const std::string& pool) { return limbs::paired(pool) ? "Left" + pool.substr(5) : ""; }
+inline std::string listOf(const std::string& pool) { return pool == "Left Arm" || pool == "Left Hand" || pool == "Left Leg" ? "Right" + pool.substr(4) : pool; }
+// What a character has on, the left ones last, because they go over what comes with the right ones.
+inline std::vector<std::pair<std::string, Choice>> inOrder(const std::map<std::string, Choice>& parts) { std::vector<std::pair<std::string, Choice>> v; for (int left = 0; left < 2; left++) for (auto& p : parts) if ((listOf(p.first) != p.first) == bool(left)) v.push_back(p); return v; }
+
 inline std::string toText(const NewCharacter& c) {
     std::ostringstream o; o << "name=" << c.name << "\nmoves=" << c.moves << "\nweapon=" << c.weapon << "\nvoice=" << c.voice << "\nhealth=" << c.health << "\ndamage=" << c.damage << "\nmood=" << c.mood << "\nprice=" << c.price << "\nweight=" << c.weight << "\nspawns=" << c.spawns << "\n";
     for (int i = 0; i < 3; i++) if (!c.armor[i].empty()) o << "wears_" << sm::kSlotIds[i] << "=" << c.armor[i] << "\n";  // "<item>|<material>"
@@ -295,16 +306,16 @@ inline NewCharacter characterFromText(const std::string& id, const std::string& 
     }
     return c;
 }
-inline std::string toText(const NewPart& p) { std::ostringstream o; o << "name=" << p.name << "\npool=" << p.pool << "\nposition=" << p.pos[0] << ' ' << p.pos[1] << ' ' << p.pos[2] << "\nrotation=" << p.rot[0] << ' ' << p.rot[1] << ' ' << p.rot[2] << "\nscale=" << p.scale << "\n"; if (p.back) o << "back=" << kBackIds[p.back] << "\nback_position=" << p.backPos[0] << ' ' << p.backPos[1] << "\nback_scale=" << p.backScale << "\n"; if (p.behind) o << "behind=" << p.base[0] << ' ' << p.base[1] << ' ' << p.base[2] << "\n"; return o.str(); }
+inline std::string toText(const NewPart& p) { std::ostringstream o; o << "name=" << p.name << "\npool=" << p.pool << "\nposition=" << p.pos[0] << ' ' << p.pos[1] << ' ' << p.pos[2] << "\nrotation=" << p.rot[0] << ' ' << p.rot[1] << ' ' << p.rot[2] << "\nscale=" << p.scale << "\n"; if (p.back) o << "back=" << kBackIds[p.back] << "\nback_position=" << p.backPos[0] << ' ' << p.backPos[1] << "\nback_scale=" << p.backScale << "\n"; if (p.behind) o << "behind=" << p.base[0] << ' ' << p.base[1] << ' ' << p.base[2] << "\n"; if (p.model) o << "model=" << (p.both ? "both" : "one") << "\n"; return o.str(); }
 inline NewPart partFromText(const std::string& id, const std::string& t) {
     NewPart p; p.id = id;
-    for (auto& l : lines(t)) { size_t e = l.find('='); if (e == l.npos) continue; std::string k = l.substr(0, e), v = l.substr(e + 1); std::istringstream s(v); if (k == "name") p.name = v; else if (k == "pool") p.pool = v; else if (k == "position") s >> p.pos[0] >> p.pos[1] >> p.pos[2]; else if (k == "rotation") s >> p.rot[0] >> p.rot[1] >> p.rot[2]; else if (k == "scale") s >> p.scale; else if (k == "back") { for (int i = 0; i < 3; i++) if (v == kBackIds[i]) p.back = i; } else if (k == "back_position") s >> p.backPos[0] >> p.backPos[1]; else if (k == "back_scale") s >> p.backScale; else if (k == "behind") p.behind = bool(s >> p.base[0] >> p.base[1] >> p.base[2]); }
+    for (auto& l : lines(t)) { size_t e = l.find('='); if (e == l.npos) continue; std::string k = l.substr(0, e), v = l.substr(e + 1); std::istringstream s(v); if (k == "name") p.name = v; else if (k == "pool") p.pool = v; else if (k == "position") s >> p.pos[0] >> p.pos[1] >> p.pos[2]; else if (k == "rotation") s >> p.rot[0] >> p.rot[1] >> p.rot[2]; else if (k == "scale") s >> p.scale; else if (k == "back") { for (int i = 0; i < 3; i++) if (v == kBackIds[i]) p.back = i; } else if (k == "back_position") s >> p.backPos[0] >> p.backPos[1]; else if (k == "back_scale") s >> p.backScale; else if (k == "model") { p.model = true; p.both = v == "both"; } else if (k == "behind") p.behind = bool(s >> p.base[0] >> p.base[1] >> p.base[2]); }
     for (float& x : p.backPos) x = sm::finite(x, -20, 20, 0);
     for (float& x : p.base) x = sm::finite(x, 0, 1, 1);
     p.backScale = p.backScale > 0 ? sm::finite(p.backScale, .0001f, 1000, 1) : 1;
     for (float& x : p.pos) x = sm::finite(x, -20, 20, 0);
     for (float& x : p.rot) x = sm::finite(x, -360, 360, 0);
-    p.scale = sm::finite(p.scale, .0001f, 1000, 1); return p;
+    p.model = p.model && limbs::isPool(p.pool); p.both = p.both && limbs::paired(p.pool); p.scale = sm::finite(p.scale, .0001f, 1000, 1); return p;
 }
 
 // What the app hands over for each new model or picture. Meshes are in game units, relative to the locator they hang from.
@@ -323,7 +334,7 @@ inline Bytes iconSheet(const IconSheet& s) {
     }
     const Bytes dds = tex::encodeCutout(s.im); o.insert(o.end(), dds.begin(), dds.end()); return o;
 }
-struct Built { NewPart part; gsc::Mesh mesh; tex::Image picture, back, icon; int mark = 0; std::vector<std::string> wornBy, changedBy; };  // back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. changedBy: characters that have a recolored or moved copy of it
+struct Built { NewPart part; gsc::Mesh mesh; tex::Image picture, back, icon; int mark = 0; std::vector<std::string> wornBy, changedBy; std::vector<std::pair<int, gsc::Mesh>> limbs; };  // back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. changedBy: characters that have a recolored or moved copy of it. limbs: the shape of a body, arms and so on, measured from the feet
 // The game makes a record for everything the player can have, and crashes when there is no room for one. How many it has room for is in
 // one of its settings files, and this raises it. (How many go into a saved game is in there too. That stays as it is: it decides how
 // big those files are, the game takes files of another size for damaged, and the mod keeps its items out of them.)
@@ -352,7 +363,7 @@ inline const Spot* spotFor(const std::string& pool) {
     for (auto& x : s) if (pool == x.pool) return &x;
     return nullptr;
 }
-inline const char* pictureDir(const std::string& pool) { return pool == "Body Front" ? "Body" : pool == "Right Arm" ? "Arm" : pool == "Hips" ? "Hip" : pool == "Right Leg" ? "Leg" : pool == "FaceTex" ? "FaceTex" : nullptr; }
+inline const char* pictureDir(const std::string& pool) { return pool == "Body Front" ? "Body" : pool == "Right Arm" ? "Arm" : pool == "Right Hand" ? "Hand" : pool == "Hips" ? "Hip" : pool == "Right Leg" ? "Leg" : pool == "FaceTex" ? "FaceTex" : nullptr; }
 
 struct Result { std::string places; dat::Writer files; std::vector<std::string> notes; std::vector<std::string> added; int items = 0; };
 
@@ -578,8 +589,9 @@ class Builder {
         for (auto& a : u.att) a.file = "FaceTex_" + up;
         return resource("FaceTex_" + up, &s, "", nullptr, p.icon, {}, {hash}, false);
     }
-    // Applies a new color and placement, and returns the customizer entry for the changed part.
-    std::string recolor(const Part& p, const Choice& ch, Use& u, const std::string& name, int hash) {
+    // Applies a new color and placement, and returns the customizer entry for the changed part. now: for a part of the body, what it consists of
+    struct Lines { Tinted main; std::vector<Tinted> links; };
+    std::string recolor(const Part& p, const Choice& ch, Use& u, const std::string& name, int hash, Lines* now = nullptr) {
         if (c_.pools[size_t(p.pool)].name == "FaceTex") return recolorFace(p, ch, u, name, hash);
         const Pool& pool = c_.pools[size_t(p.pool)]; cd::Color c{ch.color[0], ch.color[1], ch.color[2]}; Tinted t; t.tinted = true; t.tint = cd::toTint(c); std::vector<Tinted> links = p.linked; Spot s{"", p.locator, p.layer, 0, ""};
         if (!pool.body) { for (auto& a : u.att) { if (ch.recolor) a.tint = c; if (ch.moved()) { float m[16]; std::copy_n(a.offset, 16, m); for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { float x = 0; for (int k = 0; k < 4; k++) x += m[i * 4 + k] * ch.offset[k * 4 + j]; a.offset[i * 4 + j] = x; } } } if (!ch.recolor) t = p.main; return resource(p.main.path, p.locator >= 0 ? &s : nullptr, p.special, &t, p.icon, links, {hash}, false); }
@@ -597,6 +609,7 @@ class Builder {
             swap(main); for (auto& l : links) swap(l);
             x.path = kTex + it->second;
         }
+        if (now) *now = {main, links};
         if (!ch.recolor) return resource(main.path, nullptr, p.special, main.tinted ? &main : nullptr, p.icon, links, {hash}, false);
         std::set<int> texd; for (auto& x : u.tex) if (x.slot == 0) texd.insert(x.material);
         u.mat.erase(std::remove_if(u.mat.begin(), u.mat.end(), [&](const cd::Material& m) { return !texd.count(m.material); }), u.mat.end());
@@ -605,7 +618,7 @@ class Builder {
         for (auto& l : links) if (l.tinted) l.tint = t.tint;
         const size_t n = linkCount(pool.name); if (links.size() < n) links.resize(n);
         if (n > 1 && links[0].path.empty()) { links[0].tinted = true; links[0].tint = t.tint; }
-        pairUp(pool.name, main, links);
+        pairUp(pool.name, main, links); if (now) *now = {main, links};
         return resource(main.path, nullptr, p.special, &main, p.icon, links, {hash}, false);
     }
     static bool torso(const Built& b) { return b.part.pool == "Body Front"; }
@@ -621,6 +634,11 @@ class Builder {
             const std::string pool = b.part.pool == "Worn Head" ? "Hat" : b.part.pool == "Worn Torso" ? "Torso_Attachment" : b.part.pool; if (pool == "Hand" || !pool.compare(0, 5, "Worn ")) return;
             fresh_[pool] += resource(pathOf(b), spotFor(pool), object_, nullptr, icon, {}, owners, open); return;
         }
+        if (b.part.model) {  // the in-game mod shows its shape, and knows it by the mark on the picture
+            if (!b.mark) throw Problem(b.part.name + " has no shape.");
+            uint8_t id[16]; models::mark(b.mark, id); const std::string p = pathOf(b); r_.files.add(kTex + p + "_DX11.TEX", picture(b.picture, id));
+            const Lines l = linesOf(b); fresh_[b.part.pool] += resource(p, nullptr, "", nullptr, icon, l.links, owners, open); return;
+        }
         const char* d = pictureDir(b.part.pool); if (!d || b.picture.w < 1) throw Problem(b.part.name + " needs a picture.");
         if (b.part.pool == "FaceTex") {  // a small character of its own whose texture is a sheet of 4 x 4 expressions
             std::string from; for (auto& p : c_.parts) if (c_.pools[size_t(p.pool)].name == "FaceTex" && !p.main.path.empty() && p.main.path.find('\\') == std::string::npos) { std::string n = "CHARS\\SUPER_CHARACTER\\FACETEX\\" + upper(p.main.path) + ".CD"; if (f_.has(n)) { from = n; break; } }
@@ -635,6 +653,8 @@ class Builder {
         std::vector<Tinted> l(linkCount(b.part.pool)); if (torso(b)) { save(l[0].path = p + "_back", backOf(b)); } else if (b.part.pool != "Hips") l[0].path = p;  // the first one linked is the back of a torso, or the left arm or leg
         fresh_[b.part.pool] += resource(p, nullptr, "", nullptr, icon, l, owners, open);
     }
+    static Lines linesOf(const Built& b, const std::string& path) { Lines l; l.main.path = path; l.links.resize(linkCount(b.part.pool)); if (b.part.pool != "Hips") l.links[0].path = path + (torso(b) && !b.part.model ? "_back" : ""); return l; }
+    Lines linesOf(const Built& b) const { return linesOf(b, pathOf(b)); }
     // The back of a torso is always a picture, just like the front. One without anything on it has the color around the print.
     tex::Image backOf(const Built& b) const {
         if (b.back.w) return b.back;
@@ -645,7 +665,7 @@ class Builder {
         Use u;
         if (const Spot* s = spotFor(b.part.pool)) { cd::Attachment a; a.id = s->id; a.type = 0; a.locator = s->locator; a.layer = s->layer; a.file = kSuper + pathOf(b); a.object = object_; u.att.push_back(a); return u; }
         if (b.part.pool == "FaceTex") { cd::Attachment a; a.id = 0x12; a.type = 4; a.locator = 11; a.layer = 5; a.file = pathOf(b); u.att.push_back(a); return u; }
-        for (auto& p : c_.pools) if (p.name == b.part.pool) for (int m : p.materials) u.tex.push_back({m, 0, kTex + pathOf(b) + (torso(b) && m != p.materials[0] ? "_back" : "")});
+        for (auto& p : c_.pools) if (p.name == b.part.pool) for (int m : p.materials) u.tex.push_back({m, 0, kTex + pathOf(b) + (torso(b) && !b.part.model && m != p.materials[0] ? "_back" : "")});
         return u;
     }
     // Where the game's own items have their models. Paths in the list of items start there.
@@ -681,7 +701,10 @@ public:
     void addCharacter(const NewCharacter& n) {
         const std::string id = "LWSM_" + n.id; const int hash = cd::nameHash(id); if (c_.byHash.count(hash)) throw Problem(n.name + ": please pick a different name.");
         std::vector<std::pair<const Part*, Choice>> picks; std::vector<const Built*> mine; const Character* base = nullptr;
-        for (auto& p : n.parts) {
+        std::map<std::string, Choice> parts = n.parts; std::vector<std::string> uneven;  // pairs with two different ones
+        for (const char* pool : {"Right Arm", "Right Hand", "Right Leg"}) if (auto l = parts.find(leftOf(pool)), r = parts.find(pool); l != parts.end()) { if (!l->second.key.empty() && r != parts.end() && !r->second.key.empty() && (!whole(r->second) && !whole(l->second))) uneven.push_back(pool); else if (r == parts.end() || r->second.key.empty()) parts[pool] = l->second; parts.erase(leftOf(pool)); }
+        for (auto& pool : uneven) parts.erase(pool);
+        for (auto& p : parts) {
             if (p.second.key.empty()) continue;
             if (!p.second.key.compare(0, 5, "lwsm:")) { for (auto& b : built_) if ("lwsm:" + b.part.id == p.second.key) mine.push_back(&b); continue; }
             const Part* q = c_.part(p.second.key); if (!q) { note(n.name + ": the game files no longer contain one of its parts (" + p.first + ")."); continue; }
@@ -698,6 +721,25 @@ public:
         auto put = [&](const Use& u) { for (auto& t : u.tex) d.list("Texture")->push_back(cd::make(t)); for (auto& m : u.mat) d.list("Material")->push_back(cd::make(m)); for (auto& a : u.att) d.list("Attachment")->push_back(cd::make(a, like)); };
         for (auto& p : picks) { Use u = useOf(*p.first); if (p.second.recolor || p.second.moved()) fresh_[c_.pools[size_t(p.first->pool)].name] += recolor(*p.first, p.second, u, n.id, hash); else own(*p.first, hash); put(u); }
         for (auto* b : mine) { put(useOf(*b)); std::string& x = fresh_[b->part.pool]; size_t at = x.find("\"" + pathOf(*b) + "\""), e = at == x.npos ? at : x.find("    </resource>", at); if (e != x.npos && x.substr(at, e - at).find("\"" + std::to_string(hash) + "\"") == x.npos) x.insert(e, "        <character name=\"" + std::to_string(hash) + "\" />\r\n"); }
+        for (auto& pool : uneven) {
+            const Pool* q = nullptr; for (auto& x : c_.pools) if (x.name == pool) q = &x; if (!q || q->materials.size() < 2) { note(n.name + ": the left and the right one have to be the same in this version of the game."); continue; }
+            Use u[2]; Lines l[2]; std::string icon; bool have[2] = {};
+            for (int left = 0; left < 2; left++) {
+                const Choice& ch = n.parts.at(left ? leftOf(pool) : pool); if (!ch.key.compare(0, 5, "lwsm:")) { for (auto& b : built_) if ("lwsm:" + b.part.id == ch.key) { u[left] = useOf(b); l[left] = linesOf(b); have[left] = true; if (!left) for (auto& i : icons_) if (std::find(i.names.begin(), i.names.end(), "LWSM_part." + b.part.id) != i.names.end()) icon = "LWSM_part." + b.part.id; } continue; }
+                const Part* p = c_.part(ch.key); if (!p) { note(n.name + ": the game files no longer contain one of its parts (" + pool + ")."); continue; }
+                u[left] = useOf(*p); l[left] = {p->main, p->linked}; have[left] = true; if (!left) icon = p->icon; if (ch.recolor || ch.moved()) recolor(*p, ch, u[left], n.id, hash, &l[left]);
+            }
+            if (!have[0] && !have[1]) continue;
+            for (int k = 0; k < 2; k++) if (!have[k]) { u[k] = u[!k]; l[k] = l[!k]; }
+            // The first material is the right one, the last the left one. In the list the main line is about the right one and the first linked line about the left one.
+            Use both; for (int left = 0; left < 2; left++) {
+                const int m = left ? q->materials.back() : q->materials[0]; int from = m; auto has = [&](int k) { for (auto& t : u[left].tex) if (t.material == k) return true; for (auto& t : u[left].mat) if (t.material == k) return true; return false; }; if (!has(from)) from = left ? q->materials[0] : q->materials.back();  // the list may only say what one of them looks like
+                for (auto t : u[left].tex) if (t.material == from) { t.material = m; both.tex.push_back(t); }
+                for (auto t : u[left].mat) if (t.material == from) { t.material = m; both.mat.push_back(t); }
+            }
+            const size_t k = linkCount(pool); for (auto& x : l) { pairUp(pool, x.main, x.links); if (x.links.size() < k) x.links.resize(k); } Tinted leftOne = l[1].links[0]; if (leftOne.path.empty() && !leftOne.tinted) leftOne = l[1].main; std::vector<Tinted> links = l[0].links; links[0] = leftOne; if (k > 2) links[2] = l[1].links[2];
+            put(both); fresh_[pool] += resource(l[0].main.path, nullptr, "", l[0].main.tinted ? &l[0].main : nullptr, icon, links, {hash}, false);
+        }
         // Armor goes over the head and the back: what is there already would stick through it.
         std::vector<const Built*> worn; for (auto& b : built_) if (std::find(b.wornBy.begin(), b.wornBy.end(), n.id) != b.wornBy.end()) worn.push_back(&b);
         for (auto* b : worn) { const bool head = b->part.pool == "Worn Head"; if (head || b->part.pool == "Worn Torso") { auto* l = d.list("Attachment"); l->erase(std::remove_if(l->begin(), l->end(), [&](const cd::Rec& r) { auto a = cd::readAttachment(r); return head ? a.id == 0 || a.id == 1 || a.locator == 3 : a.id == 9 || a.locator == 9 || (a.locator == 6 && a.layer == 35); }), l->end()); } }
@@ -732,6 +774,7 @@ public:
         if (n.spawns) for (auto& th : themes_) if (n.themes.empty() ? th != "Empty" && th != "Developer" : std::find(n.themes.begin(), n.themes.end(), th) != n.themes.end()) spawnIn_[th].push_back({id, howCommon(n.weight), !n.themes.empty()});
         r_.added.push_back(id);
     }
+    bool whole(const Choice& c) const { const Part* p = c_.part(c.key); return p && p->both(); }
     static bool usable(const cd::File& d) { return d.list("Material") && d.list("Texture") && d.list("Attachment") && !d.list("Attachment")->empty() && d.list("Animation Sets"); }
     static bool hasSpot(cd::File& d, int locator) { for (auto& r : *d.list("Attachment")) if (cd::readAttachment(r).locator == locator) return true; return false; }
     std::vector<std::string> playerCharacters() const { std::vector<std::string> v; for (int i = 1; i <= 20; i++) v.push_back((i < 10 ? "Custom_0" : "Custom_") + std::to_string(i)); v.push_back("LWSM_survivor"); v.push_back("Astronaut"); v.push_back("IntergalacticGirl"); return v; }

@@ -133,7 +133,8 @@ struct Editor {
     content::NewPart print; std::string backPng; tex::Image picture, backPicture; ID3D11ShaderResourceView *shown = nullptr, *shownBack = nullptr; bool reprint = false;  // pictures on the body
     uint64_t shapeHash = 0; std::string waiting;                 // a model of the game's that can't be read yet
     int material = 0; bool unsaved = false;
-    bool flat() const { return !pool.empty() && !content::spotFor(pool); }  // a picture printed on the body
+    bool limb() const { return !pool.empty() && print.model; }                        // a body, arms, hands, hips or legs with a shape of their own
+    bool flat() const { return !pool.empty() && !content::spotFor(pool) && !limb(); }  // a picture printed on the body
     Fit fit() const { return pool.empty() ? fitFor(def.slot) : fitFor(pool); }
 } g_gear, g_part;
 static Editor* g_edit = &g_gear;
@@ -189,16 +190,16 @@ static ID3D11ShaderResourceView* makeFace(tex::Image im) {
 }
 static void fitModel() {
     Editor& e = *g_edit; if (!e.def.model.empty() && e.pool.empty()) { e.def.scale = 1; for (int i = 0; i < 3; i++) e.def.pos[i] = e.def.rot[i] = 0; return; }  // where the game has it
-    Vec size = e.mesh.hi - e.mesh.lo;
+    Vec size = e.mesh.hi - e.mesh.lo; for (int i = 0; i < 3; i++) e.def.pos[i] = e.def.rot[i] = 0;
+    if (e.limb()) { e.def.scale = std::clamp(limbScale(e.pool, e.print.both, size), .0001f, 1000.f); return; }  // as tall as the game's own
     // Helmets are matched by depth, so horns, plumes and crests don't shrink the part that covers the head.
     bool head = e.pool.empty() ? e.def.slot == sm::HEAD : e.pool == "Hat" || e.pool == "Hair"; float across = head && size.z > .2f ? size.z : std::max({size.x, size.y, size.z, 1e-6f});
     e.def.scale = std::clamp(e.fit().size / across, 0.0001f, 1000.f);
-    for (int i = 0; i < 3; i++) e.def.pos[i] = e.def.rot[i] = 0;
     if (e.pool.empty() && head) e.def.pos[1] = .35f;  // on the head, clear of the face
 }
 static bool useModel(const std::string& bytes, bool fit) {
     Mesh m; std::string err; if (!loadFbx(bytes, m, err)) { say(err, true); return false; }
-    setShape(*g_edit, m); g_edit->fbx = bytes; g_edit->def.model.clear(); g_edit->waiting.clear(); if (fit) fitModel();
+    setShape(*g_edit, m); g_edit->fbx = bytes; g_edit->def.model.clear(); g_edit->waiting.clear(); if (fit) { g_edit->print.both = g_edit->limb() && limbs::paired(g_edit->pool) && looksPaired(m); fitModel(); }
     return true;
 }
 static bool useTexture(const std::string& bytes, bool back = false) {
@@ -240,6 +241,8 @@ static void importFile(const path& p) {
     std::string bytes = sm::readFile(p);
     if (g_edit == &g_gear && g_gear.def.game) newItem();  // the game's own models stay as they are
     if (bytes.empty()) say("Couldn't open " + utf8(p.filename().wstring()), true);
+    if (ext == ".fbx" && !bytes.empty() && g_edit->flat() && limbs::isPool(g_edit->pool)) { g_edit->print.model = true; g_edit->def.scale = 1; }  // a print becomes the real thing
+    if (bytes.empty()) {}
     else if (ext == ".fbx" && g_edit->flat()) say("This kind of part is a picture. Import a .png, or pick a 3D kind of part first.", true);
     else if (ext == ".fbx") { if (useModel(bytes, true)) { g_edit->unsaved = true; say("Model imported. Use Position, Rotation and Size to line it up."); } }
     else if (ext == ".png") { if (useTexture(bytes)) { g_edit->unsaved = true; say("Texture imported."); } }
@@ -293,15 +296,17 @@ static Drawn itemDrawn() {
 // Fitting a model to the bones takes a moment, so it happens beside the window, and only once somebody looks at a pose.
 struct Bending { std::future<Soft> job; Soft soft; bool done = false; }; static std::map<std::string, Bending> g_bending;
 static Soft softFrom(const Bent& b) { Soft s; for (uint32_t i : b.mesh.idx) { auto& v = b.mesh.verts[i]; s.rest.push_back({onMannequin({v.p.x, v.p.y, v.p.z}), {v.n.x, v.n.y, -v.n.z}, v.u, v.v}); s.weights.push_back(b.weights[i]); } return s; }
-static Soft* bending(const Mesh& shape, uint64_t hash, const Mat& place, rig::Use use, bool settled = true) {
-    std::string key((const char*)&place, sizeof place); key += std::to_string(hash) + char('0' + use); auto it = g_bending.find(key);
+template <class F> static Soft* bendingBy(const std::string& key, const Mesh& shape, bool settled, F&& make) {
+    auto it = g_bending.find(key);
     if (it == g_bending.end()) {
         static std::shared_ptr<World> world; world = worldNow(); if (!settled || !world || !world->rig.ok() || shape.empty()) return nullptr;
         if (g_bending.size() > 24) for (auto q = g_bending.begin(); q != g_bending.end();) { if (q->second.done) { drop(q->second.soft.now.vb); q = g_bending.erase(q); } else ++q; }
-        it = g_bending.emplace(key, Bending()).first; it->second.job = std::async(std::launch::async, [shape, place, use, w = world] { return softFrom(bendable(shape, place, use, w->rig)); });
+        it = g_bending.emplace(key, Bending()).first; it->second.job = std::async(std::launch::async, [shape, make, w = world] { return softFrom(make(shape, *w)); });
     }
     Bending& b = it->second; if (!b.done && b.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) { b.soft = b.job.get(); b.done = true; } return b.done ? &b.soft : nullptr;
 }
+static Soft* bending(const Mesh& shape, uint64_t hash, const Mat& place, rig::Use use, bool settled = true) { std::string key((const char*)&place, sizeof place); return bendingBy(key + std::to_string(hash) + char('0' + use), shape, settled, [place, use](const Mesh& m, const World& w) { return bendable(m, place, use, w.rig); }); }
+static Soft* bendingLimb(const Mesh& shape, uint64_t hash, int limb, bool settled = true) { return bendingBy("limb" + std::to_string(limb) + "|" + std::to_string(hash), shape, settled, [limb](const Mesh& m, const World& w) { return bentLimb(m, limb, w.limbs, w.rig.skeleton); }); }
 static void hang(Drawn& d, const sm::ItemDef& def, const Mesh& shape, uint64_t hash, bool settled = true) {
     d.bone = def.slot == sm::HEAD ? "Head" : def.slot == sm::TORSO ? "Spine2" : def.slot == sm::LEGS ? "Pelvis" : "RightHand";
     if (!g_pose.empty() && def.slot < sm::WEAPON && def.bends) d.soft = bending(shape, hash, d.world, useFor(def.slot), settled);
@@ -496,7 +501,7 @@ static void savePart() {
     if (!ready()) return;
     Editor& e = g_part; g_edit = &e; if (e.flat() ? e.png.empty() : e.fbx.empty()) { say(e.flat() ? "Import a .png picture first." : "Import an .fbx model first.", true); return; }
     content::NewPart p = e.print; if (e.flat() && e.pool == "Body Front" && p.back == content::BACK_OWN && e.backPng.empty()) { say("Import a picture for the back, or set the back to Plain.", true); return; }
-    p.id = e.id.empty() ? freeId(e.def.name, partsDir(), "part") : e.id; sm::sanitize(e.def); p.name = e.def.name; p.pool = e.pool; p.scale = e.def.scale; for (int i = 0; i < 3; i++) { p.pos[i] = e.def.pos[i]; p.rot[i] = e.def.rot[i]; }
+    p.id = e.id.empty() ? freeId(e.def.name, partsDir(), "part") : e.id; sm::sanitize(e.def); p.name = e.def.name; p.pool = e.pool; p.model = e.limb(); p.both = p.model && p.both; p.scale = e.def.scale; for (int i = 0; i < 3; i++) { p.pos[i] = e.def.pos[i]; p.rot[i] = e.def.rot[i]; }
     if (saveFiles(partsDir(), p.id, content::toText(p))) { g_lookChanged = true; addToGame(p.name); }
 }
 static bool pickFile(const wchar_t* title, const wchar_t* filter, bool save, const wchar_t* ext, path& out, const wchar_t* name = L"survival-mode-report.txt") {
@@ -721,7 +726,8 @@ static bool alignment(bool& changed) {  // import buttons and placement, shared 
         if (ch2 || cleared) { e.reprint = true; changed = true; } return cleared;
     }
     changed |= numbers("Position", e.def.pos, 3, .01f, -20, 20, "%.2f"); changed |= numbers("Rotation", e.def.rot, 3, 1, -360, 360, "%.0f"); changed |= sizeField(e.def.scale, .0001f, 1000, "%.4g");
-    ImGui::BeginDisabled(e.fbx.empty() && (gameModel.empty() || !e.pool.empty())); if (ImGui::Button(gameModel.empty() || !e.pool.empty() ? "Fit to character" : "Where the game has it")) { fitModel(); changed = true; } ImGui::EndDisabled();
+    ImGui::BeginDisabled(e.fbx.empty() && (gameModel.empty() || !e.pool.empty())); if (ImGui::Button(e.limb() ? "Fit to its place" : gameModel.empty() || !e.pool.empty() ? "Fit to character" : "Where the game has it")) { fitModel(); changed = true; } ImGui::EndDisabled();
+    if (e.limb() && limbs::paired(e.pool)) { if (ImGui::Checkbox("The model has both sides", &e.print.both)) { fitModel(); changed = true; } ImGui::SetItemTooltip("On: the model has the left and the right one, next to each other.\nOff: it is the character's right one, and the left is its mirror image."); }
     return cleared;
 }
 static bool nameField(std::string& name) { char b[64]; snprintf(b, sizeof b, "%s", name.c_str()); if (!ImGui::InputText("Name", b, sizeof b)) return false; name = b; return true; }
@@ -739,8 +745,8 @@ static bool deleteButton(const char* what, const std::string& name, const char* 
 static void removeFiles(const path& dir, const std::string& id) { std::error_code ec; for (const char* e : {".txt", ".fbx", ".png", ".back.png"}) sm::fs::remove(dir / (id + e), ec); }
 static const char* saveLabel(const std::string& id, bool unsaved) { return id.empty() ? "Add to game" : unsaved ? "Save changes" : "Saved"; }
 
-static const struct { const char *pool, *name; } kPartKinds[] = {{"Hat", "Hat"}, {"Hair", "Hair"}, {"Torso_Attachment", "Back item"}, {"Cape", "Cape"}, {"SkinnedBeard", "Beard or neck"}, {"FaceTex", "Face"}, {"Body Front", "Torso print"}, {"Right Arm", "Arm print"}, {"Hips", "Hip print"}, {"Right Leg", "Leg print"}};
-static const char* kindName(const std::string& pool) { for (auto& k : kPartKinds) if (pool == k.pool) return k.name; return pool.c_str(); }
+static const struct { const char *pool, *name; bool model = false; } kPartKinds[] = {{"Hat", "Hat"}, {"Hair", "Hair"}, {"Torso_Attachment", "Back item"}, {"Cape", "Cape"}, {"SkinnedBeard", "Beard or neck"}, {"FaceTex", "Face"}, {"Body Front", "Body", true}, {"Right Arm", "Arms", true}, {"Right Hand", "Hands", true}, {"Hips", "Hips", true}, {"Right Leg", "Legs", true}, {"Body Front", "Torso print"}, {"Right Arm", "Arm print"}, {"Hips", "Hip print"}, {"Right Leg", "Leg print"}};
+static const char* kindName(const std::string& pool, bool model = false) { for (auto& k : kPartKinds) if (pool == k.pool && k.model == model) return k.name; return pool.c_str(); }
 // A dropdown with a search box, for the game's very long lists.
 static bool pick(const char* label, const std::string& shown, size_t n, const std::function<std::string(size_t)>& name, size_t& out) {
     static char find[64]; bool chosen = false; ImGui::SetNextWindowSizeConstraints({260, 0}, {600, 420});
@@ -766,12 +772,13 @@ static tex::Image partPicture(const content::Part& p, const std::string& shortPa
     bool face = g_world->catalog.pools[size_t(p.pool)].name == "FaceTex"; tex::Image im = pictureFor((face ? facePicture(p) : kTexDir + shortPath) + "_DX11.TEX"); if (c) content::change(im, *c, face); return im;
 }
 
-struct Look { GpuMesh mesh; Drawn drawn; ID3D11ShaderResourceView* tex = nullptr; bool item = false, limb = false; sm::ItemDef def; Mesh shape; uint64_t hash = 0; };
+// limb: bones in place of a part of the body. part: which of limbs::Limb it is, for the player's own
+struct Look { GpuMesh mesh; Drawn drawn; ID3D11ShaderResourceView* tex = nullptr; bool item = false, limb = false; int part = -1; sm::ItemDef def; Mesh shape; uint64_t hash = 0; };
 struct Dressed {
     std::vector<std::unique_ptr<Look>> looks; std::map<std::string, Dress> dress; std::vector<std::string> missing;
     void clear() { missing.clear(); for (auto& l : looks) { drop(l->mesh.vb); drop(l->tex); } looks.clear(); std::set<void*> gone; for (auto& d : dress) if (d.second.tex && gone.insert(d.second.tex).second) d.second.tex->Release(); dress.clear(); }
     std::vector<Drawn> drawn() const { auto v = bodyDrawn(dress); for (auto& l : looks) add(v, *l); return v; }
-    static void add(std::vector<Drawn>& v, const Look& l) { v.push_back(l.drawn); if (l.item) hang(v.back(), l.def, l.shape, l.hash); if (l.limb && !g_pose.empty()) v.back().soft = bending(l.shape, l.hash, l.drawn.world, rig::Use(l.def.slot)); }
+    static void add(std::vector<Drawn>& v, const Look& l) { v.push_back(l.drawn); if (l.item) hang(v.back(), l.def, l.shape, l.hash); if (l.limb && !g_pose.empty()) v.back().soft = bending(l.shape, l.hash, l.drawn.world, rig::Use(l.def.slot)); if (l.part >= 0 && !g_pose.empty()) v.back().soft = bendingLimb(l.shape, l.hash, l.part); }
 } g_worn, g_hero;  // the character being made, and the Survivor who shows gear and parts
 static Look* addLook(Dressed& to, const Mesh& m, const Mat& world, const tex::Image& im, const float* color, const char* bone, bool glass = false) {
     if (m.empty()) return nullptr;
@@ -794,7 +801,12 @@ static void wearBack(Dress& d, const tex::Image& front, const tex::Image& back) 
     d = {}; if (back.w) { d.tex = makeTexture(back); return; }
     cd::Color c = content::plainBack(front, g_world ? g_world->catalog.seam : content::Seam()); d.colored = true; d.color[0] = c.r; d.color[1] = c.g; d.color[2] = c.b;
 }
-static void wearPart(Dressed& to, const content::Catalog& cat, const content::Choice& c) {
+static void wearLimbs(Dressed& to, const content::NewPart& p, const content::Choice& c, bool left, tex::Image im) {
+    Mesh m; std::string err; if (!loadFbx(sm::readFile(partsDir() / (p.id + ".fbx")), m, err)) throw content::Problem(err);
+    if (im.w && c.recolor) content::recolorImage(im, c.color);
+    const float grey[3] = {.78f, .78f, .78f}; for (auto& x : limbsFrom(p, m, &c, left)) { if (Look* l = addLook(to, x.second, scaleBy(1), im, im.w ? kWhite : c.recolor ? c.color : grey, "Spine2")) { l->drawn.print = true; l->part = x.first; l->hash = hashOf(x.second); l->shape = std::move(x.second); } for (auto& n : piecesOf(x.first)) to.dress[n].hidden = true; }
+}
+static void wearPart(Dressed& to, const content::Catalog& cat, const content::Choice& c, bool left = false) {
     if (!c.key.compare(0, 5, "lwsm:")) {  // made by the player
         for (auto& p : g_parts) if ("lwsm:" + p.id == c.key) {
             tex::Image im = loadPng(sm::readFile(partsDir() / (p.id + ".png")));
@@ -803,6 +815,7 @@ static void wearPart(Dressed& to, const content::Catalog& cat, const content::Ch
                 if (im.w && c.recolor) content::recolorImage(im, c.color);
                 const float grey[3] = {.78f, .78f, .78f}; addLook(to, m, mul(placeAt(fitFor(p.pool).anchor, p.pos, p.rot, p.scale), adjusted(c, pivotOf(p.pool, s->locator))), im, im.w ? kWhite : c.recolor ? c.color : grey, boneFor(p.pool, s->locator)); return;
             }
+            if (p.model) { wearLimbs(to, p, c, left, std::move(im)); return; }
             if (!im.w) throw content::Problem("its picture couldn't be read");
             tex::Image back; if (p.pool == "Body Front" && p.back != content::BACK_PLAIN) back = p.back == content::BACK_SAME ? im : loadPng(sm::readFile(partsDir() / (p.id + ".back.png")));
             im = content::printed(p, im); if (p.pool == "FaceTex") { content::change(im, c, true, content::isSheet(im)); to.dress[p.pool].tex = makeFace(im); return; }
@@ -834,12 +847,22 @@ static void wearPart(Dressed& to, const content::Catalog& cat, const content::Ch
     const content::ModelFile file = g_world->finder->part(p->main.path, p->special); const GameModel& m = modelFor(file); cd::Color t = cd::fromTint(p->main.tint); const float own[3] = {t.r, t.g, t.b};
     addModel(to, m, mul(moveBy(hangingFrom(pool.name, p->locator, m)), adjusted(c, pivotOf(pool.name, p->locator))), c.recolor ? c.color : p->main.tinted ? own : m.tinted ? m.tint : kWhite, boneFor(pool.name, p->locator));
 }
+// Only the left one of a pair.
+static void wearLeft(Dressed& to, const content::Catalog& cat, const std::string& pool, const content::Choice& c) {
+    const content::Part* p = cat.part(c.key); if (p && p->both()) return;  // bones go on both sides
+    Dressed t; try { wearPart(t, cat, c, true); } catch (...) { t.clear(); throw; }
+    const int limb = pool == "Left Arm" ? limbs::LEFT_ARM : pool == "Left Hand" ? limbs::LEFT_HAND : limbs::LEFT_LEG; auto drop_ = [](std::vector<std::unique_ptr<Look>>& v, auto&& gone) { for (auto it = v.begin(); it != v.end();) if (gone(**it)) { drop((*it)->mesh.vb); drop((*it)->tex); it = v.erase(it); } else ++it; };
+    drop_(to.looks, [&](const Look& l) { return l.part == limb; }); drop_(t.looks, [&](const Look& l) { return l.part != limb; }); for (auto& l : t.looks) to.looks.push_back(std::move(l)); t.looks.clear();
+    Dress& was = to.dress[pool]; if (was.tex) { int n = 0; for (auto& d : to.dress) n += d.second.tex == was.tex; if (n < 2) was.tex->Release(); }
+    auto from = t.dress.find(pool); if (from == t.dress.end()) from = t.dress.find(content::listOf(pool)); was = {}; if (from != t.dress.end()) { was = from->second; if (was.tex) was.tex->AddRef(); } t.clear();
+}
 static void dressUp(Dressed& to, const content::NewCharacter& who) {
     to.clear(); if (!g_world) return;
     const content::Catalog& cat = g_world->catalog; auto tryTo = [&](const std::string& what, auto&& f) { try { f(); } catch (std::exception& e) { to.missing.push_back(what + ": " + e.what()); } };
     // Armor goes over the hair or hat, and over what is on the back.
     auto under = [&](const std::string& pool) { return (!who.armor[sm::HEAD].empty() && (pool == "Hat" || pool == "Hair")) || (!who.armor[sm::TORSO].empty() && (pool == "Cape" || pool == "Torso_Attachment")); };
-    for (auto& ch : who.parts) { if (under(ch.first)) continue; std::string title = kindName(ch.first); if (auto* p = cat.part(ch.second.key)) title += " \"" + p->name + "\""; tryTo(title, [&] { wearPart(to, cat, ch.second); }); }
+    auto bones = [&](const std::string& pool) { auto it = who.parts.find(pool); auto* p = it == who.parts.end() ? nullptr : cat.part(it->second.key); return p && p->both(); };
+    for (auto& ch : content::inOrder(who.parts)) { if (under(ch.first)) continue; const std::string list = content::listOf(ch.first); std::string title = kindName(ch.first, limbs::isPool(ch.first)); if (auto* p = cat.part(ch.second.key)) title += " \"" + p->name + "\""; tryTo(title, [&] { if (list == ch.first) wearPart(to, cat, ch.second); else if (!bones(list)) wearLeft(to, cat, ch.first, ch.second); }); }
     tryTo("Weapon", [&] {
         if (!who.weapon.compare(0, 5, "item:")) { std::string k = who.weapon.substr(5); size_t bar = k.find('|'); wearItem(to, sm::WEAPON, k.substr(0, bar), std::max(0, sm::findMaterial(bar == k.npos ? "Stone" : k.substr(bar + 1)))); }
         else if (!who.weapon.compare(0, 5, "game:")) holdItem(to, who.weapon.substr(5));
@@ -968,7 +991,7 @@ static void partsTab() {
     ImGui::EndChild(); ImGui::SameLine();
     ImGui::BeginChild("form", {ImGui::GetContentRegionAvail().x * .5f, 0}); bool ch = false;
     ImGui::PushItemWidth(-110); ch |= nameField(e.def.name);
-    if (ImGui::BeginCombo("Kind", kindName(e.pool), ImGuiComboFlags_HeightLargest)) { for (auto& k : kPartKinds) if (ImGui::Selectable(k.name, e.pool == k.pool)) { const bool was = e.flat(); e.pool = k.pool; e.reprint = ch = true; if (e.flat()) { e.fbx.clear(); setShape(e, {}); if (!was) { e.def.scale = 1; for (int i = 0; i < 3; i++) e.def.pos[i] = e.def.rot[i] = 0; } } else if (e.mesh.count) fitModel(); } ImGui::EndCombo(); }
+    if (ImGui::BeginCombo("Kind", kindName(e.pool, e.limb()), ImGuiComboFlags_HeightLargest)) { for (auto& k : kPartKinds) if (ImGui::Selectable(k.name, e.pool == k.pool && e.limb() == k.model)) { const bool was = e.flat(); e.pool = k.pool; e.print.model = k.model; e.print.both = k.model && limbs::paired(e.pool) && looksPaired(e.shape); e.reprint = ch = true; if (e.flat()) { e.fbx.clear(); setShape(e, {}); if (!was) { e.def.scale = 1; for (int i = 0; i < 3; i++) e.def.pos[i] = e.def.rot[i] = 0; } } else if (e.mesh.count) fitModel(); } ImGui::EndCombo(); }
     ImGui::PopItemWidth(); ImGui::SeparatorText("Look"); alignment(ch);
     if (e.flat()) {
         ImGui::PushTextWrapPos(); ImGui::TextUnformatted(e.pool == "FaceTex" ? "Use one square face with a transparent background, or a 1024 x 1024 sheet of 4 x 4 expressions." : "Start from one of the game's own pictures so yours lines up exactly: pick one, save it, paint over it, and import it again."); ImGui::PopTextWrapPos();
@@ -980,6 +1003,7 @@ static void partsTab() {
         }
         ImGui::BeginDisabled(e.png.empty()); path p; if (ImGui::Button("Save picture as .png") && pickFile(L"Save the picture", L"PNG texture\0*.png\0", true, L"png", p, L"picture.png")) say(sm::writeFile(p, e.png) ? "Picture saved." : "Couldn't save the picture there."); ImGui::EndDisabled();
     }
+    if (e.limb()) { ImGui::PushTextWrapPos(); ImGui::TextUnformatted(limbs::paired(e.pool) ? "Takes the place of the game's own and moves with the same bones. Model it hanging down like on the character standing here; try the poses under the picture." : "Takes the place of the game's own and moves with the same bones. Try the poses under the picture."); ImGui::PopTextWrapPos(); }
     if (ch) { sm::sanitize(e.def); e.unsaved = true; }
     ImGui::Spacing(); ImGui::PushTextWrapPos(); ImGui::TextDisabled("Give a new part to one of your characters and it unlocks with them. Parts that nobody has are in the game's character editor from the start."); ImGui::PopTextWrapPos();
     ImGui::Spacing(); ImGui::BeginDisabled(busy());
@@ -994,7 +1018,19 @@ static void partsTab() {
         }
         dress[e.pool] = {}; dress[e.pool].tex = e.shown; if (e.pool == "Body Front") dress["Body Back"] = back; for (auto& x : {std::pair<const char*, const char*>{"Right Arm", "Left Arm"}, {"Right Leg", "Left Leg"}}) if (e.pool == x.first) dress[x.second] = dress[e.pool];
     }
-    std::vector<Drawn> things = bodyDrawn(dress); for (auto& l : g_hero.looks) Dressed::add(things, *l); if (!e.flat()) { things.push_back(itemDrawn()); const content::Spot* s = content::spotFor(e.pool); things.back().bone = boneFor(e.pool, s ? s->locator : -1); }
+    static std::vector<Look> own; bool settled = true;  // the player's model, cut into the limbs it takes the place of
+    if (e.limb() && !e.shape.empty()) {
+        content::NewPart p = e.print; p.pool = e.pool; p.scale = e.def.scale; std::copy_n(e.def.pos, 3, p.pos); std::copy_n(e.def.rot, 3, p.rot); static std::string was; static double since = 0; static uint64_t of = 0; static std::vector<size_t> pieces;
+        if (const std::string now = content::toText(p) + std::to_string(e.shapeHash); now != was) {
+            was = now; since = ImGui::GetTime(); if (of != e.shapeHash) { of = e.shapeHash; pieces = connected(e.shape); }
+            for (auto& l : own) drop(l.mesh.vb);
+            own.clear(); for (auto& x : limbsFrom(p, e.shape, nullptr, false, &pieces)) if (!x.second.empty()) { own.emplace_back(); Look& l = own.back(); l.part = x.first; l.mesh.set(x.second); l.hash = hashOf(x.second); l.shape = std::move(x.second); }
+        }
+        settled = ImGui::GetTime() - since > .25; for (int k = 0; k < limbs::LIMBS; k++) if (e.pool == limbs::kLimbs[k].pool) for (auto& n : piecesOf(k)) dress[n].hidden = true;
+    }
+    std::vector<Drawn> things = bodyDrawn(dress); for (auto& l : g_hero.looks) if (!e.limb() || l->part < 0 || e.pool != limbs::kLimbs[l->part].pool) Dressed::add(things, *l);
+    if (e.limb()) { if (!e.shape.empty()) for (auto& l : own) { const float g = e.texture ? 1.f : .78f; Drawn d{&l.mesh, scaleBy(1), {g, g, g}, e.texture, .25f, -1}; d.print = true; d.bone = "Spine2"; if (!g_pose.empty()) d.soft = bendingLimb(l.shape, l.hash, l.part, settled); things.push_back(d); } }
+    else if (!e.flat()) { things.push_back(itemDrawn()); const content::Spot* s = content::spotFor(e.pool); things.back().bone = boneFor(e.pool, s ? s->locator : -1); }
     view(things); ImGui::EndChild();
 }
 
@@ -1024,6 +1060,7 @@ static bool madeField(const char* label, std::string& of) {
 static const std::vector<Option>& optionsFor(const std::string& pool) {  // everything that fits there, the player's own parts first
     static std::map<std::string, std::vector<Option>> all; static const void* of; static size_t mine = 0; if (of != g_world.get() || g_lookChanged || mine != g_parts.size() + g_items.size() * 4096) { all.clear(); of = g_world.get(); mine = g_parts.size() + g_items.size() * 4096; }
     auto it = all.find(pool); if (it != all.end()) return it->second;
+    if (const std::string list = content::listOf(pool); list != pool) { std::vector<Option> some = optionsFor(list); some.erase(std::remove_if(some.begin(), some.end(), [](const Option& o) { auto* p = g_world->catalog.part(o.key); return p && p->both(); }), some.end()); return all[pool] = some; }
     auto& v = all[pool]; for (auto& p : g_parts) if (p.pool == pool) v.push_back({"lwsm:" + p.id, p.name + " (yours)"});
     if (int slot = armorIn(pool); slot >= 0) for (auto& d : g_items) if (d.slot == slot) v.push_back({"item:" + d.id, d.name + " (your armor)"});
     for (auto& p : g_world->catalog.parts) if (g_world->catalog.pools[size_t(p.pool)].name == pool) v.push_back({p.key, p.name.empty() ? "Unnamed" : p.name});
@@ -1047,6 +1084,7 @@ static void randomize() {
         auto& o = optionsFor(pool); bool must = pool == "Head Front" || pool == "FaceTex" || pool == "Body Front" || pool == "Right Arm" || pool == "Right Hand" || pool == "Hips" || pool == "Right Leg", hat = pool == "Hat" || pool == "Hair";
         if (!must && (hat ? g_who.parts.count("Hair") || rand() % 100 < 35 : rand() % 100 < 88)) continue;
         content::Choice c; c.key = o[any(o.size())].key; if (!c.key.compare(0, 5, "item:")) { choose(pool, c.key); continue; } if (c.key.compare(0, 5, "lwsm:") && pool != "FaceTex" && pool != "Head Front" && rand() % 4 == 0) { c.recolor = true; ImGui::ColorConvertHSVtoRGB(float(rand() % 100) / 100, .3f + float(rand() % 70) / 100, .35f + float(rand() % 65) / 100, c.color[0], c.color[1], c.color[2]); } g_who.parts[pool] = c;
+        if (limbs::paired(pool) && rand() % 100 < 12) if (const std::string other = content::leftOf(pool); !optionsFor(other).empty()) { auto& l = optionsFor(other); c = {}; c.key = l[any(l.size())].key; g_who.parts[other] = c; }
     }
     g_who.moves = g_world->catalog.chars[any(g_world->catalog.chars.size())].id; auto w = weapons(); w.erase(std::remove_if(w.begin(), w.end(), [](const Option& o) { return content::ends(o.name, "(item)"); }), w.end()); g_who.weapon = w[any(w.size())].key; if (!g_who.weapon.compare(0, 5, "item:")) g_who.weapon += "|" + madeOf(rand() % sm::materialCount()).id;
 }
@@ -1074,15 +1112,18 @@ static void peopleTab() {
     ImGui::SeparatorText("Outfit"); ImGui::BeginChild("parts", {0, std::max(200.f, ImGui::GetContentRegionAvail().y - 575 * ImGui::GetFontSize() / 18)});
     if (ImGui::BeginTable("outfit", 3, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("a", ImGuiTableColumnFlags_WidthFixed, 120 * ImGui::GetFontSize() / 18); ImGui::TableSetupColumn("b"); ImGui::TableSetupColumn("c", ImGuiTableColumnFlags_WidthFixed, 150 * ImGui::GetFontSize() / 18);
-        for (auto& pool : partPools()) {
-            ImGui::PushID(pool.c_str()); ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding(); std::string title = kindName(pool); for (auto& p : cat.pools) if (p.name == pool) title = p.title;
-            ImGui::TextUnformatted(title.c_str()); ImGui::TableNextColumn(); auto& o = optionsFor(pool); auto it = g_who.parts.find(pool); std::string shown = "None"; const int slot = armorIn(pool); const bool armor = slot >= 0 && !g_who.armor[slot].empty(); if (armor) { shown = "Missing"; for (auto& x : o) if (x.key == "item:" + g_who.armor[slot].substr(0, g_who.armor[slot].find('|'))) { shown = x.name; break; } } else if (it != g_who.parts.end()) { shown = "Missing"; for (auto& x : o) if (x.key == it->second.key) { shown = x.name; break; } }
-            ImGui::SetNextItemWidth(-1); if (pick("##part", shown, o.size() + 1, [&](size_t k) { return k ? o[k - 1].name : std::string("None"); }, i)) { look = true; choose(pool, i ? o[i - 1].key : ""); it = g_who.parts.find(pool); }
+        std::vector<std::string> rows; for (auto& p : partPools()) { rows.push_back(p); if (const std::string l = content::leftOf(p); !l.empty()) rows.push_back(l); }  // pairs have a line for the left one
+        for (auto& pool : rows) {
+            const std::string list = content::listOf(pool), left = content::leftOf(pool); const bool isLeft = list != pool; const char* none = isLeft ? "Same as the right one" : "None";
+            ImGui::PushID(pool.c_str()); ImGui::TableNextRow(); ImGui::TableNextColumn(); ImGui::AlignTextToFramePadding(); std::string title = kindName(pool, limbs::isPool(pool)); for (auto& p : cat.pools) if (p.name == pool) title = p.title;
+            if (isLeft || (!left.empty() && g_who.parts.count(left))) { title = pool; for (size_t k = 1; k < title.size(); k++) title[k] = char(tolower(uint8_t(title[k]))); }
+            ImGui::TextUnformatted(title.c_str()); ImGui::TableNextColumn(); auto& o = optionsFor(pool); auto it = g_who.parts.find(pool); std::string shown = none; const content::Part* pair = nullptr; if (isLeft) if (auto r = g_who.parts.find(list); r != g_who.parts.end()) pair = cat.part(r->second.key); const bool bones = pair && pair->both(); if (bones && it != g_who.parts.end()) { g_who.parts.erase(it); it = g_who.parts.end(); look = true; } const int slot = armorIn(pool); const bool armor = slot >= 0 && !g_who.armor[slot].empty(); if (armor) { shown = "Missing"; for (auto& x : o) if (x.key == "item:" + g_who.armor[slot].substr(0, g_who.armor[slot].find('|'))) { shown = x.name; break; } } else if (it != g_who.parts.end()) { shown = "Missing"; for (auto& x : o) if (x.key == it->second.key) { shown = x.name; break; } }
+            ImGui::BeginDisabled(bones); ImGui::SetNextItemWidth(-1); if (pick("##part", shown, o.size() + 1, [&](size_t k) { return k ? o[k - 1].name : std::string(none); }, i)) { look = true; choose(pool, i ? o[i - 1].key : ""); it = g_who.parts.find(pool); } ImGui::EndDisabled();
             ImGui::TableNextColumn(); static std::string placing;
             if (armor && !g_who.armor[slot].empty()) { ImGui::SetNextItemWidth(-1); look |= madeField("##made", g_who.armor[slot]); ImGui::SetItemTooltip("What it is made of"); }
             else if (it != g_who.parts.end()) {
                 content::Choice& c = it->second; const content::Part* p = cat.part(c.key); float own[3]; bool tinted = p && p->main.tinted; if (tinted) { cd::Color t = cd::fromTint(p->main.tint); own[0] = t.r; own[1] = t.g; own[2] = t.b; }
-                look |= colorField(c.recolor, c.color, tinted ? own : nullptr); bool body = false, picture = pool == "FaceTex"; for (auto& q : cat.pools) if (q.name == pool) body = q.body; picture = picture || body;
+                look |= colorField(c.recolor, c.color, tinted ? own : nullptr); bool body = false, picture = pool == "FaceTex"; for (auto& q : cat.pools) if (q.name == list) body = q.body; for (auto& q : g_parts) if ("lwsm:" + q.id == c.key && q.model) body = false; picture = picture || body;
                 if (!body || !p || !p->main.path.empty()) {
                     ImGui::SameLine(0, 4); bool moved = c.moved(), open = placing == pool; if (moved) ImGui::PushStyleColor(ImGuiCol_Text, {.5f, .9f, 1, 1}); if (ImGui::Button(open ? "Done" : "Place", {-1, 0})) placing = open ? "" : pool; if (moved) ImGui::PopStyleColor(); ImGui::SetItemTooltip("Position, rotation and size");
                     if (open) {

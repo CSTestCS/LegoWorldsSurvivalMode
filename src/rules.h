@@ -199,9 +199,9 @@ struct Stand { int number = 0; std::string type; unsigned last = 0; };          
 struct Shape { int number = 0; std::string file, def; std::vector<size_t> sceneIds, textureIds, marks; };  // a model file of the game's kind, and where in it and in its textures the bytes are that differ from copy to copy (copies.h)
 inline constexpr int kCopies = 0x2000;                                                 // the first number of a copy. Smaller ones are files
 struct FixedLook { int material = 0, piece = 0; std::string def; };                    // what one of the player's own characters always carries or wears
-struct Standins { std::vector<Stand> stands; std::vector<Shape> shapes; std::map<std::string, std::string> like; std::set<std::string> patterns; std::map<int, FixedLook> looks; std::map<std::string, int> icons; };
+struct Standins { std::vector<Stand> stands; std::vector<Shape> shapes; std::map<std::string, std::string> like; std::set<std::string> patterns; std::map<int, FixedLook> looks; std::map<int, std::string> bodies; std::map<std::string, int> icons; };
 // standins.txt: "slot <number> <type>" for the places, "model <number> <file> <def>" for the models, "like <def> <type>" for the item in the game's list
-// that is used the way this one is, "bytes <number> <id|texture|mark> <where> ..." for what a copy changes, "pattern <type>" for those of them that are the mod's, "look <number> <material> <def> <piece>" for the characters', "icon <sheet> <name>" for the character editor.
+// that is used the way this one is, "bytes <number> <id|texture|mark> <where> ..." for what a copy changes, "pattern <type>" for those of them that are the mod's, "look <number> <material> <def> <piece>" for the characters', "body <number> <part>" for bodies, arms and legs with a shape of their own, "icon <sheet> <name>" for the character editor.
 inline Standins standinsFromText(const std::string& text) {
     Standins r; std::istringstream in(text); auto fine = [](int n) { return n > 0 && n < 0x8000; };
     for (std::string l; std::getline(in, l);) {
@@ -209,6 +209,7 @@ inline Standins standinsFromText(const std::string& text) {
         if (k == "slot") { if (s >> n >> a && fine(n)) r.stands.push_back({n, a, 0}); } else if (k == "model") { if (s >> n >> a >> b && fine(n)) r.shapes.push_back({n, a, b}); }
         else if (k == "bytes") { if (s >> n >> a) for (auto& m : r.shapes) if (m.number == n) { auto& to = a == "id" ? m.sceneIds : a == "texture" ? m.textureIds : m.marks; for (size_t at; s >> at;) to.push_back(at); } }
         else if (k == "like") { if (s >> a >> b) r.like[a] = b; } else if (k == "pattern") { if (s >> a) r.patterns.insert(a); }
+        else if (k == "body") { if (s >> n >> a && fine(n)) r.bodies[n] = a; }
         else if (k == "icon") { if (s >> n >> a && n >= 0) { for (char& c : a) c = char(std::toupper(uint8_t(c))); r.icons[a] = n; } }
         else if (k == "look" && s >> n >> a >> b >> piece && fine(n) && piece >= 0 && piece < 5) if (int m = findMaterial(a); m >= 0) r.looks[n] = {m, piece, b};
     }

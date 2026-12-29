@@ -27,6 +27,46 @@ static body::Body own() {  // the same bones the game has, and a simple body of 
     piece({"SpineBase", "Spine1", "Spine2"}, .06); piece({"Neck", "Head"}, .05); piece({"LeftArm", "LeftForeArm", "LeftHand"}, .02); piece({"RightArm", "RightForeArm", "RightHand"}, .02); piece({"LeftUpLeg", "LeftLeg", "LeftFoot"}, .035); piece({"RightUpLeg", "RightLeg", "RightFoot"}, .035);
     s.draws.push_back({at, 60, 0, {}, s.find("Pelvis"), {0, .1131, 0}}); return b;
 }
+// Bodies and limbs from the player's own models.
+static std::vector<body::Limb> made(const body::Body& b) {  // what a body file says about its draws, for the simple body
+    std::vector<body::Limb> v; const Skeleton& s = b.skeleton; uint32_t at = 5000;
+    for (int k = 0; k < limbs::LIMBS; k++) for (auto& p : b.pieces) {
+        if (p.weights.empty()) continue;
+        const int bone = s.find(limbs::kLimbs[k].bone); if (k == limbs::HIPS || k == limbs::LEFT_HAND || k == limbs::RIGHT_HAND || p.weights[0].bone[0] != (k == limbs::TORSO ? s.find("SpineBase") : bone)) continue;
+        for (int role : {int(limbs::MAIN), int(limbs::SHADOW), int(limbs::REST)}) {
+            body::Limb l; l.draw = {k, role, 0, at, uint32_t(p.mesh.idx.size() - size_t(role) * 3), 0, 0, s.bones[size_t(bone)].pos}; at += 900; l.mesh = p.mesh; std::set<uint8_t> used; for (auto& w : p.weights) used.insert(w.bone[0]); l.slots.assign(used.rbegin(), used.rend()); l.draw.slot = int(std::find(l.slots.begin(), l.slots.end(), uint8_t(bone)) - l.slots.begin());
+            for (auto w : p.weights) { w.bone[0] = uint8_t(std::find(l.slots.begin(), l.slots.end(), w.bone[0]) - l.slots.begin()); l.weights.push_back(w); }
+            l.layout.attrs = {{0, 6, 0}, {1, 8, 8}}; if (role != limbs::SHADOW) l.layout.attrs.insert(l.layout.attrs.end(), {{2, 9, 12}, {3, 8, 16}, {5, 6, 20}, {7, 4, 28}, {9, 7, 44}, {10, 8, 48}}); else l.layout.attrs.insert(l.layout.attrs.end(), {{9, 7, 12}, {10, 8, 16}}); l.layout.stride = role != limbs::SHADOW ? 52 : 20; v.push_back(l);
+        }
+    }
+    return v;
+}
+static void limbTest(const body::Body& b) {
+    const Skeleton& s = b.skeleton; const auto all = b.limbs.empty() ? made(b) : b.limbs; CHECK(all.size() > 9); std::vector<limbs::Draw> draws; for (auto& l : all) draws.push_back(l.draw);
+    { auto t = limbs::fromText(limbs::toText(draws)); CHECK(t.size() == draws.size() && t.back().count == draws.back().count && len(t[0].spot - draws[0].spot) < 1e-6); CHECK(limbs::fromText("limb 1 0 0 5\n").empty());
+      limbs::Finder f; f.use(draws); for (size_t i = 0; i < draws.size(); i++) CHECK(f.find(draws[i].count, draws[i].first, draws[i].base, false) == int(i)); CHECK(f.find(77777, 0, 0, true) < 0);
+      std::map<uint32_t, int> same; for (auto& d : draws) same[d.count]++; for (size_t i = 0; i < draws.size(); i++) if (same[draws[i].count] == 1) { limbs::Finder g; g.use(draws); CHECK(g.find(draws[i].count, draws[i].first + 640, draws[i].base + 31, false) < 0 && g.find(draws[i].count, draws[i].first + 640, draws[i].base + 31, true) == int(i)); for (size_t k = 0; k < draws.size(); k++) CHECK(g.find(draws[k].count, draws[k].first + 640, draws[k].base + 31, false) == int(k)); break; } }
+    { limbs::Places p; p.saw(10, limbs::LEFT_ARM, 1005, {1, 1, 1}); p.saw(10, limbs::LEFT_ARM, 0, {1.4, 1, 1}); CHECK(p.at(10, limbs::LEFT_ARM, {1.05, 1, 1}, .2) == 1005 && p.at(11, limbs::LEFT_ARM, {1.35, 1, 1}, .2) == 0 && p.at(10, limbs::RIGHT_ARM, {1, 1, 1}, .2) == 0 && p.at(13, limbs::LEFT_ARM, {1, 1, 1}, .2) == 0); }
+    // The game's own limbs put in as if they were the player's have to move like before.
+    std::vector<std::pair<int, studio::Mesh>> mine; for (auto& l : all) if (l.draw.role == limbs::MAIN && !l.draw.level) { mine.push_back({l.draw.limb, {}}); for (uint32_t i : l.mesh.idx) { auto& v = l.mesh.verts[i]; gsc::Vert o = v; if (l.slots.empty()) o.p.y += .1131f; mine.back().second.push_back({studio::onMannequin({o.p.x, o.p.y, o.p.z}), {0, 1, 0}, v.u, v.v}); } }
+    const auto began = std::chrono::steady_clock::now(); const limbs::Model m = studio::limbModel(mine, all, s, false); limbs::Model again; const std::string file = limbs::toFile(m); CHECK(limbs::fromFile(file, again) && again.use == m.use && again.meshes.size() == m.meshes.size() && again.meshes.back().data == m.meshes.back().data && !limbs::fromFile(file.substr(0, file.size() - 1), again));
+    printf("  %zu draws, %zu shapes, %zu KB, %.1f s\n", all.size(), m.meshes.size(), file.size() / 1024, std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count()); CHECK(m.use.size() == all.size());
+    const auto pose = posed(s, {{"LeftForeArm", {60, 0, 0}}, {"RightArm", {80, 0, 20}}, {"LeftUpLeg", {50, 0, 0}}, {"RightLeg", {-40, 0, 0}}, {"Spine1", {12, 8, 0}}}); double off = 0; int moved = 0;
+    for (size_t i = 0; i < all.size(); i++) {
+        const body::Limb& l = all[i]; if (l.draw.role == limbs::REST) CHECK(m.use[i] == limbs::NOTHING);
+        if (l.draw.role == limbs::MAIN || l.draw.role == limbs::SHADOW) CHECK(m.use[i] >= 0);
+        if (m.use[i] < 0) continue;
+        const limbs::Packed& p = m.meshes[size_t(m.use[i])]; CHECK(int(p.stride) == l.layout.stride && !p.idx.empty() && p.idx.size() % 3 == 0); if (l.slots.empty()) continue;
+        const gsc::Attr *ba = nullptr, *wa = nullptr; for (auto& a : l.layout.attrs) { if (a.use == 9) ba = &a; if (a.use == 10) wa = &a; } if (!ba || !wa) { CHECK(!"no weights"); continue; }
+        for (uint32_t v = 0; v < p.verts; v++) {
+            const uint8_t* e = &p.data[size_t(v) * p.stride]; float f[4]; for (int k = 0; k < 4; k++) f[k] = gsc::fromHalf(uint16_t(e[k * 2] | e[k * 2 + 1] << 8)); Weight w; int sum = 0; bool fine = true; for (int k = 0; k < 4; k++) { sum += e[wa->offset + k]; if (e[wa->offset + k]) { if (e[ba->offset + k] >= l.slots.size()) { fine = false; continue; } w.bone[k] = l.slots[e[ba->offset + k]]; w.w[k] = e[wa->offset + k] / 255.f; } } if (!fine || sum != 255 || f[3] != 1) { CHECK(!"a corner that can't be drawn"); break; }
+            if (l.draw.role != limbs::MAIN || l.draw.level || l.draw.limb == limbs::LEFT_HAND || l.draw.limb == limbs::RIGHT_HAND) continue;
+            const P3 at_{f[0], f[1], f[2]}; double near_ = 1e9; Weight was; for (size_t q = 0; q < l.mesh.verts.size(); q++) { auto& o = l.mesh.verts[q].p; if (const double d = len(P3{o.x, o.y, o.z} - at_); d < near_) { near_ = d; was = l.weights[q]; } } if (near_ > 1e-4) continue;
+            for (int k = 0; k < 4; k++) if (was.w[k] > 0) was.bone[k] = l.slots[was.bone[k]]; P3 x, y, n; bend(at_, {0, 1, 0}, w, pose, x, n); bend(at_, {0, 1, 0}, was, pose, y, n); off = std::max(off, len(x - y)); moved += len(y - at_) > .02;
+        }
+    }
+    printf("  %d corners that moved, up to %.4f from where the game has them\n", moved, off); CHECK(moved > 50 && off < .012);
+}
 static double area(const Soup& s) { double a = 0; for (size_t i = 0; i + 2 < s.size(); i += 3) { P3 u = s[i + 1].p - s[i].p, v = s[i + 2].p - s[i].p; a += len({u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x}) / 2; } return a; }
 static size_t openEdges(const gsc::Mesh& m) {  // edges with a triangle on one side only
     auto key = [&](uint32_t i) { auto& p = m.verts[i].p; return std::array<long, 3>{std::lround(p.x * 1e5), std::lround(p.y * 1e5), std::lround(p.z * 1e5)}; }; std::map<std::pair<std::array<long, 3>, std::array<long, 3>>, int> n;
@@ -117,6 +157,6 @@ static void follow() {
 int main(int argc, char** argv) {
     follow();
     { M34 m = mul(mul(spin(0, 30), spin(1, 50)), moved({1, 2, 3})), i; CHECK(inverse(m, i)); P3 p{.3, .4, .5}; CHECK(len(at(at(p, m), i) - p) < 1e-12); float bone[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}; P3 q = at({1, 1, 1}, fromBone(bone)); CHECK(q.x == 10 && q.y == 26 && q.z == 42); }
-    test(own()); for (int i = 1; i < argc; i++) { std::string t = sm::readFile(argv[i]); test(body::read(gsc::Bytes(t.begin(), t.end()))); }
+    test(own()); limbTest(own()); for (int i = 1; i < argc; i++) { std::string t = sm::readFile(argv[i]); const body::Body b = body::read(gsc::Bytes(t.begin(), t.end())); CHECK(b.limbs.size() > 60); test(b); limbTest(b); }
     printf(fails ? "%d FAILED\n" : "rig tests passed\n", fails); return fails ? 1 : 0;
 }

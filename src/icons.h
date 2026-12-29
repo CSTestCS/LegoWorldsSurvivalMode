@@ -47,7 +47,7 @@ inline float skinTone(int k) { return k == 0 ? .95f : k == 1 ? .78f : .2f; }
 // Someone being dressed, from the game's own files and what the player made.
 class Figure {
     const World& w_; const std::vector<content::Built>& built_;
-    struct Paint { tex::Image im; bool colored = false, hidden = false; float color[3] = {1, 1, 1}; }; std::map<std::string, Paint> paint_; std::vector<Layer> on_; tex::Image face_;
+    struct Paint { tex::Image im; bool colored = false, hidden = false; float color[3] = {1, 1, 1}; }; std::map<std::string, Paint> paint_; std::vector<Layer> on_; tex::Image face_; std::map<std::string, Layer> shape_;  // shape: pieces of the body with another shape
     static std::string other(const std::string& pool) { static const std::map<std::string, std::string> m = {{"Body Front", "Body Back"}, {"Head Front", "Head Back"}, {"Right Arm", "Left Arm"}, {"Right Hand", "Left Hand"}, {"Right Leg", "Left Leg"}}; auto it = m.find(pool); return it == m.end() ? "" : it->second; }
     static tex::Image oneFace(const tex::Image& im) { if (content::isSheet(im)) return im; tex::Image one = tex::resize(im, 256, 256), o; o.w = o.h = 1024; o.px.assign(1024 * 1024 * 4, 0); for (size_t y = 0; y < 256; y++) memcpy(&o.px[y * 4096], &one.px[y * 1024], 1024); return o; }
     void back(const tex::Image& front, const tex::Image& own) { Paint& b = paint_["Body Back"]; b = {}; b.im = own; b.colored = true; cd::Color c = content::plainBack(front, w_.catalog.seam); b.color[0] = c.r; b.color[1] = c.g; b.color[2] = c.b; }
@@ -61,9 +61,16 @@ public:
     void own(const content::Built& b) {
         const std::string& pool = b.part.pool; if (!b.mesh.verts.empty()) { hang(b); return; }
         if (pool == "FaceTex") { face_ = oneFace(b.picture); return; }
+        for (auto& x : b.limbs) for (auto& n : piecesOf(x.first)) { Layer l; if (n != "Body Back") l.mesh = toMesh(x.second); l.im = b.picture; l.print = true; if (!l.im.w) std::fill_n(l.color, 3, .78f); shape_[n] = std::move(l); }
+        if (!b.limbs.empty()) return;
         Paint& p = paint_[pool]; p.im = b.picture; if (pool == "Body Front") back(b.picture, b.back); else if (const std::string o = other(pool); !o.empty()) paint_[o].im = b.picture;
     }
     void wear(const std::string& poolName, const content::Choice& c) {
+        if (const std::string right = content::listOf(poolName); right != poolName) {  // only the left one is different
+            Figure f(w_, built_); f.wear(right, c); auto p = f.paint_.find(poolName); if (p == f.paint_.end()) p = f.paint_.find(right); shape_.erase(poolName); if (p != f.paint_.end()) paint_[poolName] = p->second;
+            if (auto l = f.shape_.find(poolName); l != f.shape_.end()) shape_[poolName] = l->second;
+            return;
+        }
         if (!c.key.compare(0, 5, "lwsm:")) { for (auto& b : built_) if (b.part.id == c.key.substr(5)) { own(b); return; } return; }
         const content::Part* p = w_.catalog.part(c.key); if (!p) return;
         const content::Pool& pool = w_.catalog.pools[size_t(p->pool)]; const cd::Color t = cd::fromTint(p->main.tint);
@@ -84,13 +91,13 @@ public:
         if (p->main.path.empty()) return;
         const GameModel m = readModel(w_.files, w_.finder->part(p->main.path, p->special)); const Mat at = mul(moveBy(hangingFrom(pool.name, p->locator, m)), adjusted(c, pivotOf(pool.name, p->locator)));
         for (auto& b : m.bits) if (!b.glass) { Layer l; l.mesh = b.mesh; for (auto& v : l.mesh) { v.p = apply(at, v.p); v.n = turn(at, v.n); } l.im = b.picture; const float own_[3] = {t.r, t.g, t.b}; if (c.recolor) std::copy_n(c.color, 3, l.color); else if (p->main.tinted) std::copy_n(own_, 3, l.color); else if (m.tinted) std::copy_n(m.tint, 3, l.color); on_.push_back(std::move(l)); }
-        (void)poolName;
     }
     // What there is to draw: these parts of the body (all of it if there are none), and everything that is worn.
     std::vector<Layer> layers(const std::set<std::string>& only = {}) const {
         std::vector<Layer> v = on_; bool head = false;
         for (auto& b : w_.body) {
             const std::string n = b.pool; if (!only.empty() && !only.count(n)) continue;
+            if (auto x = shape_.find(n); x != shape_.end()) { if (!x->second.mesh.empty()) v.push_back(x->second); continue; }
             Layer l; l.mesh = toMesh(b.mesh); l.print = true; const bool skin = n.find("Head") != n.npos || n.find("Hand") != n.npos, legs = n == "Hips" || n.find("Leg") != n.npos; head = head || n.find("Head") != n.npos;
             for (int k = 0; k < 3; k++) l.color[k] = skin ? skinTone(k) : legs ? k == 0 ? .12f : k == 1 ? .25f : .6f : k == 0 ? .75f : .15f;
             if (auto p = paint_.find(n); p != paint_.end()) { l.im = p->second.im; if (p->second.colored) std::copy_n(p->second.color, 3, l.color); } v.push_back(std::move(l));
@@ -114,7 +121,7 @@ inline tex::Image partIcon(const World& w, const content::Built& b) {
 // Head and shoulders of a character.
 inline tex::Image portrait(const World& w, const std::vector<content::Built>& built, const content::NewCharacter& who, std::vector<std::string>* notes = nullptr) {
     Figure f(w, built); auto under = [&](const std::string& pool) { return (!who.armor[sm::HEAD].empty() && (pool == "Hat" || pool == "Hair")) || (!who.armor[sm::TORSO].empty() && (pool == "Cape" || pool == "Torso_Attachment")); };
-    for (auto& c : who.parts) if (!under(c.first)) try { f.wear(c.first, c.second); } catch (std::exception& e) { if (notes) notes->push_back(c.first + ": " + e.what()); }
+    for (auto& c : content::inOrder(who.parts)) if (!under(c.first)) try { f.wear(c.first, c.second); } catch (std::exception& e) { if (notes) notes->push_back(c.first + ": " + e.what()); }
     for (auto& b : built) if (std::find(b.wornBy.begin(), b.wornBy.end(), who.id) != b.wornBy.end()) f.hang(b);
     const auto l = f.layers(); const Mat way = mul(rotate(1, -22), rotate(0, 8)); if (l.empty()) return {};
     float top = 4.6f; for (auto& x : l) for (auto& v : x.mesh) if (std::fabs(v.p.x) < 1.2f) top = std::max(top, std::min(6.f, apply(way, v.p).y));

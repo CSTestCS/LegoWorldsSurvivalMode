@@ -110,6 +110,9 @@ public:
 
     // Every mesh part drawn for an object, near and far.
     std::vector<size_t> partsOf(const std::string& object) const { std::set<size_t> v; for (auto& o : objects_) if (upper(o.name) == upper(object)) for (size_t k = 0; k < o.levels && o.first + k < groups_.size(); k++) for (auto& i : groups_[o.first + k]) v.insert(i.part); return {v.begin(), v.end()}; }
+    // Everything that is drawn, by object, from near to far: one entry for each mesh part of each level.
+    struct Used { std::string object; size_t group, material, part; };
+    std::vector<Used> uses() const { std::vector<Used> v; std::set<size_t> seen; for (auto& o : objects_) for (size_t k = 0; k < o.levels && o.first + k < groups_.size(); k++) if (seen.insert(o.first + k).second) for (auto& i : groups_[o.first + k]) v.push_back({upper(o.name), o.first + k, size_t(i.material), i.part}); return v; }
     // The model as seen up close. object picks one of several in the file; when it isn't there, or empty, everything is taken.
     std::vector<Piece> pieces(const std::string& object = "", const gsc::Textures* tex = nullptr) const {
         std::map<std::string, std::pair<const Object*, size_t>> best; bool named = false; for (auto& o : objects_) named = named || (!object.empty() && upper(o.name) == upper(object));

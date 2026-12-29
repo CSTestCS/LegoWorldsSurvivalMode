@@ -5,6 +5,7 @@
 // scene: it is drawn on the player's body right after the body itself.
 #include "ingame.h"
 #include "crash.h"
+#include "limbs.h"
 #include "look.h"
 #include "rig.h"
 #include "shader.h"
@@ -19,6 +20,7 @@
 namespace scene {
 // --- A small lock-free table from Direct3D objects to what they are ----------------------------------------------------
 static std::map<int, sm::FixedLook> g_looks;  // what the player's own characters carry and wear, by number
+static std::map<int, std::string> g_bodies; static limbs::Finder g_finder; static limbs::Places g_places; static std::atomic<uint32_t> g_bodyFrame;  // bodies, arms and legs with a shape of their own (limbs.h), and when one was last drawn
 // 1..65535: a texture of ours with that number.
 static constexpr size_t kTable = 1 << 15;
 struct Tag { std::atomic<void*> object; std::atomic<uint32_t> tag; };
@@ -34,7 +36,8 @@ static void setTag(void* p, uint32_t t) {
 
 static std::atomic<uint32_t> g_frame{1000}; static std::atomic<bool> g_armorSeen, g_srgb;
 static void loadKnown() {  // before the game creates its first texture
-    sm::applyMaterials(sm::readFile(g_dir / L"materials.txt")); g_looks = sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")).looks;
+    sm::applyMaterials(sm::readFile(g_dir / L"materials.txt")); { auto all = sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")); g_looks = all.looks; g_bodies = all.bodies; }
+    g_finder.use(limbs::fromText(sm::readFile(g_dir / L"models" / L"body.limbs"))); if (!g_bodies.empty()) logLine("%zu bodies and limbs of the player's own, %zu draws to look for", g_bodies.size(), g_finder.size());
     logLine("%d materials, %zu biomes", sm::materialCount(), sm::gBiomes.size());
 }
 bool armorSeen() { return g_armorSeen; }
@@ -315,10 +318,58 @@ static bool drawMine(Ctx* c, const Shape& m, ID3D11Buffer** vb, const Shown& w, 
     static bool told[3]; if (!told[pass]) { told[pass] = true; logLine("drawn with the game's light: %s", pass == shader::SOLID ? "solid" : pass == shader::PLAIN ? "plain" : "shadow"); }
     return true;
 }
+
+// --- Bodies, arms, hands, hips and legs of the player's own ---------------------------------------------------------------------
+// The game draws the limb as always, with its own shaders and bones: only the buffers are different.
+struct Limbs { std::vector<int32_t> use; struct One { ID3D11Buffer *vb = nullptr, *ib = nullptr; UINT stride = 0, count = 0; }; std::vector<One> meshes; };
+static std::atomic<const Limbs*> g_limbs[1 << 16];
+static void loadLimbs(ID3D11Device* dev) {  // one at a time, as soon as the game has a picture of it
+    static std::set<int> tried; for (auto& b : g_bodies) {
+        if (!g_want[b.first] || !tried.insert(b.first).second) continue;
+        limbs::Model m; if (!limbs::fromFile(sm::readFile(g_dir / L"models" / (b.second + ".limb")), m) || m.use.size() != g_finder.size()) { logLine("the shape of %s can't be used", b.second.c_str()); continue; }
+        auto l = std::make_unique<Limbs>(); l->use = m.use; bool ok = true;
+        for (auto& p : m.meshes) {
+            Limbs::One o; o.stride = p.stride; o.count = UINT(p.idx.size()); D3D11_BUFFER_DESC d{UINT(p.data.size()), D3D11_USAGE_IMMUTABLE, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0}; D3D11_SUBRESOURCE_DATA r{p.data.data(), 0, 0}; ok = ok && SUCCEEDED(dev->CreateBuffer(&d, &r, &o.vb));
+            d.ByteWidth = UINT(p.idx.size() * 2); d.BindFlags = D3D11_BIND_INDEX_BUFFER; r.pSysMem = p.idx.data(); ok = ok && SUCCEEDED(dev->CreateBuffer(&d, &r, &o.ib)); l->meshes.push_back(o);
+        }
+        if (ok) { logLine("%s: %zu shapes for the body", b.second.c_str(), l->meshes.size()); g_limbs[b.first] = l.release(); } return;
+    }
+}
+// Where the limb that is about to be drawn is in the world.
+static bool limbAt(Ctx* c, const limbs::Draw& d, rig::P3& at) {
+    if (!g_watching) return false;
+    const shader::Vertex t = shaderOf(c); State& s = stateOf(c); const float* place = t.place ? numbersAt(c, s, t.place - 1u, 64) : nullptr; if (!place) return false;
+    at = d.spot; if (d.slot >= 0) { const float* bones = t.bones ? numbersAt(c, s, t.bones - 1u, 2496) : nullptr; if (!bones) return false; at = rig::at(at, rig::fromBone(bones + d.slot * 12)); }
+    at = rig::at(at, rig::fromPlace(place)); return true;
+}
+static bool drawLimb(Ctx* c, int number, UINT count, UINT start, INT base, UINT instances, UINT firstInstance) {
+    const int i = g_finder.find(count, start, base, number != 0); if (i < 0) { static bool told; if (number && !told) { told = true; logLine("a limb of the player's own is on something unknown: %u from %u at %d", count, start, base); } return false; }
+    const limbs::Draw& d = g_finder[i]; rig::P3 at; const bool known = limbAt(c, d, at);
+    if (number) { g_bodyFrame = g_frame.load(); if (known && d.role != limbs::BROKEN) g_places.saw(g_frame, d.limb, number, at); }
+    else {
+        if (!known || d.role == limbs::BROKEN) return false;
+        if (d.role == limbs::MAIN) {  // with a picture that isn't ours it is someone else
+            ID3D11PixelShader* ps = nullptr; c->PSGetShader(&ps, nullptr, nullptr); shader::Pixel p; if (ps) { UINT n = sizeof p; if (FAILED(ps->GetPrivateData(kSlots, &n, &p)) || n != sizeof p) p = {}; ps->Release(); }
+            if (p.kind != shader::OTHER) { g_places.saw(g_frame, d.limb, 0, at); return false; }
+        }
+        number = g_places.at(g_frame, d.limb, at, .2); if (!number) return false;
+    }
+    const Limbs* l = g_limbs[number]; if (!l || size_t(i) >= l->use.size() || l->use[size_t(i)] == limbs::AS_IT_IS) return false;
+    if (l->use[size_t(i)] == limbs::NOTHING) return true;
+    const Limbs::One& m = l->meshes[size_t(l->use[size_t(i)])]; ID3D11Buffer *vb = nullptr, *ib = nullptr; UINT stride = 0, offset = 0, io = 0; DXGI_FORMAT f; c->IAGetVertexBuffers(0, 1, &vb, &stride, &offset); bool ok = vb && stride == m.stride;
+    if (ok) {
+        const UINT zero = 0; c->IAGetIndexBuffer(&ib, &f, &io); c->IASetVertexBuffers(0, 1, &m.vb, &m.stride, &zero); c->IASetIndexBuffer(m.ib, DXGI_FORMAT_R16_UINT, 0);
+        if (instances) g_orig.DrawIndexedInstanced(c, m.count, instances, 0, 0, firstInstance); else g_orig.DrawIndexed(c, m.count, 0, 0);
+        c->IASetVertexBuffers(0, 1, &vb, &stride, &offset); c->IASetIndexBuffer(ib, f, io); drop(ib);
+        static bool told; if (!told) { told = true; logLine("a limb of the player's own is drawn in place of the game's"); }
+    } else { static bool told; if (!told) { told = true; logLine("the game's body has %u bytes a corner, not %u", stride, m.stride); } }
+    drop(vb); return ok;
+}
 // Returns true if the draw was handled here.
-static bool drawPiece(Ctx* c, UINT count, UINT start, INT base, UINT instances, UINT firstInstance) {
+static bool drawPiece(Ctx* c, UINT count, UINT start, INT base, UINT instances, UINT firstInstance, bool& limb) {  // limb: it was a part of someone's body
     if (t_ours) return false;
-    UINT slot = 16; int number = markOf(c, stateOf(c), slot); if (!number && !g_seenCount) return false;
+    UINT slot = 16; int number = markOf(c, stateOf(c), slot); if (!g_bodies.empty() && (number ? g_bodies.count(number) > 0 : g_bodyFrame && g_frame - g_bodyFrame < 120)) { if (drawLimb(c, number, count, start, base, instances, firstInstance)) return limb = true; if (number) return false; }
+    if (!number && !g_seenCount) return false;
     ID3D11Buffer* vb[2] = {}; UINT stride[2], offset[2]; c->IAGetVertexBuffers(0, 2, vb, stride, offset); auto done = [&](bool r) { for (auto* b : vb) if (b) b->Release(); return r; };
     if (!vb[0]) return done(false);
     uint64_t where = 0xcbf29ce484222325ull; for (uint64_t x : {uint64_t(count), uint64_t(start), uint64_t(uint32_t(base)), uint64_t(offset[0])}) where = (where ^ x) * 0x100000001b3ull;  // several models can share a buffer
@@ -351,8 +402,8 @@ static void drawWorn(Ctx* c, const Body& body) {
         const rig::M34 hung = rig::mul(rig::mul(rig::moved(w->shape->bent->rig.spot), m), body.at.place); if (ID3D11Buffer** vb = bentAt(c, *w->shape, hung)) if (drawMine(c, *w->shape, vb, *w, &hung)) { for (int i = 0; i < 3; i++) g_hung[p].at[i] = float(hung.m[3][i]); g_hung[p].frame = g_frame.load(); g_drawn[p] = w; }
     }
 }
-static void STDMETHODCALLTYPE hkDrawIndexed(Ctx* c, UINT n, UINT start, INT base) { if (drawPiece(c, n, start, base, 0, 0)) return; const Body b = watchBody(c, n, start, base); g_orig.DrawIndexed(c, n, start, base); drawWorn(c, b); }
-static void STDMETHODCALLTYPE hkDrawIndexedInstanced(Ctx* c, UINT n, UINT inst, UINT start, INT base, UINT first) { if (inst && drawPiece(c, n, start, base, inst, first)) return; Body b; if (inst == 1) b = watchBody(c, n, start, base); g_orig.DrawIndexedInstanced(c, n, inst, start, base, first); drawWorn(c, b); }
+static void STDMETHODCALLTYPE hkDrawIndexed(Ctx* c, UINT n, UINT start, INT base) { bool limb = false; const bool done = drawPiece(c, n, start, base, 0, 0, limb); if (done && !limb) return; const Body b = watchBody(c, n, start, base); if (!done) g_orig.DrawIndexed(c, n, start, base); drawWorn(c, b); }
+static void STDMETHODCALLTYPE hkDrawIndexedInstanced(Ctx* c, UINT n, UINT inst, UINT start, INT base, UINT first) { bool limb = false; const bool done = inst && drawPiece(c, n, start, base, inst, first, limb); if (done && !limb) return; Body b; if (inst == 1) b = watchBody(c, n, start, base); if (!done) g_orig.DrawIndexedInstanced(c, n, inst, start, base, first); drawWorn(c, b); }
 
 // Textures can also be filled after they are created.
 static bool textureDesc(ID3D11Resource* r, D3D11_TEXTURE2D_DESC& d) { D3D11_RESOURCE_DIMENSION k; r->GetType(&k); if (k != D3D11_RESOURCE_DIMENSION_TEXTURE2D) return false; ((ID3D11Texture2D*)r)->GetDesc(&d); return interesting(d); }
@@ -450,6 +501,7 @@ void beforeOverlay(ID3D11Device* dev, ID3D11DeviceContext*) {
         if (i >= 0) { const auto& o = g_game.bag[size_t(i)]; w = make(o.def, o.material, p); bends = bends || (w && w->shape && w->shape->bent); }
         g_worn[p] = w;
     }
+    if (!g_bodies.empty()) { loadLimbs(dev); bends = bends || (g_bodyFrame && g_frame - g_bodyFrame < 120); }
     if (!bends || g_care >= crash::NO_BENDING) g_watching = 0; else { if (!g_watching) g_watching = ++g_watches; std::lock_guard<std::mutex> l(g_poseLock); g_poses.forget(g_frame - 2); }
     t_ours = false;
 }
