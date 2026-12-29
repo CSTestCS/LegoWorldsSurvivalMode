@@ -34,7 +34,7 @@ void install();                                                     // once, bef
 bool active();
 }
 namespace native {
-void install();                                                     // once, before a world is loaded
+void install(bool backpack);                                        // once, before a world is loaded. Without the backpack, the game is only kept from tripping over the added items
 bool active();                                                      // the game's own backpack and chests are connected
 void hold(int stand);                                               // takes an item out of the backpack, or puts it away
 }

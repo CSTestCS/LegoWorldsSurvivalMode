@@ -632,14 +632,14 @@ extern "C" HRESULT WINAPI Proxy_D3D11CreateDevice(IDXGIAdapter* a, D3D_DRIVER_TY
     auto fn = (PFN_D3D11_CREATE_DEVICE)real("D3D11CreateDevice");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(a, t, s, f, l, n, v, d, o, c);
-    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); if (g_care < crash::NO_BENDING) native::install(); if (!hookGame()) { hookPresent(); hookFactory(*d); } scene::hookDevice(*d, c ? *c : nullptr); }
+    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); native::install(g_care < crash::NO_BENDING); if (!hookGame()) { hookPresent(); hookFactory(*d); } scene::hookDevice(*d, c ? *c : nullptr); }
     return hr;
 }
 extern "C" HRESULT WINAPI Proxy_D3D11CreateDeviceAndSwapChain(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODULE s, UINT f, const D3D_FEATURE_LEVEL* l, UINT n, UINT v, const DXGI_SWAP_CHAIN_DESC* sd, IDXGISwapChain** sc, ID3D11Device** d, D3D_FEATURE_LEVEL* o, ID3D11DeviceContext** c) {
     auto fn = (PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN)real("D3D11CreateDeviceAndSwapChain");
     if (!fn) return E_FAIL;
     HRESULT hr = fn(a, t, s, f, l, n, v, sd, sc, d, o, c);
-    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); if (g_care < crash::NO_BENDING) native::install(); if (!hookGame()) { hookPresent(); hookFactory(*d); if (sc) hookChain(*sc); } scene::hookDevice(*d, c ? *c : nullptr); }
+    if (SUCCEEDED(hr) && d && inGame() && g_care < crash::NOTHING) { terrain::install(); native::install(g_care < crash::NO_BENDING); if (!hookGame()) { hookPresent(); hookFactory(*d); if (sc) hookChain(*sc); } scene::hookDevice(*d, c ? *c : nullptr); }
     return hr;
 }
 // The rest are passed through untouched. None takes more than ten arguments, and all are integers or pointers.

@@ -143,6 +143,7 @@ int main(int argc, char** argv) {
         // An error the game expects and deals with isn't a crash.
         AddVectoredExceptionHandler(0, [](EXCEPTION_POINTERS* e) -> LONG { if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION) return EXCEPTION_CONTINUE_SEARCH; e->ContextRecord->Rip += 2; return EXCEPTION_CONTINUE_EXECUTION; });
         asm volatile("ud2"); for (int i = 0; i < 65; i++) { Sleep(100); frame(1); }
+        if (sm::readFile("SurvivalMode/log.txt").find("item hooks: 1 of 1") != std::string::npos) { fake::loadItems(110); CHECK(fake::records == 3 && fake::savedOnes == 3); CHECK(sm::readFile("SurvivalMode/log.txt").find("61 items of the mod are left out of the game's list, because there is no room") != std::string::npos); }  // the game has too little room for the mod's items
         frame(3); fake::end(); printf(failed ? "%d FAILED\n" : "loading: all passed\n", failed); fflush(stdout); return failed;
     }
     if (overlaid) {
@@ -220,11 +221,13 @@ int main(int argc, char** argv) {
     path(0x2AB3750, {0x278, 0x8, 0x128, 0x78, 0x50, 0x8, 0xB18}, player.data + 0x48); memcpy(fake::image + 0x2AB3750, base + 0x2AB3750, 8);
     if (unknownVersion) {
         player.set(11); CHECK(player.hp() == 11); game_setStuds(&studs, 50); CHECK(studs.real == 50 && studs.shown == 50);
+        fake::loadItems(9999); CHECK(fake::records == 3 && fake::savedOnes == 3); CHECK(sm::readFile("SurvivalMode/log.txt").find("backpack isn't used") != std::string::npos);
         CHECK(!memcmp(before, fake::image, 0x1200000)); fake::end();
         frame(5); printf(failed ? "%d FAILED\n" : "unknown version: game untouched, no crash\n", failed); return failed;
     }
     // The game's own backpack, chests and characters. Nothing happens until the player has been there for a while.
     auto log = [] { return sm::readFile("SurvivalMode/log.txt"); }; auto wait = [&](int most, auto&& until) { for (int i = 0; i < most; i++) { CHECK(fake::step() == 42); frame(1); if (until()) return true; } return false; };
+    fake::loadItems(9999); CHECK(fake::records == 64 && fake::savedOnes == 3); CHECK(log().find("the game has loaded its items: 3, and 61 of the mod's, 61 of them kept out of saved games") != std::string::npos);
     CHECK(wait(20, [] { return true; }) && fake::label("LWSM_place_001").empty()); CHECK(wait(900, [] { return fake::have("LWSM_place_001") == 2; }));
     CHECK(fake::label("LWSM_place_001") == "Wood Helmet" && fake::label("LWSM_place_008") == "Lava Helmet" && fake::have("LWSM_place_008") == 2 && fake::have("LWSM_place_004") == 2 && fake::visible("LWSM_place_004") && fake::label("LWSM_place_004") == "Wood Sword");
     CHECK(!fake::have("LWSM_place_005") && !fake::visible("LWSM_place_005") && !fake::visible("LWSM_place_006") && !fake::visible("LWSM_like_001") && fake::have("Apple") == 2 && fake::visible("Apple") && fake::visible("Sword"));  // what the player doesn't own is out of sight, and the game's own things are left alone

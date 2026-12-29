@@ -27,7 +27,7 @@ static constexpr struct { uint32_t at; uint8_t start[5]; } kUsed[] = {
     {0x75D350, {0x48, 0x8B, 0xC4, 0x57, 0x41}}, {0x789070, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x1153D0, {0x48, 0x83, 0xEC, 0x38, 0x48}}, {0x109230, {0x40, 0x57, 0x48, 0x83, 0xEC}},
     {0x12C390, {0x48, 0x89, 0x5C, 0x24, 0x08}}, {0x0F79E0, {0x48, 0x85, 0xD2, 0x0F, 0x84}},
 };
-static constexpr uint32_t kItems = 0x2AA0880, kOwned = 0x2AA1B48, kPeople = 0x2AADE80, kTags = 0x2AAF1D4;  // global variables
+static constexpr uint32_t kItems = 0x2AA0880, kOwned = 0x2AA1B48, kPeople = 0x2AADE80, kTags = 0x2AAF1D4, kRoom = 0x2107A84, kRecords = 0x2AA8F84;  // global variables
 static constexpr int kNotForSale = 0x7FFFFF00;                                          // an extra the player doesn't have: the game leaves it out of the backpack
 
 // --- Going on when something fails ----------------------------------------------------------------------------------------------
@@ -99,7 +99,7 @@ static bool become(uint8_t* type, const std::string& like, const std::string& mo
     g_named.erase(type); is = want; return true;
 }
 // The game keeps a thousand records of what the player has in each of its saved games. The places stay out of that: like anything
-// that belongs to no part of the game, which is what -1 says here, they aren't counted or saved. The mod has its own list.
+// that belongs to no part of the game, which is what -1 says here, they aren't counted or saved. The mod has its own list. (A saved game only has room for the thousand.)
 static void keepOut(uint8_t* entry) { if (entry && at<int>(entry, 0x1C) == 0) *(int*)(entry + 0x1C) = -1; }
 static uint8_t* inHand(uint8_t* who) {
     uint8_t* m = at<uint8_t*>(who, 0x780); int left = 64;
@@ -196,6 +196,25 @@ static uint8_t* hkLoot(uint8_t* list, uintptr_t b, uintptr_t c, uintptr_t d) {
     return mine ? mine : theirs;
 }
 
+// While it loads, the game makes a record for everything a player can have, in each part of the game: items, creatures, gold bricks and
+// so on. The room for those is a number in one of its settings files, which Forge raises, and the game crashes when it is used up. So
+// this looks first. Without enough room, or without the backpack, the mod's items get no record, and then the game leaves them alone.
+static constexpr int kOthers = 900;  // for what comes after the items
+typedef void (*RecordsFn)(uint8_t*, uintptr_t); static RecordsFn g_records;
+static void hkRecords(uint8_t* list, uintptr_t part) {
+    uint8_t *items = int(part) ? nullptr : global(kItems), *block = nullptr, *types = nullptr; int all = 0, mine = 0;
+    if (items) for (int i = 0; i < at<int>(items, 0xBC) && !block; i++) if (uint8_t* b = at<uint8_t*>(at<uint8_t*>(items, 0xB0), size_t(i) * 8); at<int>(b, 0) == 0) block = b;
+    if (block) { types = at<uint8_t*>(block, 8); all = at<int>(block, 0x10); while (types && mine < all && !memcmp(types + size_t(all - 1 - mine) * 0x490 + 0x10, "LWSM_", 5)) mine++; }  // the game's list ends with them
+    if (!mine) return g_records(list, part);
+    const int room = global<int>(kRoom), left = room - global<int>(kRecords);
+    if (!g_on || left < mine + kOthers) {
+        *(int*)(block + 0x10) = all - mine; g_records(list, part); *(int*)(block + 0x10) = all;
+        logLine("%d items of the mod are left out of the game's list, because %s (%d of %d records free)", mine, g_on ? "there is no room for them" : "its backpack isn't used", left, room); g_on = false; return;
+    }
+    g_records(list, part); int out = 0; for (int i = all - mine; i < all; i++) if (uint8_t* entry = call<uint8_t*>(0x6958E0, list, types + size_t(i) * 0x490 + 0x10)) { keepOut(entry); out += at<int>(entry, 0x1C) == -1; }
+    logLine("the game has loaded its items: %d, and %d of the mod's, %d of them kept out of saved games (%d of %d records free)", all - mine, mine, out, room - global<int>(kRecords), room);
+}
+
 // The game looks a file up in its archives. A copy of one of the mod's models gets the stored file.
 struct Path { const char* text; int16_t length, room; uint32_t rest; };
 typedef uintptr_t (*FindFn)(void*, const Path*, void*, void*); static FindFn g_find;
@@ -216,9 +235,11 @@ static int64_t hkRead(uint8_t* file, uint8_t* to, uintptr_t most) {
 
 bool active() { return g_on; }
 void hold(int stand) { g_request = stand; }
-void install() {
+void install(bool backpack) {
     static std::atomic<bool> done; if (done.exchange(true)) return;
     bool test = false; g_base = patch::gameBase(&test);
+    if (test || patch::same(g_base + 0x6958E0, kUsed[1].start, 5)) patch::put(g_base, {{0x138F790, {0x48, 0x8B, 0xC4, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x50}, (void*)hkRecords, (void**)&g_records}}, "item");
+    if (!backpack) return;
     for (auto& u : kUsed) if (!test && !patch::same(g_base + u.at, u.start, 5)) { logLine("backpack: the game's code at %x is different, so this is off", u.at); return; }
     const std::vector<uint8_t> frame = {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA1};
     for (auto& s : sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")).shapes) g_stored[s.number] = s;

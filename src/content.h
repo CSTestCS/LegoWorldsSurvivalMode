@@ -38,7 +38,7 @@ class Files {
 public:
     std::set<std::string> names; std::vector<std::string> skipped, packages; int archives = 0;  // packages: where the extra content of each DLC is, as "ADDITIONALCONTENT\\<name>\\"
     static constexpr const char* kTag = "LWSM";
-    static constexpr const char* kTitle = " Survival Forge 3";  // a new number when older files have to be made again
+    static constexpr const char* kTitle = " Survival Forge 4";  // a new number when older files have to be made again
     static bool isOurs(const fs::path& p) { std::ifstream f(p, std::ios::binary); char b[12] = {}; f.read(b, 12); return f && !memcmp(b + 8, kTag, 4); }
     static bool outdated(const fs::path& dir) {  // files of ours made by an earlier version
         for (auto& p : patches(dir)) if (isOurs(p.second)) { std::ifstream f(p.second, std::ios::binary); char b[64] = {}; f.read(b, 63); if (std::string(b + 12) != kTitle) return true; }
@@ -274,6 +274,19 @@ inline NewPart partFromText(const std::string& id, const std::string& t) {
 // What the app hands over for each new model or picture. Meshes are in game units, relative to the locator they hang from.
 inline bool isSheet(const tex::Image& im) { return im.w >= 1024 && im.w == im.h; }  // a face with all its expressions
 struct Built { NewPart part; gsc::Mesh mesh; tex::Image picture, back; int mark = 0; std::vector<std::string> wornBy, changedBy; };  // back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. changedBy: characters that have a recolored or moved copy of it
+// The game makes a record for everything the player can have, and crashes when there is no room for one. How many it has room for is in
+// one of its settings files, and this raises it. (How many go into a saved game is in there too. That stays as it is: it decides how
+// big those files are, the game takes files of another size for damaged, and the mod keeps its items out of them.)
+inline void makeRoom(std::string& t, int more) {
+    const std::string key = "NumOfCollectableInstancesInMemoryPool"; const int usual = 1300, spare = 1500; bool found = false;
+    for (size_t at = 0; at < t.size();) {
+        size_t end = std::min(t.find('\n', at), t.size()); const std::string l = t.substr(at, end - at); const auto w = words(noComment(l));
+        if (w.size() > 1 && same(w[0], key) && w[1].find_first_not_of("0123456789") == w[1].npos) { const size_t from = l.find(w[1], l.find(w[0]) + w[0].size()); const std::string now = std::to_string(std::max(atoi(w[1].c_str()), usual) + more + spare); t.replace(at + from, w[1].size(), now); end = end + now.size() - w[1].size(); found = true; }
+        at = end + 1;
+    }
+    if (!found) { if (!t.empty() && t.back() != '\n') t += "\r\n"; t += key + " " + std::to_string(usual + more + spare) + "\r\n"; }
+}
+
 // The mod's items in the game's list. Any of the places can become any weapon or piece of armor while the game runs. The models give
 // them their shape, and the in-game mod draws those in the right material. Patterns are for what the game's own item isn't fit for.
 struct NewItems {
@@ -560,7 +573,9 @@ class Builder {
         }
         for (auto& p : items_.patterns) add += c_.items.variant(*p.like, p.type, items_.models[0].file, object_, "Survival Mode", "", 0);
         for (auto& p : items_.places) { models::mark(p.mark | models::kIcon, id); const std::string icon = "LWSM\\" + p.type; r_.files.add("ICONS\\" + icon + "_DX11.TEX", tex::encodeDds(clear, true, id)); add += c_.items.variant(*items_.usual, p.type, items_.models[0].file, object_, "Survival Mode", icon, 0); }
-        edit(c_.items.main, "") += add; r_.items = int(items_.places.size());
+        edit(c_.items.main, "") += add; r_.items = int(items_.places.size()); 
+        std::string path = "COLLECTABLES\\COLLECTABLES.CFG"; for (auto& n : f_.names) if (ends(n, "\\COLLECTABLES.CFG") && n.find("ADDITIONALCONTENT") == n.npos) { path = n; break; }
+        makeRoom(edit(path, ""), int(items_.places.size() + items_.patterns.size()));
     }
     void own(const Part& p, int hash) { if (std::find(p.owners.begin(), p.owners.end(), hash) == p.owners.end()) linked_[p.xml][p.end].push_back(hash); }
     static std::string clean(std::string s) { for (char& c : s) if (c == '"' || uint8_t(c) < 32) c = '\''; return s; }

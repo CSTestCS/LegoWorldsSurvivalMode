@@ -7,6 +7,7 @@
 
 namespace fake {
 struct ItemType { char b[0x490]; }; struct Entry { uint8_t b[0x1C] = {}; int package = 0; std::string name; int state = 0; Entry() {} Entry(const char* n, int s) : name(n), state(s) {} };
+struct Block { int first; int pad; ItemType* types; int count; };
 typedef std::map<std::string, Entry> List;
 static std::vector<ItemType> types; static List owned, people; static int blocks; static uint8_t who[0x3000]; static bool broken; static std::string chest = "Apple";
 struct Held { uint8_t b[0x100]; ItemType* type; uint8_t item[0x200]; }; static Held* first; static uint8_t bag[0x200];
@@ -24,6 +25,12 @@ static void collect(List* l, ItemType* t, void*, uint8_t) { Entry& e = (*l)[t->b
 static void notNew(List* l, ItemType* t) { auto it = l->find(t->b + 0x10); if (it != l->end() && it->second.state == 3) it->second.state = 2; }
 static void forget(Entry* e, int, int, int) { e->state = -1; }
 static void erase(List* l, Entry* e) { if (e->state == -1) { std::string n = e->name; l->erase(n); } }
+// Loading: a record for every item, from room for a number of them. The game crashes when there is none left.
+static Block block, extra; static void makeRecords(List* l, int part) { Block& b = part ? extra : block; int &room = *(int*)(image + 0x2107A84), &used = *(int*)(image + 0x2AA8F84); for (int i = 0; i < b.count; i++) { if (used >= room) *(volatile int*)0x14 = 0; used++; const char* n = b.types[i].b + 0x10; if (!l->count(n)) (*l)[n] = {n, 0}; } }
+static int saved() { int n = 0; for (auto& e : owned) n += e.second.package == 0; return n; }
+static int records, savedOnes; static void loadItems(int room) {  // how many got a record, and how many of those go into saved games
+    List kept = owned; owned.clear(); *(int*)(image + 0x2107A84) = room; *(int*)(image + 0x2AA8F84) = 100; auto make = at<void (*)(List*, int)>(0x138F790); make(&owned, 0); make(&owned, 1); records = int(owned.size()); savedOnes = saved(); for (auto& e : kept) owned[e.first] = e.second; if (block.count != int(types.size())) records = -1;
+}
 static void setText(char** s, const char* t) { *s = _strdup(t); }
 // Memory, and making one kind of item from another: the parts of it the game itself does.
 static void* heap() { return &blocks; }
@@ -90,7 +97,8 @@ static void buildItems() {
     const std::pair<uint32_t, void*> rest[] = {{0x522300, (void*)findType}, {0x6958E0, (void*)find}, {0x6A74D0, (void*)state}, {0x138F9B0, (void*)collect}, {0x6F5010, (void*)forget}, {0x1391D60, (void*)erase}, {0x0B0170, (void*)setText}, {0x1392200, (void*)notNew},
         {0x696870, (void*)carried}, {0x6A1BD0, (void*)away}, {0x6E68D0, (void*)finish}, {0xD34350, (void*)partsOf}, {0xA08DC0, (void*)kindOf}, {0xD22950, (void*)partId}, {0xD24F70, (void*)partAt}, {0xD2F1E0, (void*)maskOf}, {0x75D350, (void*)copyType}, {0x789070, (void*)clearFound}, {0x1153D0, (void*)heap}, {0x109230, (void*)heapOf}, {0x12C390, (void*)take}, {0x0F79E0, (void*)give}};
     for (auto& r : rest) plant(r.first, {}, {}, r.second);
-    auto put = [](void* to, void* p) { memcpy(to, &p, 8); }; put(image + 0x2AA0880, types.data()); image[0x2AAF1D4] = 20; put(image + 0x2AA1B48, &owned); put(image + 0x2AADE80, &people);
+    plant(0x138F790, {0x48, 0x8B, 0xC4, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x50}, {0x48, 0x83, 0xC4, 0x50, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F}, (void*)makeRecords);
+    auto put = [](void* to, void* p) { memcpy(to, &p, 8); }; static uint8_t list[0x200]; static Block* both[2] = {&extra, &block}; extra = {1000, 0, types.data(), 1}; block = {0, 0, types.data(), int(types.size())}; put(list + 0xB0, both); list[0xBC] = 2; put(image + 0x2AA0880, list); image[0x2AAF1D4] = 20; put(image + 0x2AA1B48, &owned); put(image + 0x2AADE80, &people);
     static void *ways[32], *attached[8]; ways[0xA8 / 8] = (void*)position; attached[3] = (void*)setMask; put(who, ways); put(who + 0x80, body); put(who + 0x780, bag); hat = {attached, {}, 0xFF}; cape = {attached, {}, 0x0F};
 }
 static uintptr_t step() { return at<uintptr_t (*)(void*, void*, uintptr_t, uintptr_t, void*, void*, void*, uintptr_t)>(0x5FF680)(nullptr, who, 1, 1, nullptr, nullptr, nullptr, 41); }
