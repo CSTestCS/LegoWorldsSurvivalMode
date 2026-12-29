@@ -194,7 +194,7 @@ inline std::string starterWeapon(const std::vector<ItemDef>& defs) {
     return best ? best->id : "sword";
 }
 
-struct Owned { std::string def; int material = 0; int durability = 1, stand = -1, shape = -1; };  // stand: its place in the backpack. shape: the number of the model that shows it
+struct Owned { std::string def; int material = 0; int durability = 1, stand = -1, shape = -1; bool offer = false; double until = 0; };  // stand: its place in the backpack. shape: the number of the model that shows it
 struct Stand { int number = 0; std::string type; unsigned last = 0; };                 // a place in the backpack: an item in the game's list that can be anything. last: when it was given to something
 struct Shape { int number = 0; std::string file, def; std::vector<size_t> sceneIds, textureIds, marks; };  // a model file of the game's kind, and where in it and in its textures the bytes are that differ from copy to copy (copies.h)
 inline constexpr int kCopies = 0x2000;                                                 // the first number of a copy. Smaller ones are files
@@ -221,6 +221,20 @@ struct Spot { int material = -1; float at[3] = {}; bool known = false; };       
 struct Loose { int material = 0; int64_t cells = 0; Spot from; };                       // bricks that are about to drop
 struct Dropped { int stand = 0; Spot from; };                                           // and an item that is
 
+// How often things are found, which the player decides. Each is a percentage, but for what the trader brings.
+enum Rate { RATE_ENEMIES, RATE_DIGGING, RATE_STUDS, RATE_CHESTS, RATE_BRICKS, RATE_WORTH, RATE_FRIENDS, RATE_TRADER, RATE_COUNT };
+struct RateInfo { const char *id, *name, *what; int usual, most; };
+inline constexpr RateInfo kRates[RATE_COUNT] = {
+    {"enemies", "Gear from defeated enemies", "How often one drops a weapon or a piece of armor.", 12, 100},
+    {"digging", "Gear from digging", "The most a big hole gives. Small ones give less.", 2, 100},
+    {"studs", "Gear with big studs", "For studs worth 1,000 or more. Three times as often for 10,000.", 20, 100},
+    {"chests", "Gear in chests", "How often a chest has gear instead of one of the game's things.", 45, 100},
+    {"bricks", "Bricks from terrain", "100% is one for one.", 100, 1000},
+    {"worth", "Value of studs", "100% is what the game gives.", 100, 1000},
+    {"friends", "Characters who trade gear", "How often someone who asks for an item gives gear for it, instead of one of the game's things.", 60, 100},
+    {"trader", "Gear the trader brings", "How many of the six places have gear, if the trader doesn't need them for hearts, gold bricks and characters.", 3, 6},
+};
+
 struct Survival {
     bool enabled = false, toolsGiven = false;
     std::vector<ItemDef> defs = builtinItems();
@@ -237,6 +251,7 @@ struct Survival {
     bool bricksDrop = false, gearDrops = false; std::vector<Loose> loose; std::vector<Dropped> dropped;
     std::vector<int64_t> crumbs = std::vector<int64_t>(gMaterials.size()), owed = crumbs;  // crumbs: less than a brick so far. owed: put back into the ground by undoing, though it wasn't picked up yet
     static constexpr int kPieces = 8; static constexpr size_t kMostLoose = 64;
+    int rates[RATE_COUNT]; Survival() { usualRates(); } void usualRates() { for (int i = 0; i < RATE_COUNT; i++) rates[i] = kRates[i].usual; }
     std::vector<std::string> messages;  // drained by the overlay
     bool dirty = false;
     double takenCarry = 0, dealtCarry = 0, studCarry = 0, nextWear = 0, nextToolWear = 0, nextRefusal = 0;
@@ -377,7 +392,7 @@ struct Survival {
         int64_t gain = newStuds - oldStuds;
         // From 0, or a jump bigger than the largest stud, is a save being loaded and not a pickup.
         if (!enabled || gain <= 0 || gain > 10000 || oldStuds <= 0) return newStuds;
-        double extra = gain * materialSum(STUDS, GEAR_SLOTS) / 100.0 + studCarry;
+        double extra = gain * ((100 + materialSum(STUDS, GEAR_SLOTS)) * rates[RATE_WORTH] / 100.0 - 100) / 100.0 + studCarry;
         int64_t whole = (int64_t)std::floor(extra + 1e-9);
         studCarry = extra - whole;
         return newStuds + whole;
@@ -408,7 +423,7 @@ struct Survival {
         int lucky = cause == BY_UNDO ? 0 : materialSum(GATHER, GEAR_SLOTS) + (cause == BY_HAND ? digBonus() : 0) + (cause == BY_TOOL && tool >= 0 && equipped[tool] >= 0 ? madeOf(equipped[tool]).has(GATHER) : 0);
         int64_t total = 0, most = 0; int main = -1;
         for (size_t i = 0; i < cells.size(); i++) {
-            int64_t in = dug[i] + dug[i] * int64_t(lucky) / 100; if (!in && !laid[i]) continue;
+            int64_t in = (dug[i] + dug[i] * int64_t(lucky) / 100) * (cause == BY_UNDO ? 100 : rates[RATE_BRICKS]) / 100; if (!in && !laid[i]) continue;
             if (laid[i] && cause == BY_TOOL) lastLaid = int(i);
             total += dug[i]; if (dug[i] > most) { most = dug[i]; main = int(i); }
             if (in) { if (bricksDrop && cause != BY_UNDO) shed(int(i), in, spots); else gain(int(i), in); }
@@ -419,13 +434,13 @@ struct Survival {
         if (main < 0 || cause == BY_UNDO) return;
         if (!bricksDrop) lastDug = main;
         if (cause == BY_HAND && now >= nextWear) { nextWear = now + .5; wear(WEAPON, 1); }
-        if (roll1000 < std::min<int64_t>(20, total / kBrick / 5)) { Spot from; for (auto& s : spots) if (s.material == main) from = s; findGear(main, pick, from); }  // the more comes loose, the better the odds
+        if (roll1000 < std::min<int64_t>(rates[RATE_DIGGING] * 10, total * rates[RATE_DIGGING] / (kBrick * 10))) { Spot from; for (auto& s : spots) if (s.material == main) from = s; findGear(main, pick, from); }  // the more comes loose, the better the odds
     }
     bool worksForFree(int tool, int roll100) const { return tool >= BUILD && equipped[tool] >= 0 && roll100 < madeOf(equipped[tool]).has(STUDS); }  // rich materials sometimes build for free
     // Big studs and defeated enemies sometimes come with gear, made of what was dug up last or else of something known.
     int local(int pick) const { if (lastDug >= 0) return lastDug; std::vector<int> k; for (size_t i = 0; i < known.size(); i++) if (known[i]) k.push_back(int(i)); return k.empty() ? -1 : k[size_t(pick) % k.size()]; }
-    void studsFound(int64_t gain, int roll100, int pick) { if (enabled && gain >= 1000 && gain <= 10000 && roll100 < (gain >= 10000 ? 60 : 20)) findGear(local(pick / 1000), pick); }
-    void enemyDefeated(int roll100, int pick, const Spot& from = {}) { if (enabled && roll100 < 12) findGear(local(pick / 1000), pick, from); }
+    void studsFound(int64_t gain, int roll100, int pick) { if (enabled && gain >= 1000 && gain <= 10000 && roll100 < rates[RATE_STUDS] * (gain >= 10000 ? 3 : 1)) findGear(local(pick / 1000), pick); }
+    void enemyDefeated(int roll100, int pick, const Spot& from = {}) { if (enabled && roll100 < rates[RATE_ENEMIES]) findGear(local(pick / 1000), pick, from); }
     // Finished gear made from the local material, somewhat used.
     const ItemDef* anyGear(int pick, bool chest) const {
         // There are far more weapons than armor and building tools, so first pick what it is. The player's own things come up more often.
@@ -434,26 +449,35 @@ struct Survival {
         return from->empty() ? nullptr : (*from)[(size_t)(pick / 10) % from->size()];
     }
     // What a chest gives: any material the game has, common ones more often. Returns the number of the game item, or -1.
-    int chestLoot(int pick, int roll1000) {
+    int chestLoot(int pick, int roll1000) { return hold(pick, roll1000, 50 + pick / 7 % 51); }
+    // Something new that the trader or someone else has. It isn't the player's until the game says that they have it.
+    int offer(int pick, int roll1000) { size_t n = 0; for (auto& o : waiting) n += o.offer; return n >= std::max<size_t>(6, stands.size() / 4) ? -1 : hold(pick, roll1000, 100, true); }
+    // Room for something the player finds: what is no longer on offer goes first.
+    bool dropOffer() { size_t best = waiting.size(); for (size_t i = 0; i < waiting.size(); i++) if (waiting[i].offer && waiting[i].until > 0 && (best == waiting.size() || waiting[i].until < waiting[best].until)) best = i; if (best == waiting.size()) return false; waiting.erase(waiting.begin() + long(best)); return true; }
+    bool squeeze() { return settle(waiting.back()) || (dropOffer() && settle(waiting.back())) || (vacate() && settle(waiting.back())); }
+    int askingPrice(const Owned& o) const { const ItemDef* d = def(o.def); return d ? std::max(250, (statsFor(*d, o.material).price * 3 + 25) / 50 * 50) : 250; }
+    // It isn't on offer any more. Until then it may still turn out to be sold.
+    void withdraw(int stand, double until) { for (size_t i = 0; i < waiting.size(); i++) if (waiting[i].stand == stand && waiting[i].offer) { if (until > 0) waiting[i].until = until; else waiting.erase(waiting.begin() + long(i)); return; } }
+    void expire(double now) { waiting.erase(std::remove_if(waiting.begin(), waiting.end(), [&](const Owned& o) { return o.offer && o.until > 0 && now >= o.until; }), waiting.end()); }
+    void makeRoom() { size_t n = 0; for (auto& o : waiting) n += !o.offer; if (n < 40) return; for (size_t i = 0; i < waiting.size(); i++) if (!waiting[i].offer) { waiting.erase(waiting.begin() + long(i)); return; } }  // the first was never picked up
+    int hold(int pick, int roll1000, int condition, bool offered = false) {
         if (!enabled || stands.empty() || pick < 0) return -1;
         const ItemDef* d = anyGear(pick, true); if (!d) return -1;
         double all = 0; for (auto& m : gMaterials) all += 1 / (.4 + m.price);
         double at = all * roll1000 / 1000; int kind = lastDug >= 0 && pick % 3 == 0 ? lastDug : 0; if (!(lastDug >= 0 && pick % 3 == 0)) for (size_t i = 0; i < gMaterials.size(); i++) if ((at -= 1 / (.4 + gMaterials[i].price)) < 0) { kind = int(i); break; }
-        if (waiting.size() >= 40) waiting.erase(waiting.begin());  // never picked up
-        waiting.push_back({d->id, kind, std::max(1, statsFor(*d, kind).durability * (50 + pick / 7 % 51) / 100)}); dirty = true;
-        if (!settle(waiting.back()) && !(vacate() && settle(waiting.back()))) { waiting.pop_back(); return -1; }
+        makeRoom(); waiting.push_back({d->id, kind, std::max(1, statsFor(*d, kind).durability * condition / 100)}); waiting.back().offer = offered; dirty = true;
+        if (offered ? !settle(waiting.back()) : !squeeze()) { waiting.pop_back(); return -1; }
         return waiting.back().stand;
     }
     // The player picked up what a chest gave.
     void pickedUp(int stand) {
-        for (size_t i = 0; i < waiting.size(); i++) if (waiting[i].stand == stand) { bag.push_back(waiting[i]); waiting.erase(waiting.begin() + long(i)); messages.push_back("You found a " + label(bag.back()) + "!"); discover(bag.back().material); dirty = true; return; }
+        for (size_t i = 0; i < waiting.size(); i++) if (waiting[i].stand == stand) { const bool traded = waiting[i].offer; bag.push_back(waiting[i]); bag.back().offer = false; bag.back().until = 0; waiting.erase(waiting.begin() + long(i)); messages.push_back((traded ? "You got a " : "You found a ") + label(bag.back()) + "!"); discover(bag.back().material); dirty = true; return; }
     }
     void findGear(int kind, int pick, const Spot& from = {}) {
         if (!enabled || kind < 0 || bag.size() >= 5000) return;
         if (const ItemDef* d = gearDrops && !stands.empty() ? anyGear(pick, true) : nullptr) {
-            if (waiting.size() >= 40) waiting.erase(waiting.begin());
-            waiting.push_back({d->id, kind, std::max(1, statsFor(*d, kind).durability * (40 + pick / 7 % 61) / 100)}); dirty = true;
-            if (settle(waiting.back()) || (vacate() && settle(waiting.back()))) { dropped.push_back({waiting.back().stand, from}); return; }
+            makeRoom(); waiting.push_back({d->id, kind, std::max(1, statsFor(*d, kind).durability * (40 + pick / 7 % 61) / 100)}); dirty = true;
+            if (squeeze()) { dropped.push_back({waiting.back().stand, from}); return; }
             waiting.pop_back();
         }
         const ItemDef* found = anyGear(pick, false); if (!found) return;
@@ -512,7 +536,8 @@ struct Survival {
         o << "enabled " << enabled << "\nversion 2\ntools " << toolsGiven << "\ncarried " << carried << "\n";
         for (size_t i = 0; i < cells.size(); i++) if (known[i] || cells[i]) o << "cells " << gMaterials[i].id << ' ' << cells[i] << "\n";
         for (auto& b : bag) o << "item " << b.def << ' ' << gMaterials[(size_t)b.material].id << ' ' << b.durability << ' ' << b.stand << "\n";
-        for (auto& b : waiting) o << "waiting " << b.def << ' ' << gMaterials[(size_t)b.material].id << ' ' << b.durability << ' ' << b.stand << "\n";
+        for (int i = 0; i < RATE_COUNT; i++) if (rates[i] != kRates[i].usual) o << "rate " << kRates[i].id << ' ' << rates[i] << "\n";
+        for (auto& b : waiting) if (!b.offer) o << "waiting " << b.def << ' ' << gMaterials[(size_t)b.material].id << ' ' << b.durability << ' ' << b.stand << "\n";
         o << "equipped";
         for (int e : equipped) o << ' ' << e;
         o << "\n";
@@ -522,7 +547,7 @@ struct Survival {
     void fromText(const std::string& text) {
         std::istringstream in(text);
         std::vector<int> remap; int version = 1; bool kit = true;
-        bag.clear(); waiting.clear(); loose.clear(); dropped.clear(); crumbs.assign(gMaterials.size(), 0); owed = crumbs; cells.assign(gMaterials.size(), 0); known.assign(gMaterials.size(), 0);
+        usualRates(); bag.clear(); waiting.clear(); loose.clear(); dropped.clear(); crumbs.assign(gMaterials.size(), 0); owed = crumbs; cells.assign(gMaterials.size(), 0); known.assign(gMaterials.size(), 0);
         for (int& e : equipped) e = -1;
         for (std::string line; std::getline(in, line);) {
             std::istringstream s(line);
@@ -530,6 +555,7 @@ struct Survival {
             if (key == "enabled") s >> enabled;
             else if (key == "version") s >> version;
             else if (key == "tools") s >> toolsGiven;
+            else if (key == "rate") { std::string id; int n; if (s >> id >> n) for (int i = 0; i < RATE_COUNT; i++) if (id == kRates[i].id) rates[i] = std::clamp(n, 0, kRates[i].most); }
             else if (key == "carried") { s >> carried; carried = std::clamp(carried, 0, kMaxCarried); }
             else if (key == "cells" || key == "brick") {  // "brick" is from before bricks were counted exactly, when each stood for about ten
                 std::string id; int64_t n = 0; s >> id >> n; int m = findMaterial(id); if (m < 0) continue;

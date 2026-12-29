@@ -159,6 +159,7 @@ static void tick(uint8_t* who) {
     std::vector<Item> items; std::set<std::string> people, unlocked, patterns; std::vector<int> picked; int held = -1, there = 0, mine = 0, inside = 0; int lost = 0; int request = g_request.exchange(-1);
     {
         std::lock_guard<std::mutex> l(g_lock); if (g_game.stands.empty()) return;
+        g_game.expire(seconds());
         std::unordered_map<int, std::pair<int, const sm::Owned*>> have; if (g_game.enabled) { for (auto& o : g_game.waiting) have[o.stand] = {1, &o}; for (auto& o : g_game.bag) have[o.stand] = {2, &o}; }
         for (auto& s : g_game.stands) { auto h = have.find(s.number); if (h != have.end()) if (const sm::ItemDef* d = g_game.def(h->second.second->def); d && g_game.locked(*d)) h = have.end();
             if (h == have.end()) items.push_back({s.number, 0, s.type, "", "", ""}); else { const sm::Owned& o = *h->second.second; const std::string m = g_game.modelOf(o); auto k = g_game.like.find(o.def); items.push_back({s.number, !m.empty() && k != g_game.like.end() ? h->second.first : 0, s.type, g_game.label(o), k != g_game.like.end() ? k->second : "", m}); } }
@@ -255,6 +256,7 @@ bool toolsActive() { return g_on && g_tools; }
 bool flyingActive() { return g_on && g_flying; }
 
 #include "pickups.h"
+#include "trades.h"
 
 // --- What the mod is in front of --------------------------------------------------------------------------------------------------
 // The game does this once each time the world moves on, before its characters do.
@@ -298,7 +300,7 @@ static uint8_t* hkLoot(uint8_t* list, uintptr_t b, uintptr_t c, uintptr_t d) {
     const std::string name = theirs ? std::string((const char*)theirs + 0x10, strnlen((const char*)theirs + 0x10, 32)) : ""; std::string type, label, like, model;
     {
         std::lock_guard<std::mutex> l(g_lock); bool gear = false; for (auto& x : g_game.defs) gear = gear || (x.game && x.source == name);
-        if (theirs && !gear && rand() % 100 >= 45) return theirs;
+        const int odds = g_game.rates[sm::RATE_CHESTS]; if (theirs && (!odds || (!gear && rand() % 100 >= odds))) return theirs;
         const int n = g_game.chestLoot(rand(), rand() % 1000); if (n < 0) return theirs;
         const sm::Stand* s = g_game.standOf(n); type = s->type; const sm::Owned& o = g_game.waiting.back(); label = g_game.label(o); like = g_game.like[o.def]; model = g_game.modelOf(o);
     }
@@ -364,6 +366,8 @@ static int64_t hkRead(uint8_t* file, uint8_t* to, uintptr_t most) {
 }
 
 bool active() { return g_on; }
+bool traderSells() { return g_on && trades::g_trader; }
+bool friendsTrade() { return g_on && trades::g_friends; }
 void hold(int stand) { g_request = stand; }
 // The game's character editor looks for an icon by its name, on sheets that it has a fixed list of. The mod's names are on the mod's
 // own sheets. One function gets the sheet's file, the other a sheet that is loaded.
@@ -391,7 +395,7 @@ void install(bool backpack) {
     AddVectoredExceptionHandler(0, onError);
     g_on = patch::put(g_base, {{0xA22FE0, {0x48, 0x8B, 0xC4, 0x55, 0x48, 0x8D, 0x68, 0xA1, 0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00}, (void*)hkFrame, (void**)&g_frame}, {0xB7EF49, frame, (void*)hkTake, (void**)&g_take}, {0x1390840, frame, (void*)hkLoot, (void**)&g_loot},
         {0x1A2940, {0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x53, 0x55, 0x56, 0x41, 0x54}, (void*)hkFind, (void**)&g_find}, {0x1AE900, {0x40, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x28, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkRead, (void**)&g_read}}, "backpack");
-    if (g_on) { installTools(test); drops::install(test); }
+    if (g_on) { installTools(test); drops::install(test); trades::install(test); }
     if (g_on && !g_icons.empty()) patch::put(g_base, {{0x52A5F0, {0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x70}, (void*)hkIcon, (void**)&g_icon}, {0x52A3F0, {0x40, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x49, 0x8B, 0xF0, 0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xD9}, (void*)hkSprite, (void**)&g_sprite}}, "icon");
 }
 }  // namespace native

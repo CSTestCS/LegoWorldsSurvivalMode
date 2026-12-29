@@ -321,6 +321,7 @@ static void drawMenu() {
             }
             ImGui::SameLine(0, 20); ImGui::TextDisabled("Break terrain to find more");
             ImGui::TextDisabled("%s", sm::effectText(material).c_str());
+            ImGui::TextDisabled("The trader sells finished gear for studs. Some characters give it for an item they ask for.");
             static char wanted[40]; static int kind = 0; ImGui::SetNextItemWidth(165); ImGui::InputTextWithHint("##item", "Search items", wanted, sizeof wanted);
             const char* const kinds[] = {"Everything", "Armor", "Weapons", "Building tools", "My own"}; for (int k = 0; k < 5; k++) { ImGui::SameLine(0, k ? 8 : 16); ImGui::RadioButton(kinds[k], &kind, k); }
             std::vector<size_t> list;
@@ -336,15 +337,11 @@ static void drawMenu() {
                 ImGui::Text("%s %s", material.name.c_str(), d.name.c_str());
                 ImGui::TextDisabled("%s", statText(d, mat).c_str());
                 ImGui::EndGroup();
-                ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 325));
-                int cost = sm::statsFor(d, mat).price, bricks = sm::statsFor(d, mat).bricks;
+                ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 200));
+                const int bricks = sm::statsFor(d, mat).bricks;
                 char make[40]; snprintf(make, sizeof make, "Make (%d bricks)", bricks);
                 ImGui::BeginDisabled(!g_game.known[size_t(mat)] || g_game.bricks(mat) < bricks);
                 if (ImGui::Button(make, {180, 0})) g_game.craft(d, mat);
-                ImGui::EndDisabled(); ImGui::SameLine();
-                ImGui::BeginDisabled(!g_game.known[size_t(mat)] || g_studs < cost);
-                char label[40]; snprintf(label, sizeof label, "Buy (%d)", cost);
-                if (ImGui::Button(label, {120, 0}) && spendStuds(cost)) g_game.add(d, mat);
                 ImGui::EndDisabled();
                 ImGui::PopID();
                 ImGui::Separator();
@@ -357,10 +354,21 @@ static void drawMenu() {
             ImGui::Text("In your hands: %s", now < 0 ? "no building tool" : sm::kSlotNames[now]); ImGui::Spacing();
             for (int slot = sm::BUILD; slot < sm::SLOT_COUNT; slot++) {
                 const int i = g_game.equipped[slot]; ImGui::TextDisabled("%s", sm::kSlotNames[slot]); ImGui::SameLine(170);
-                if (i < 0) ImGui::TextUnformatted("none. Make or buy one in the Workshop"); else ImGui::Text("%s, %d uses left", g_game.label(g_game.bag[size_t(i)]).c_str(), g_game.bag[size_t(i)].durability);
+                if (i < 0) ImGui::TextUnformatted("none. Make one in the Workshop"); else ImGui::Text("%s, %d uses left", g_game.label(g_game.bag[size_t(i)]).c_str(), g_game.bag[size_t(i)].durability);
             }
             ImGui::Spacing();
             ImGui::TextWrapped("Building, painting and raising land use up bricks of the material you put down. Whatever breaks terrain makes its bricks drop there for you to pick up: tools, spades, pickaxes, pneumatic hammers, explosions and vehicles. The Discovery Tool only places what you picked up with it, %d things at most. What you take out of your backpack is always yours to use.", sm::Survival::kMaxCarried);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Loot")) {
+            ImGui::TextDisabled("Ctrl+click a slider to type a number."); ImGui::Spacing();
+            for (int i = 0; i < sm::RATE_COUNT; i++) {
+                const sm::RateInfo& r = sm::kRates[i]; ImGui::PushID(i); ImGui::TextUnformatted(r.name); ImGui::SetNextItemWidth(320);
+                if (ImGui::SliderInt("##rate", &g_game.rates[i], 0, r.most, i == sm::RATE_TRADER ? "%d" : "%d%%", ImGuiSliderFlags_AlwaysClamp | (r.most > 100 ? ImGuiSliderFlags_Logarithmic : 0))) g_game.dirty = true;
+                ImGui::SameLine(); ImGui::BeginDisabled(g_game.rates[i] == r.usual); if (ImGui::SmallButton("Reset")) { g_game.rates[i] = r.usual; g_game.dirty = true; } ImGui::EndDisabled();
+                ImGui::SameLine(); ImGui::PushTextWrapPos(); ImGui::TextDisabled("%s", r.what); ImGui::PopTextWrapPos(); ImGui::PopID();
+            }
+            ImGui::Spacing(); if (ImGui::Button("Reset all")) { g_game.usualRates(); g_game.dirty = true; }
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Status")) {
@@ -368,13 +376,14 @@ static void drawMenu() {
                 ImGui::PushTextWrapPos(); ImGui::TextColored(ok ? ImVec4(.4f, .9f, .4f, 1) : ImVec4(1, .7f, .2f, 1), "%s: %s", what, ok ? yes : no); ImGui::PopTextWrapPos();
             };
             row("Health code", g_hooks[0].active, "found", "not found in this game version, so armor and weapons do nothing");
-            row("Stud code", g_hooks[1].active, "found", "not found in this game version, so the workshop can't charge you");
+            row("Stud code", g_hooks[1].active, "found", "not found in this game version, so repairs can't cost studs");
             row("Terrain code", terrain::active(), "found", "not found in this game version, so bricks can't be collected or used up");
             row("Your character", native::hasPlayer() || g_playerSeen, "found", "not in a world yet");
             row("Stud counter", g_studsObject != 0, "recognised", "not recognised yet, pick up a few studs");
             row("Backpack code", native::active(), "found", "not found in this game version, so weapons and armor only work from this menu");
             if (native::hasPlayer()) { row("Bricks", g_game.bricksDrop, "drop where you dig", "go straight to you, because their model isn't there. Press Install in Survival Forge"); row("Found gear", g_game.gearDrops, "drops on the ground", "goes straight to you"); }
             char places[64]; snprintf(places, sizeof places, "room for %zu in the backpack, %zu in use", g_game.stands.size(), size_t(std::count_if(g_game.bag.begin(), g_game.bag.end(), [](const sm::Owned& o) { return o.stand >= 0; }))); row("Items", !g_game.stands.empty(), places, "not added yet. Press Install in Survival Forge again");
+            row("Trader", native::traderSells(), "sells gear", "sells only the game's own things, because this game version is different"); row("Characters", native::friendsTrade(), "trade gear", "trade only the game's own things, because this game version is different");
             row("Item models", scene::armorSeen(), "loaded", "none seen yet. Take something out of your backpack");
             if (g_care) ImGui::TextWrapped("The game crashed while starting, so %s. \"Install again\" in Survival Forge turns everything on again.", crash::kCare[g_care]);
             row("Materials", !sm::gBiomes.empty(), "read from your game", "the built-in list is used. Press Install in Survival Forge again to read your game's own");

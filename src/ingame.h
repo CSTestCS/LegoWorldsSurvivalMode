@@ -36,7 +36,7 @@ void install(bool backpack);                                        // once, bef
 bool active();                                                      // the game's own backpack and chests are connected
 int tool();                                                          // the building tool in the player's hands: a sm::Slot, or -1
 int usedTool();                                                      // the one last used: the ground changes a little later
-bool toolsActive(); bool flyingActive(); bool hasPlayer();
+bool toolsActive(); bool flyingActive(); bool hasPlayer(); bool traderSells(); bool friendsTrade();
 int isPlayers(const void* health, sm::Spot* where = nullptr);        // where: gets the place of whoever it is. 1: that health is the player's, 0: someone else's, -1: not known. g_lock not held
 void hold(int stand);                                               // takes an item out of the backpack, or puts it away
 }

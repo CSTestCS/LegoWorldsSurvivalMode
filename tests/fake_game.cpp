@@ -14,6 +14,7 @@
 #include "../src/rules.h"
 #include "fake_tools.h"
 #include "fake_pickups.h"
+#include "fake_trades.h"
 #include "fake_overlay.h"
 
 static char bigData[0x2C00000];  // makes the published pointer offsets land inside this program
@@ -52,7 +53,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x3B\xDF", 2)) memcpy(p + i, "\x39\xFB", 2);
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x48\x89\x7B\x30\x48\x89\x7B\x28", 8)) memcpy(p + i, "\x48\x89\x7B\x28\x48\x89\x7B\x30", 8);
     }
-    fake::build(); fake::buildItems(); fake::buildPickups(); fake::buildTools(); if (unknownVersion) { fake::image[0x1161D10 + 5] ^= 1; fake::image[0x1390840 + 12] ^= 1; }
+    fake::build(); fake::buildItems(); fake::buildPickups(); fake::buildTrades(); fake::buildTools(); if (unknownVersion) { fake::image[0x1161D10 + 5] ^= 1; fake::image[0x1390840 + 12] ^= 1; }
     if (!ownWay) fake::image[0xA9670 + 10] ^= 1;
     uint8_t* before = (uint8_t*)malloc(0x1200000); memcpy(before, fake::image, 0x1200000);
     // What Forge leaves in the SurvivalMode folder: a new shape for the helmet.
@@ -349,11 +350,24 @@ int main(int argc, char** argv) {
         CHECK(!badCalls); stand(start[0], start[1], start[2]);
     }
     if (chests) {
+        // The trader has gear in three places, for its price. What is bought is the player's, and the rest goes when the trader does.
+        {
+            using namespace fake; auto t = std::make_unique<Trader>(); auto items = [&] { frame(130); const std::string s = sm::readFile("SurvivalMode/save.txt"); int n = 0; for (size_t at = 0; (at = s.find("\nitem ", at)) != s.npos; at++) n++; return n; }; const int had = items();
+            at<void (*)(Trader*)>(0xC4BB10)(t.get()); int gear = 0; for (int i = 0; i < 6; i++) { Ware& w = t->wares[i]; if (!w.type()) { CHECK(i == 0); continue; } const std::string n = w.type()->b + 0x10; if (n == "Apple") { CHECK(w.price() == 7 && i < 3); continue; } gear++; CHECK(i >= 3 && n.find("LWSM_place_") == 0 && w.price() >= 250 && w.picture() == n && visible(n.c_str()) && !label(n.c_str()).empty() && !have(n.c_str()) && of<int>(w.b, 0xB8) == 1); printf("%s for %d\n", label(n.c_str()).c_str(), w.price()); }
+            CHECK(gear == 3); wait(60, [] { return false; }); CHECK(items() == had && sm::readFile("SurvivalMode/save.txt").find("waiting") == std::string::npos);
+            const std::string bought = t->wares[4].type()->b + 0x10, left = t->wares[5].type()->b + 0x10; CHECK(buy(t->wares[4]) && !buy(t->wares[4])); wait(60, [] { return false; }); CHECK(items() == had + 1 && have(bought.c_str()) >= 2 && owned[bought].package == -1);
+            at<void (*)(Trader*)>(0xC4A1D0)(t.get()); CHECK(!t->open); wait(60, [] { return false; }); CHECK(have(bought.c_str()) >= 2 && !have(left.c_str()));
+            // Characters give gear for what they ask for, more often than not. The list that all of them share stays as it is.
+            int with = 0; std::string given; std::vector<std::unique_ptr<Wish>> all; for (int i = 0; i < 40; i++) { all.push_back(std::make_unique<Wish>()); CHECK(at<float (*)(Wish*)>(0x15167D0)(all.back().get()) == .5f); const std::string g = gives(all.back().get()); CHECK(g == "Apple" || g.find("LWSM_place_") == 0); if (g != "Apple") { with++; given = g; } }
+            printf("%d of 40 characters give gear\n", with); CHECK(with > 5 && with <= 15 && of<Wanted*>(group->b, 0xB0)->next->type == typeNamed("Apple"));
+            for (auto& w : all) if (gives(w.get()) == given) { void* nobody[4] = {}; collect(&owned, typeNamed(given), nobody, 0); }
+            for (auto& w : all) { CHECK(at<uintptr_t (*)(Wish*)>(0x15161B0)(w.get()) == uintptr_t(w.get())); CHECK(gives(w.get()).empty() || gives(w.get()) == "Apple"); } wait(60, [] { return false; }); CHECK(items() == had + 2 && have(given.c_str()) >= 2); CHECK(!badCalls);
+        }
         // Chests: gear among other things, never what belongs to someone who hasn't been unlocked.
         auto openAll = [&](const char* want) { std::string last; bool apple = false; for (int i = 0; i < 400; i++) { const std::string n = fake::open(), l = fake::label(n.c_str()); apple = apple || n == "Apple"; CHECK(n != "LWSM_place_008" && n != "LWSM_place_004"); if (l.size() > strlen(want) && l.find(want) == l.size() - strlen(want)) last = n; } CHECK(apple); return last; };
         auto swords = [&] { frame(130); const std::string t = sm::readFile("SurvivalMode/save.txt"); int n = 0; for (size_t at = 0; (at = t.find("\nitem custom_sword", at)) != t.npos; at++) n++; return n; };
-        CHECK(openAll(" Secret").empty()); std::string got = openAll(" Sword"); CHECK(!got.empty() && fake::visible(got.c_str())); wait(60, [] { return false; }); CHECK(!fake::have(got.c_str()));  // seen in the chest, not picked up yet
-        fake::owned[got] = {got.c_str(), 3}; wait(60, [] { return false; }); CHECK(swords() == 2 && fake::have(got.c_str()) && fake::likeSword(got.c_str()));
+        const int were = swords(); CHECK(openAll(" Secret").empty()); std::string got = openAll(" Sword"); CHECK(!got.empty() && fake::visible(got.c_str())); wait(60, [] { return false; }); CHECK(!fake::have(got.c_str()));  // seen in the chest, not picked up yet
+        fake::owned[got] = {got.c_str(), 3}; wait(60, [] { return false; }); CHECK(swords() == were + 1 && fake::have(got.c_str()) && fake::likeSword(got.c_str()));
         fake::people["LWSM_kai"].state = 2; wait(60, [] { return false; }); CHECK(!openAll(" Secret").empty()); fake::chest = "Sword"; CHECK(fake::open() != ""); fake::chest = "";
         fake::first = nullptr; memset(fake::bag, 0, sizeof fake::bag); fake::pick(got.c_str()); CHECK(fake::inHand() == got);
         // A model of a place shows what is in hand, and a picture what is in its place: the player's wooden sword, then the one from the chest.

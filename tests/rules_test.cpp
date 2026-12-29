@@ -146,6 +146,19 @@ int main() {
         const int64_t had = t.cells[1]; t.cells[1] = 0; t.crumbs[1] = 0; change(BY_HAND, 120, 0); change(BY_UNDO, 0, 120); CHECK(t.cells[1] == 0); for (auto& l : t.loose) t.collected(1, l.cells);
         CHECK(t.cells[1] == 0); t.collected(1, 24); CHECK(t.cells[1] == 24 && had > 0);
     }
+    {   // Loot rates: the player's choice, kept in the save, back to normal in a new one.
+        Survival t; t.setEnabled(true); t.gain(1, 12); auto found = [&](int roll) { const size_t n = t.bag.size(); t.enemyDefeated(roll, 0); return t.bag.size() > n; }; CHECK(found(11) && !found(12)); t.rates[RATE_ENEMIES] = 100; CHECK(found(99)); t.rates[RATE_ENEMIES] = 0; CHECK(!found(0));
+        const std::vector<int> none(gMaterials.size()); auto dig = [&](Cause c, int n) { auto a = none; a[1] = n; const int64_t had = t.cells[1]; t.terrainChanged(c, a, none, -1, -1, 1, 999, 0); return t.cells[1] - had; };
+        CHECK(dig(BY_FORCE, 120) == 120); t.rates[RATE_BRICKS] = 250; CHECK(dig(BY_FORCE, 120) == 300 && dig(BY_UNDO, 120) == 120); t.rates[RATE_BRICKS] = 0; CHECK(dig(BY_FORCE, 120) == 0);
+        CHECK(t.onStuds(1000, 1100) == 1100); t.rates[RATE_WORTH] = 300; CHECK(t.onStuds(1000, 1100) == 1300); t.rates[RATE_WORTH] = 0; CHECK(t.onStuds(1000, 1100) == 1000);
+        t.rates[RATE_TRADER] = 5; Survival u; u.fromText(t.toText()); for (int i = 0; i < RATE_COUNT; i++) CHECK(u.rates[i] == t.rates[i]); u.fromText("rate enemies 900\nrate nothing 4\nrate bricks -3\nrate trader\n"); CHECK(u.rates[RATE_ENEMIES] == 100 && u.rates[RATE_BRICKS] == 0 && u.rates[RATE_TRADER] == kRates[RATE_TRADER].usual && u.rates[RATE_STUDS] == kRates[RATE_STUDS].usual);
+    }
+    {   // On offer: never at the cost of what the player has, never in the save, and gone a while after whoever had it.
+        Survival t; t.setEnabled(true); t.defs.push_back(gear("axe", "Axe", WEAPON, 40, 50, 300)); t.places(standinsFromText(places(8, {"axe"}))); for (int i = 0; i < 6; i++) t.add(*t.def("axe"), 0);
+        const int a = t.offer(3, 100), b = t.offer(5, 900); CHECK(a > 0 && b > 0 && a != b && t.offer(7, 10) < 0 && t.waiting[0].durability == statsFor(*t.def("axe"), t.waiting[0].material).durability); for (auto& o : t.bag) if (o.def == "axe") CHECK(o.stand > 0);
+        CHECK(t.toText().find("waiting") == std::string::npos && t.askingPrice(t.waiting[0]) >= 250); const size_t had = t.bag.size(); t.pickedUp(a); CHECK(t.bag.size() == had + 1 && !t.bag.back().offer && std::any_of(t.messages.begin(), t.messages.end(), [](auto& m) { return m.find("You got a ") == 0; }));
+        t.withdraw(b, 50); t.expire(49); CHECK(t.waiting.size() == 1); t.expire(50); CHECK(t.waiting.empty()); const int c = t.offer(1, 1); t.withdraw(c, 90); CHECK(t.chestLoot(4, 4) == c && t.waiting.size() == 1 && !t.waiting[0].offer);  // a chest may use the place of what is no longer on offer
+    }
     CHECK(safeId("../My  Hat!! ") == "my_hat"); CHECK(safeId("®®").empty());
     printf(failed ? "%d FAILED\n" : "rules: all passed\n", failed);
     return failed != 0;
