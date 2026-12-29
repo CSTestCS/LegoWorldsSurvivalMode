@@ -9,7 +9,7 @@
 namespace gsc {
 typedef std::vector<uint8_t> Bytes;
 struct V3 { float x = 0, y = 0, z = 0; };
-struct Vert { V3 p, n; float u = 0, v = 0; };
+struct Vert { V3 p, n; float u = 0, v = 0; uint8_t c[4] = {255, 255, 255, 255}; };
 struct Mesh { std::vector<Vert> verts; std::vector<uint32_t> idx; };  // game space: characters face -Z, v runs downwards
 struct Attr { uint8_t use, type, offset; };                          // use 0 position, 1 normal, 2 color, 3 tangent, 5 uv
 struct Stream { std::vector<Attr> attrs; int stride = 0; };
@@ -163,20 +163,23 @@ public:
 };
 
 struct Textures {  // an .NXG_TEXTURES file
-    Bytes d; struct Tex { size_t id, dds; tex::Dds info; bool shared; }; std::vector<Tex> list;
+    Bytes d; struct Tex {
+        size_t id, dds; tex::Dds info; bool shared; std::string name; int kind;  // kind 0: a color picture, 1: bumps, 12: shine
+        bool color() const { if (shared || kind) return false; for (const char* k : {"_brdf.", "_glow.", "_normal.", "_norm.", "_nrm.", "_spec.", "_ao.", "/alpha.", "\\alpha."}) if (name.find(k) != name.npos) return false; return true; }
+    }; std::vector<Tex> list;
     explicit Textures(Bytes b) : d(std::move(b)) {
         auto u32 = [&](size_t p) { if (p + 4 > d.size()) throw Bad("texture file is cut short"); return uint32_t(d[p]) << 24 | d[p + 1] << 16 | d[p + 2] << 8 | d[p + 3]; };
         static const char tag[] = ".CC4TSXT", rot[] = "ROTV"; auto it = std::search(d.begin(), d.end(), tag, tag + 8);
         it = std::search(it, d.end(), rot, rot + 4); if (it == d.end()) throw Bad("unexpected texture file");
-        size_t p = size_t(it - d.begin()) + 4; uint32_t n = u32(p); p += 4; if (!n || n > 64) throw Bad("unexpected texture file");
+        size_t p = size_t(it - d.begin()) + 4; uint32_t n = u32(p); p += 4; if (!n || n > 1024) throw Bad("unexpected texture file");
         for (uint32_t i = 0; i < n; i++) {
             u32(p + 24); size_t len = size_t(d[p + 19]) << 8 | d[p + 20]; if (p + 30 + len > d.size()) throw Bad("texture file is cut short");
             std::string name(d.begin() + long(p + 21), d.begin() + long(p + 21 + len)); for (char& c : name) c = char(tolower(c));
-            list.push_back({p, 0, {}, name.find("forced") != name.npos}); p += 21 + len + 9;
+            list.push_back({p, 0, {}, name.find("forced") != name.npos, name, d[p + 21 + len]}); p += 21 + len + 9;
         }
-        for (Tex& t : list) { t.dds = p; if (!tex::describe(d.data() + p, d.size() - p, t.info)) throw Bad("unexpected texture format"); p += t.info.size; }
+        for (Tex& t : list) { t.dds = p; if (p >= d.size() || !tex::describe(d.data() + p, d.size() - p, t.info)) { list.resize(size_t(&t - list.data())); break; } p += t.info.size; }
     }
-    int main() const { for (size_t i = 0; i < list.size(); i++) if (!list[i].shared) return int(i); throw Bad("this model has no texture of its own"); }
+    int main() const { for (size_t i = 0; i < list.size(); i++) if (list[i].color()) return int(i); for (size_t i = 0; i < list.size(); i++) if (!list[i].shared) return int(i); throw Bad("this model has no texture of its own"); }
     // Swaps the model's own texture and gives it a new ID: the game keeps textures by ID, so two models must not share one.
     Bytes withTexture(const Bytes& dds, const uint8_t id[16], Bytes& model) const {
         const Tex& t = list[size_t(main())]; Bytes o = d; Bytes old(d.begin() + long(t.id), d.begin() + long(t.id) + 16);

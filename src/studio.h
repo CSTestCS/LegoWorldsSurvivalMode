@@ -5,6 +5,7 @@
 #include <mutex>
 #include "body.h"
 #include "content.h"
+#include "shape.h"
 #include "stb_image.h"
 #include "ufbx.h"
 
@@ -25,7 +26,7 @@ inline Mat rotate(int axis, float deg) { float a = deg * 3.14159265f / 180, c = 
 inline Vec apply(const Mat& m, Vec p) { return {p.x * m.m[0][0] + p.y * m.m[1][0] + p.z * m.m[2][0] + m.m[3][0], p.x * m.m[0][1] + p.y * m.m[1][1] + p.z * m.m[2][1] + m.m[3][1], p.x * m.m[0][2] + p.y * m.m[1][2] + p.z * m.m[2][2] + m.m[3][2]}; }
 inline Vec turn(const Mat& m, Vec n) { return norm(apply(m, n) - apply(m, {})); }
 
-struct Vertex { Vec p, n; float u = 0, v = 0; };
+struct Vertex { Vec p, n; float u = 0, v = 0; uint8_t c[4] = {255, 255, 255, 255}; };  // c: color painted on the corners
 typedef std::vector<Vertex> Mesh;  // plain triangles
 inline void tri(Mesh& m, Vec a, Vec b, Vec c) { Vec n = norm(cross(b - a, c - a)); m.push_back({a, n}); m.push_back({b, n}); m.push_back({c, n}); }
 inline void prism(Mesh& m, Vec c, Vec half, float topX = 1) {  // box whose top can be narrower; every face shows the whole texture
@@ -136,12 +137,22 @@ inline gsc::Mesh pieceMesh(const Mesh& m, const sm::ItemDef& d, const Hang& h) {
     return toGame(half, place, locator(h.locator));
 }
 
+}  // namespace studio
+#include "wardrobe.h"
+
+namespace studio {
 // --- The player's folder and the game's files ----------------------------------------------------------------------------------
 struct World {
     content::Files files; content::Catalog catalog; std::vector<sm::Material> materials = sm::defaultMaterials(); std::vector<std::string> biomes;
     std::map<std::string, int> materialPictures;                // file -> material, for the icons in the paint and build menus
     std::vector<body::Piece> body; std::vector<std::string> notes;
+    std::map<std::string, Mesh> bones;                          // the skeleton shapes of the body, per part
+    std::unique_ptr<content::ModelFinder> finder;
+    std::vector<content::Shade> colors, shades;                 // colors the game has a name for, and the ones its parts are tinted with
+    std::vector<sm::ItemDef> gear; std::map<std::string, content::ModelFile> gearModels; int gearWithout = 0;
 };
+// The model of one of the game's weapons or tools, ready to be colored.
+inline void gearShape(const World& w, const std::string& id, Mesh& mesh, tex::Image& sheet) { auto it = w.gearModels.find(id); if (it == w.gearModels.end()) throw content::Problem("this item isn't in the game files"); merge(readModel(w.files, it->second), mesh, sheet); }
 typedef std::function<void(const std::string&)> Progress;
 
 // --- The game's materials: names, colors, and which biomes they are found in ------------------------------------------------
@@ -207,21 +218,56 @@ inline void readMaterials(World& w, const Progress& say) {
 }
 inline void readBody(World& w) {
     std::string why = "it isn't in the game files";
-    for (auto& f : w.files.names) if (content::ends(f, "\\SUPER_MINIFIG_DX11.GHG")) try { w.body = body::read(w.files.read(f)); return; } catch (std::exception& e) { why = e.what(); }
+    for (auto& f : w.files.names) if (content::ends(f, "\\SUPER_MINIFIG_DX11.GHG")) try {
+        content::Bytes b = w.files.read(f); w.body = body::read(b);
+        static const std::pair<const char*, const char*> bones[] = {{"BODY", "Body Front"}, {"LEFTARM", "Left Arm"}, {"RIGHTARM", "Right Arm"}, {"LEFTHAND", "Left Hand"}, {"RIGHTHAND", "Right Hand"}, {"HIPS", "Hips"}, {"LEFTLEG", "Left Leg"}, {"RIGHTLEG", "Right Leg"}};
+        try {
+            shape::File s(b); for (auto& o : s.objects()) for (auto& k : bones) if (content::upper(o) == std::string(k.first) + "_SKELETON_MESH" && !w.bones.count(k.second)) {
+                Mesh m; for (auto& p : s.pieces(o)) { Mesh x = toMesh(p.mesh); bool shadow = true; for (auto& v : x) shadow = shadow && v.u == 0 && v.v == 0 && v.c[0] == 255; if (!shadow || m.empty()) m.insert(m.end(), x.begin(), x.end()); }
+                Vec lo, hi; bounds(m, lo, hi); if (!strcmp(k.second, "Hips") && hi.y < .9f) for (auto& v : m) v.p.y += .1131f / kUnit;
+                w.bones[k.second] = m;
+            }
+        } catch (std::exception&) {}
+        return;
+    } catch (std::exception& e) { why = e.what(); }
     w.notes.push_back("The previews use a simple figure, because the game's own character model couldn't be read: " + why);
+}
+// The colors the game has: its named plastic colors, and every tint its own characters use.
+inline void readColors(World& w) {
+    for (auto& f : w.files.names) {
+        if (f.find("\\LEGO_COLOUR") == f.npos || !content::ends(f, "_DX11.TEX")) continue;
+        std::string n = content::stem(f); n.resize(n.size() - 5); if (content::ends(n, "_BRDF") || content::ends(n, "_NRM") || content::ends(n, "_NORMAL")) continue;
+        for (const char* k : {"LEGO_", "SOLID_", "MINIFIG_", "PLAIN_"}) if (!n.compare(0, strlen(k), k)) n.erase(0, strlen(k));
+        content::Shade c; c.name = content::GameItems::nice(n); try { if (!averageColor(picture(w.files, f), c.rgb)) continue; } catch (std::exception&) { continue; }
+        bool have = false; for (auto& o : w.colors) have = have || o.name == c.name; if (!have) w.colors.push_back(c);
+    }
+    auto apart = [](const float* a, const float* b) { float d = 0; for (int k = 0; k < 3; k++) d += (a[k] - b[k]) * (a[k] - b[k]); return d; };
+    for (auto s : w.catalog.shades) {
+        float least = .0012f; for (auto& c : w.colors) if (float d = apart(c.rgb, s.rgb); d < least) { least = d; s.name = c.name; }
+        for (auto& m : w.materials) if (!content::upper(m.id).compare(0, 9, "LEGOBRICK")) if (float d = apart(m.rgb, s.rgb); d < least) { least = d; s.name = m.name; }
+        w.shades.push_back(s);
+    }
 }
 inline std::shared_ptr<World> openWorld(const fs::path& game, const Progress& say) {
     auto w = std::make_shared<World>(); w->files.open(game, [&](const std::string& n) { say("Reading " + n); });
     if (!w->files.has(content::Catalog::kMainXml)) throw content::Problem(w->files.skipped.empty() ? "The game's files (GAME.DAT and so on) weren't found in this folder." : "The game's files couldn't be read. " + w->files.skipped[0]);
     w->catalog.load(w->files, [&](const std::string& n) { say("Reading " + n); });
-    readBody(*w); readMaterials(*w, say); return w;
+    readBody(*w); readMaterials(*w, say); say("Reading colors, weapons and tools"); readColors(*w);
+    w->finder = std::make_unique<content::ModelFinder>(w->files); w->gear = gearOf(w->catalog, *w->finder, &w->gearModels, &w->gearWithout);
+    if (w->gear.empty()) w->notes.push_back(w->files.has("CHARS\\ITEMS.TXT") ? "None of the game's weapons could be read, so only the mod's own are offered." : "The game's list of weapons (Items.txt) wasn't found, so only the mod's own are offered.");
+    return w;
 }
 inline fs::path modDir(const fs::path& game) { return game / "SurvivalMode"; }
 inline std::string idOf(const fs::path& p) { auto u = p.stem().u8string(); return std::string(u.begin(), u.end()); }
 inline std::vector<std::string> idsIn(const fs::path& dir) { std::vector<std::string> v; std::error_code ec; for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) if (it->path().extension() == ".txt" && sm::safeId(idOf(it->path())) == idOf(it->path())) v.push_back(idOf(it->path())); std::sort(v.begin(), v.end()); return v; }
 inline std::vector<content::NewCharacter> loadCharacters(const fs::path& game) { std::vector<content::NewCharacter> v; for (auto& id : idsIn(modDir(game) / "characters")) v.push_back(content::characterFromText(id, sm::readFile(modDir(game) / "characters" / (id + ".txt")))); return v; }
 inline std::vector<content::NewPart> loadParts(const fs::path& game) { std::vector<content::NewPart> v; for (auto& id : idsIn(modDir(game) / "parts")) v.push_back(content::partFromText(id, sm::readFile(modDir(game) / "parts" / (id + ".txt")))); return v; }
-inline std::vector<sm::ItemDef> allItems(const fs::path& game) { auto v = sm::builtinItems(); for (auto& d : sm::loadItems(modDir(game) / "items")) v.push_back(d); return v; }
+inline fs::path gearDir(const fs::path& game) { return modDir(game) / "gear"; }
+inline std::vector<sm::ItemDef> loadGear(const fs::path& game, const World& w) {  // with the numbers the player changed
+    auto v = w.gear; for (auto& d : v) { std::string t = sm::readFile(gearDir(game) / (d.id + ".txt")); if (t.empty()) continue; sm::ItemDef m = sm::gearDef(d.id, t); d.power = m.power; d.durability = m.durability; d.price = m.price; d.materialTint = m.materialTint; d.dig = m.dig; }
+    return v;
+}
+inline std::vector<sm::ItemDef> allItems(const fs::path& game, const World* w) { auto v = sm::builtinItems(); if (w) sm::addGear(v, loadGear(game, *w)); for (auto& d : sm::loadItems(modDir(game) / "items")) v.push_back(d); return v; }
 
 inline void copyOutfit(const content::Catalog& c, const std::string& from, content::NewCharacter& n) { n.parts.clear(); for (auto& p : c.outfit(from)) n.parts[p.first] = {p.second}; if (auto* q = c.find(from)) { n.moves = n.voice = q->id; n.weapon = ""; } }
 inline content::NewCharacter survivor(const content::Catalog& c) {
@@ -231,9 +277,13 @@ inline content::NewCharacter survivor(const content::Catalog& c) {
 }
 
 // The pictures of the game's own menus, so the in-game mod can tell which tool is out.
-inline void writePictures(const World& w, const fs::path& game, const Progress& say) {
-    std::string stamp = "# 3"; std::error_code ec; std::vector<std::string> sizes; for (fs::directory_iterator it(game, ec), end; !ec && it != end; it.increment(ec)) { std::string n = content::upper(content::Files::name8(it->path())); std::error_code e2; if (content::ends(n, ".DAT") && !content::Files::isOurs(it->path())) sizes.push_back(n + ":" + std::to_string(it->file_size(e2))); }
+inline std::string stampOf(const fs::path& game, const char* version) {  // changes when the game's files do
+    std::string stamp = version; std::error_code ec; std::vector<std::string> sizes; for (fs::directory_iterator it(game, ec), end; !ec && it != end; it.increment(ec)) { std::string n = content::upper(content::Files::name8(it->path())); std::error_code e2; if (content::ends(n, ".DAT") && !content::Files::isOurs(it->path())) sizes.push_back(n + ":" + std::to_string(it->file_size(e2))); }
     std::sort(sizes.begin(), sizes.end()); for (auto& s : sizes) stamp += " " + s;
+    return stamp;
+}
+inline void writePictures(const World& w, const fs::path& game, const Progress& say) {
+    std::string stamp = stampOf(game, "# 3");
     std::string old = sm::readFile(modDir(game) / "pictures.txt"); if (old.compare(0, stamp.size() + 1, stamp + "\n") == 0) return;
     std::string o = stamp + "\n"; int n = 0;
     for (auto& f : w.files.names) {
@@ -251,7 +301,24 @@ inline void writePictures(const World& w, const fs::path& game, const Progress& 
 
 // A weapon in a character's hand is "item:<item>|<material>". This names the model built for it.
 inline std::string heldId(const std::string& k) { uint32_t h = 2166136261u; for (uint8_t c : k) h = (h ^ c) * 16777619u; char b[12]; snprintf(b, sizeof b, "_%08x", h); return sm::safeId(k.substr(0, k.find('|'))).substr(0, 28) + b; }
+// A part of the player's own in the color, size and place that one character has it.
+inline std::string wornId(const std::string& id, const content::Choice& c) { content::NewCharacter n; n.parts["x"] = c; n.parts["x"].key = id; return heldId(id + "|" + content::toText(n)); }
 struct Report { std::vector<std::string> notes; size_t characters = 0, parts = 0; std::string file; };
+// The models of the game's weapons and tools as the mod shows them. Only done again when the game's files change.
+inline void writeGear(const World& w, const fs::path& game, const content::Template& base, const std::vector<sm::ItemDef>& items, Report& rep, const Progress& say) {
+    const fs::path dir = modDir(game) / "models"; std::string stamp = stampOf(game, "# 1 ") + " " + base.path; bool fresh = sm::readFile(dir / "gear.stamp") == stamp; std::vector<sm::ItemDef> gear; int n = 0, bad = 0;
+    for (auto& d : items) if (d.game) {
+        const std::string name = d.id + "." + models::kPieceIds[models::HAND] + ".mesh"; std::error_code ec; if (n++ % 20 == 0) say("Preparing the game's weapons and tools (" + std::to_string(n) + ")");
+        if (!fresh || !fs::exists(dir / name, ec)) try {
+            Mesh m; tex::Image sheet; gearShape(w, d.id, m, sheet); gsc::Mesh g = pieceMesh(m, d, hangs(d.slot)[0]); if (g.idx.empty()) throw content::Problem("empty"); base.orient(g);
+            auto save = [&](const std::string& to, const content::Bytes& b) { if (!sm::writeFile(dir / to, std::string(b.begin(), b.end()))) throw content::Problem("Windows wouldn't let me write to the game folder."); };
+            save(d.id + ".dds", tex::encodeDds(sheet, false)); save(d.id + ".icon.dds", tex::encodeDds(drawIcon(m, sheet, 64), true)); sm::writeFile(dir / name, models::toFile(models::pack(g, base.streams)));
+        } catch (std::exception& e) { bad++; if (bad < 6) rep.notes.push_back(d.name + " can't be used as gear: " + e.what()); continue; }
+        gear.push_back(d);
+    }
+    sm::writeFile(modDir(game) / "gear.txt", sm::gearToText(gear)); sm::writeFile(dir / "gear.stamp", stamp);
+    if (bad > 5) rep.notes.push_back(std::to_string(bad) + " of the game's items can't be used as gear.");
+}
 inline void removePatch(const fs::path& game) { for (auto& p : content::Files::patches(game)) if (content::Files::isOurs(p.second)) { std::error_code ec; fs::remove(p.second, ec); if (ec) throw content::Problem("Windows wouldn't let me replace the mod's files. Close LEGO Worlds and try again."); } }
 
 // Builds everything again from what's in the SurvivalMode folder.
@@ -260,10 +327,11 @@ inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const
     if (!fs::exists(mod / "characters" / "survivor.txt")) sm::writeFile(mod / "characters" / "survivor.txt", content::toText(survivor(w.catalog)));
     auto people = loadCharacters(game); std::stable_partition(people.begin(), people.end(), [](auto& c) { return c.id == "survivor"; });
 
-    say("Preparing models"); const content::Template base = content::findTemplate(w.files); auto items = allItems(game);
+    say("Preparing models"); const content::Template base = content::findTemplate(w.files); auto items = allItems(game, &w);
     auto shape = [&](const sm::ItemDef& d) { Mesh m; std::string err; if (d.custom) { std::string f = sm::readFile(mod / "items" / (d.id.substr(7) + ".fbx")); if (!f.empty() && !loadFbx(f, m, err)) rep.notes.push_back(d.name + ": " + err); } return m.empty() ? simpleShape(d) : m; };
     std::set<std::string> keep; std::vector<content::ArmorModel> armor;
     for (auto& d : items) {
+        if (d.game) { keep.insert(d.id + "." + models::kPieceIds[models::HAND] + ".mesh"); continue; }
         Mesh m = shape(d);
         for (auto& h : hangs(d.slot)) {
             gsc::Mesh g = pieceMesh(m, d, h); base.orient(g); std::string n = d.id + "." + models::kPieceIds[h.piece] + ".mesh"; for (char& c : n) if (c == ':') c = '_';
@@ -271,21 +339,38 @@ inline Report rebuild(const fs::path& game, const World& w, bool noFlying, const
             if (d.id == "helmet" || d.id == "chestplate" || d.id == "leggings" || d.id == "sword") armor.push_back({models::kPieceIds[h.piece], h.locator, h.layer, h.piece, g});
         }
     }
-    for (fs::directory_iterator it(mod / "models", ec), end; !ec && it != end; it.increment(ec)) if (it->path().extension() == ".mesh" && !keep.count(content::Files::name8(it->path().filename()))) { std::error_code e2; fs::remove(it->path(), e2); }
+    for (fs::directory_iterator it(mod / "models", ec), end; !ec && it != end; it.increment(ec)) if (std::string f = content::Files::name8(it->path().filename()); (it->path().extension() == ".mesh" && !keep.count(f)) || (it->path().extension() == ".dds" && !keep.count(f.substr(0, f.find('.')) + "." + models::kPieceIds[models::HAND] + ".mesh"))) { std::error_code e2; fs::remove(it->path(), e2); }
 
-    std::vector<content::Built> built;
-    for (auto& p : loadParts(game)) {
-        content::Built b; b.part = p; b.picture = loadPng(sm::readFile(mod / "parts" / (p.id + ".png")));
-        if (auto* s = content::spotFor(p.pool)) { Mesh m; std::string err; if (!loadFbx(sm::readFile(mod / "parts" / (p.id + ".fbx")), m, err)) { rep.notes.push_back(p.name + ": " + err); continue; } b.mesh = toGame(m, placeAt(fitFor(p.pool).anchor, p.pos, p.rot, p.scale), locator(s->locator)); }
-        built.push_back(b); rep.parts++;
+    writeGear(w, game, base, items, rep, say);
+
+    std::vector<content::Built> built; auto parts = loadParts(game);
+    // A part the player made, as it is or the way one character wears it.
+    auto build = [&](const content::NewPart& p, const content::Choice* c) {
+        content::Built b; b.part = p; b.picture = loadPng(sm::readFile(mod / "parts" / (p.id + ".png"))); bool flat = !content::spotFor(p.pool);
+        if (c) b.part.id = wornId(p.id, *c);
+        if (c && b.picture.w) {
+            content::Choice k = *c; bool sheet = p.pool == "FaceTex" && b.picture.w >= 1024 && b.picture.w == b.picture.h;
+            if (!flat) { k.scale = 1; std::fill_n(k.pos, 3, 0.f); std::fill_n(k.rot, 3, 0.f); }  // its model moves instead
+            content::change(b.picture, k, sheet);
+        } else if (c && c->recolor) { b.picture.w = b.picture.h = 8; for (int i = 0; i < 256; i++) b.picture.px.push_back(i % 4 == 3 ? 255 : uint8_t(std::clamp(c->color[i % 4], 0.f, 1.f) * 255 + .5f)); }
+        if (auto* s = content::spotFor(p.pool)) { Mesh m; std::string err; if (!loadFbx(sm::readFile(mod / "parts" / (p.id + ".fbx")), m, err)) throw content::Problem(err); Mat at = placeAt(fitFor(p.pool).anchor, p.pos, p.rot, p.scale); if (c) at = mul(at, adjusted(*c, pivotOf(p.pool, s->locator))); b.mesh = toGame(m, at, locator(s->locator)); }
+        built.push_back(b);
+    };
+    for (auto& p : parts) try { build(p, nullptr); rep.parts++; } catch (std::exception& e) { rep.notes.push_back(p.name + ": " + e.what()); }
+    std::set<std::string> worn; for (auto& who : people) for (auto& ch : who.parts) {
+        content::Choice& c = ch.second; if (!c.recolor && !c.moved()) continue;
+        if (c.key.compare(0, 5, "lwsm:")) { if (const content::Part* p = w.catalog.part(c.key)) toOffset(c, w.catalog.pools[size_t(p->pool)].name, p->locator); continue; }
+        for (auto& p : parts) if ("lwsm:" + p.id == c.key) { std::string id = wornId(p.id, c); if (worn.insert(id).second) try { build(p, &c); } catch (std::exception&) { continue; } c = {"lwsm:" + id}; break; }
     }
     std::set<std::string> held; for (auto& c : people) if (!c.weapon.compare(0, 5, "item:")) held.insert(c.weapon.substr(5));  // <item>|<material>
     for (auto& c : people) if (!c.weapon.compare(0, 5, "item:")) c.weapon = "item:" + heldId(c.weapon.substr(5));
     for (auto& k : held) {
         size_t bar = k.find('|'); int mat = std::max(0, sm::findMaterial(w.materials, bar == k.npos ? "Stone" : k.substr(bar + 1))); const sm::ItemDef* d = nullptr; for (auto& i : items) if (i.id == k.substr(0, bar)) d = &i;
         if (!d) { rep.notes.push_back("A weapon used by one of your characters no longer exists."); continue; }
-        content::Built b; b.part.id = heldId(k); b.part.name = d->name; b.part.pool = "Hand"; b.mesh = pieceMesh(shape(*d), *d, hangs(d->slot)[0]);
-        tex::Image im = d->custom ? loadPng(sm::readFile(mod / "items" / (d->id.substr(7) + ".png"))) : tex::Image(); b.picture = models::skin(im.w ? &im : nullptr, w.materials[size_t(mat)], d->custom ? d->materialTint : 1, 0); built.push_back(b);
+        content::Built b; b.part.id = heldId(k); b.part.name = d->name; b.part.pool = "Hand"; Mesh m; tex::Image im; if (d->game) try { gearShape(w, d->id, m, im); } catch (std::exception& e) { rep.notes.push_back(d->name + ": " + e.what()); continue; }
+        b.mesh = pieceMesh(d->game ? m : shape(*d), *d, hangs(d->slot)[0]);
+        if (!d->game) im = d->custom ? loadPng(sm::readFile(mod / "items" / (d->id.substr(7) + ".png"))) : tex::Image();
+        b.picture = models::skin(im.w ? &im : nullptr, w.materials[size_t(mat)], d->custom || d->game ? d->materialTint : 1, 0); built.push_back(b);
     }
 
     writePictures(w, game, say); sm::writeFile(mod / "materials.txt", sm::materialsToText(w.materials, w.biomes)); say("Building the new game files");

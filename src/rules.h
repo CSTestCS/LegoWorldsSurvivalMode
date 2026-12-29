@@ -34,6 +34,10 @@ struct ItemDef {
     float materialTint = 1.0f;              // 0 = keep the texture's own colors, 1 = fully material colored
     float pos[3] = {0, 0, 0}, rot[3] = {0, 0, 0}, scale = 1.0f;
     bool custom = false;
+    bool game = false;     // one of the game's own weapons or tools, read from its files by Forge
+    bool hidden = false;   // still works when owned, but isn't offered
+    int dig = 0;           // % more bricks when ground is broken with it by hand
+    std::string source;    // the game's own name for it
 };
 
 inline std::vector<ItemDef> builtinItems() {
@@ -114,6 +118,7 @@ inline std::string itemToText(const ItemDef& d) {
     o << "name=" << d.name << "\nslot=" << kSlotIds[d.slot] << "\npower=" << d.power << "\ndurability=" << d.durability
       << "\nprice=" << d.price << "\nmaterial_tint=" << d.materialTint << "\nposition=" << d.pos[0] << ' ' << d.pos[1] << ' '
       << d.pos[2] << "\nrotation=" << d.rot[0] << ' ' << d.rot[1] << ' ' << d.rot[2] << "\nscale=" << d.scale << "\n";
+    if (d.dig) o << "dig=" << d.dig << "\n";
     return o.str();
 }
 
@@ -135,6 +140,7 @@ inline ItemDef itemFromText(const std::string& id, const std::string& text) {
         else if (k == "position") s >> d.pos[0] >> d.pos[1] >> d.pos[2];
         else if (k == "rotation") s >> d.rot[0] >> d.rot[1] >> d.rot[2];
         else if (k == "scale") s >> d.scale;
+        else if (k == "dig") { s >> d.dig; d.dig = std::clamp(d.dig, 0, 500); }
     }
     sanitize(d);
     return d;
@@ -155,6 +161,23 @@ inline std::vector<ItemDef> loadItems(const fs::path& dir) {
     }
     std::sort(out.begin(), out.end(), [](const ItemDef& a, const ItemDef& b) { return a.name < b.name; });
     return out;
+}
+
+// The game's own weapons and tools. Forge lists them in SurvivalMode/gear.txt; what the player changed about one is in SurvivalMode/gear/<id>.txt.
+inline std::string gearToText(const std::vector<ItemDef>& v) { std::string o; for (auto& d : v) o += "id=" + d.id + "\n" + itemToText(d) + "\n"; return o; }
+inline ItemDef gearDef(const std::string& id, const std::string& text) { ItemDef d = itemFromText(id, "slot=weapon\n" + text); d.custom = false; d.game = true; d.slot = WEAPON; sanitize(d); return d; }
+inline std::vector<ItemDef> gearFromText(const std::string& text) {
+    std::vector<ItemDef> v; size_t p = 0;
+    while (p < text.size()) { size_t e = std::min(text.find("\n\n", p), text.size()), nl = text.find('\n', p); if (!text.compare(p, 8, "id=game_") && nl < e) { std::string id = text.substr(p + 3, nl - p - 3); if (safeId(id) == id) v.push_back(gearDef(id, text.substr(nl + 1, e - nl - 1))); } p = e + 2; }
+    return v;
+}
+// With the game's weapons at hand, the mod's own plain sword and hammer are no longer offered.
+inline void addGear(std::vector<ItemDef>& defs, const std::vector<ItemDef>& gear) { if (!gear.empty()) for (auto& d : defs) if (d.id == "sword" || d.id == "hammer") d.hidden = true; defs.insert(defs.end(), gear.begin(), gear.end()); }
+// What a new player starts with: the game's cheapest sword, or else its cheapest weapon that isn't a digging tool.
+inline std::string starterWeapon(const std::vector<ItemDef>& defs) {
+    const ItemDef* best = nullptr; auto rank = [](const ItemDef& d) { std::string n = d.id; return d.price + (n.find("sword") == n.npos ? 1000000 : 0) + (d.dig ? 2000000 : 0) + (n.find("light") != n.npos || n.find("laser") != n.npos ? 500000 : 0); };
+    for (auto& d : defs) if (d.game && (!best || rank(d) < rank(*best))) best = &d;
+    return best ? best->id : "sword";
 }
 
 struct Owned { std::string def; int material = 0; int durability = 1; };
@@ -188,7 +211,7 @@ struct Survival {
         enabled = on; dirty = true;
         if (on && !starterGiven) {
             starterGiven = true;
-            for (const char* id : {"helmet", "chestplate", "leggings", "sword"}) {
+            for (const std::string& id : {std::string("helmet"), std::string("chestplate"), std::string("leggings"), starterWeapon(defs)}) {
                 add(*def(id), 0);
                 equip((int)bag.size() - 1);
             }
@@ -232,6 +255,8 @@ struct Survival {
         int i = equipped[WEAPON];
         return i < 0 ? 0 : statsFor(*def(bag[i].def), bag[i].material).power;
     }
+    // Pickaxes and shovels bring up more, better ones more still.
+    int digBonus() const { int i = equipped[WEAPON]; return i < 0 ? 0 : (int)std::lround(def(bag[i].def)->dig * madeOf(i).power); }
     const Material& madeOf(int index) const { return gMaterials[(size_t)bag[(size_t)index].material]; }
     int materialSum(Bonus b, int slots) const {
         int total = 0;
@@ -287,7 +312,7 @@ struct Survival {
     // The ground changed. dug and laid count cells of each material; refused is a material that ran out on the way, or -1.
     void terrainChanged(Cause cause, const std::vector<int>& dug, const std::vector<int>& laid, int refused, int tool, double now, int roll1000, int pick) {
         if (!enabled) return;
-        int lucky = cause == BY_UNDO ? 0 : materialSum(GATHER, GEAR_SLOTS) + (cause == BY_TOOL && tool >= 0 && equipped[tool] >= 0 ? madeOf(equipped[tool]).has(GATHER) : 0);
+        int lucky = cause == BY_UNDO ? 0 : materialSum(GATHER, GEAR_SLOTS) + (cause == BY_HAND ? digBonus() : 0) + (cause == BY_TOOL && tool >= 0 && equipped[tool] >= 0 ? madeOf(equipped[tool]).has(GATHER) : 0);
         int64_t total = 0, most = 0; int main = -1;
         for (size_t i = 0; i < cells.size(); i++) {
             int64_t in = dug[i] + dug[i] * int64_t(lucky) / 100; if (!in && !laid[i]) continue;
@@ -310,7 +335,10 @@ struct Survival {
     // Finished gear made from the local material, somewhat used.
     void findGear(int kind, int pick) {
         if (!enabled || kind < 0 || bag.size() >= 300 || defs.empty()) return;
-        const ItemDef& d = defs[(size_t)pick % defs.size()]; add(d, kind);
+        // There are far more weapons than armor and building tools, so first pick which of the two it is.
+        std::vector<const ItemDef*> kinds[2]; for (auto& x : defs) if (!x.hidden) kinds[x.slot == WEAPON].push_back(&x);
+        auto& from = kinds[kinds[0].empty() || (!kinds[1].empty() && pick % 5 < 2)]; if (from.empty()) return;
+        const ItemDef& d = *from[(size_t)(pick / 5) % from.size()]; add(d, kind);
         Owned& o = bag.back(); o.durability = std::max(1, o.durability * (40 + pick / 7 % 61) / 100);
         messages.push_back("You found a " + label(o) + "!"); discover(kind);
     }
