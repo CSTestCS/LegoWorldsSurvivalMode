@@ -22,6 +22,8 @@ namespace scene {
 // --- A small lock-free table from Direct3D objects to what they are ----------------------------------------------------
 static std::map<int, sm::FixedLook> g_looks;  // what the player's own characters carry and wear, by number
 static std::map<int, std::string> g_bodies; static limbs::Finder g_finder; static limbs::Places g_places; static std::atomic<uint32_t> g_bodyFrame;  // bodies, arms and legs with a shape of their own (limbs.h), and when one was last drawn
+static std::mutex g_newLock; static std::vector<std::pair<int, sm::FixedLook>> g_new;  // what the game has started to use since the last frame
+void addLook(int number, const sm::FixedLook& look) { std::lock_guard<std::mutex> l(g_newLock); g_new.push_back({number, look}); }
 // 1..65535: a texture of ours with that number.
 static constexpr size_t kTable = 1 << 15;
 struct Tag { std::atomic<void*> object; std::atomic<uint32_t> tag; };
@@ -121,6 +123,7 @@ static tex::Image pictureOf(const sm::ItemDef& d, int material) {
     return models::dressedIcon(d, grey, d.extras.empty() ? "" : sm::readFile(g_dir / L"models" / (d.id + ".icon.map")), sm::gMaterials, material);
 }
 tex::Bytes pictureFile(const sm::ItemDef& d, int material) { tex::Image im = pictureOf(d, material); return im.w ? tex::encodeDds(tex::resize(im, models::kPicture, models::kPicture), true) : tex::Bytes(); }
+tex::Bytes iconFile(const sm::ItemDef& d, int material) { tex::Image im = pictureOf(d, material); return im.w ? tex::encodeCutout(tex::resize(im, 256, 256)) : tex::Bytes(); }
 static ID3D11ShaderResourceView* iconFor(ID3D11Device* dev, const sm::ItemDef& d, int material) {
     const std::string key = d.id + "|" + std::to_string(material) + "|icon"; auto it = g_skins.find(key); if (it != g_skins.end()) return it->second;
     tex::Image im = pictureOf(d, material); return g_skins[key] = im.w ? viewOf(dev, im) : nullptr;
@@ -516,6 +519,7 @@ void beforeOverlay(ID3D11Device* dev, ID3D11DeviceContext*) {
         };
         for (auto& s : g_game.shown()) if (const sm::ItemDef* d = g_game.def(s.second->def)) show(s.first, d->id, s.second->material, d->slot < sm::WEAPON ? models::LOOSE : models::HAND);
         for (auto& c : g_game.looks) if (g_want[c.second]) if (const sm::ItemDef* d = g_game.def(c.first.first)) show(c.second, d->id, c.first.second, d->slot < sm::WEAPON ? models::LOOSE : models::HAND);
+        { std::lock_guard<std::mutex> l(g_newLock); for (auto& n : g_new) g_looks[n.first] = n.second; g_new.clear(); }
         for (auto& l : g_looks) show(l.first, l.second.def, l.second.material, l.second.piece);
     }
     for (int p = 0; p < models::PIECES; p++) {

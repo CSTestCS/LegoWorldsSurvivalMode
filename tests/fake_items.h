@@ -13,7 +13,7 @@ static std::vector<ItemType> types; static List owned, people; static int blocks
 struct Held { uint8_t b[0x100]; ItemType* type; uint8_t item[0x200]; }; static Held* first; static uint8_t bag[0x200];
 // What a character has on: parts in named places, each with a mark that says whether it is drawn.
 struct Node { Node *next, *before; void* item; }; struct Place { void* a; int id; int pad; const char* name; }; struct Part { uint8_t b[0x100]; bool hidden() const { return b[0xB0] & 4; } };
-static uint8_t body[0x400], kind[0x200]; static Part hat, hair, cape, neck, torso;
+static uint8_t body[0x400], kind[0x400]; static Part hat, hair, cape, neck, torso;
 static void dress(uint8_t* owner = nullptr) {
     static const struct { Part* p; int id; const char* name; } all[] = {{&torso, 2, "Torso"}, {&hat, 4, "Hat(FaceTexAnims)"}, {&hair, 5, "SkinnedHair"}, {&cape, 7, "Cape"}, {&neck, 9, "Neck"}}; static Node a[6], b[5]; static Place places[6] = {{}, {}, {}, {}, {}, {nullptr, 31, 0, "Torso_Attachment"}}; a[5] = {nullptr, nullptr, &places[5]};  // nothing is in the last one
     for (int i = 0; i < 5; i++) { places[i] = {nullptr, all[i].id, 0, all[i].name}; a[i] = {&a[i + 1], nullptr, &places[i]}; b[i] = {i < 4 ? &b[i + 1] : nullptr, nullptr, all[i].p}; memset(all[i].p->b, 0, 0x100); void* o = owner ? owner : body; memcpy(all[i].p->b + 0x10, &o, 8); memcpy(all[i].p->b + 0x84, &all[i].id, 4); all[i].p->b[0xB0] = 0x40; }
@@ -34,7 +34,7 @@ static void readFiles(void* d, void** list, int) {  // behind what is in the lis
 static uint8_t isRead(void**) { return !slowFiles && ++polls > 3; }
 static void emptyList(void** list) { void** last = (void**)list[5]; for (void** n = (void**)((void**)list[4])[1]; n != last;) { void** next = (void**)n[1]; free(n); handles--; n = next; } ((void**)list[4])[1] = last; last[0] = list[4]; *(int*)(list + 6) = 0; }
 static void* newPlan(void* d, int place) { memset(d, 0, 0xD0); plans++; planWays[0] = (void*)endPlan; planWays[3] = (void*)readFiles; void* w = planWays; memcpy(d, &w, 8); memcpy((uint8_t*)d + 0x18, &place, 4); return d; }
-static void setPlan(void* d, const char* file, const char* object, int type, const char* anim) { if (object || anim || type != 4) wrongCape = "what it is"; char* f = _strdup(file); memcpy((uint8_t*)d + 0x78, &f, 8); memcpy((uint8_t*)d + 0x20, &type, 4); }
+static void setPlan(void* d, const char* file, const char* object, int type, const char* anim) { if (anim || (type ? object || type != 4 : !object || strcmp(object, "LWSM_worn"))) wrongCape = "what it is"; char* f = _strdup(file); memcpy((uint8_t*)d + 0x78, &f, 8); memcpy((uint8_t*)d + 0x20, &type, 4); }
 static void* options(uint32_t* o, uint32_t a, uint32_t b) { o[0] = a; o[1] = b; return o; }
 static void preparePlan(uint8_t* d, void*, int) { if (polls <= 3) wrongCape = "used before its files are read"; planDone = d; }
 static void releaseThing(Hung* h) { if (!--h->refs) { if (hung == h) hung = nullptr; delete h; } }
@@ -44,7 +44,7 @@ static Hung** makeThing(uint8_t* b, Hung** out, uint8_t* d, float) {
     void* in = h->inner; memcpy(h->b + 0xA8, &in, 8); in = h->model; h->inner[0x88 / 8] = in; h->model[0xA0] = 3; in = h->tint; memcpy(h->model + 0x160, &in, 8); h->file = (char*)memoryOf(d, 0x78); memcpy(h->offset, d + 0x38, 64); h->refs = 2; hangs++; hung = h;
     void* p = b + 0x360; for (Node* n; memcpy(&n, p, 8), n; p = &n->next) { int at; memcpy(&at, (uint8_t*)n->item + 0x84, 4); if (!memcmp(&at, d + 0x18, 4)) wrongCape = "the place is taken"; } h->node = {nullptr, nullptr, h}; Node* n = &h->node; memcpy(p, &n, 8); *out = h; return out; }
 static int layerOn; static void showLayer(void*, int layer, bool on) { layerOn = on ? layer : -1; }
-static Hung** takeThing(uint8_t* b, Hung** out, int place) { *out = nullptr; int at; if (hung) { memcpy(&at, hung->b + 0x84, 4); if (at == place) { unlink(b, hung); *out = hung; } } if (!*out) wrongCape = "nothing there"; return out; }
+static Hung** takeThing(uint8_t* b, Hung** out, int place) { *out = nullptr; int at; Node* n; memcpy(&n, b + 0x360, 8); for (; n; n = n->next) { memcpy(&at, (uint8_t*)n->item + 0x84, 4); Hung* h = (Hung*)(Part*)n->item; if (at == place && (at > 9 || n == &h->node)) { unlink(b, h); *out = h; break; } } if (!*out) wrongCape = "nothing there"; return out; }
 static void setTint(uint8_t* model, const float* to) { if (uintptr_t(to) & 15) wrongCape = "alignment"; tints++; memcpy(memoryOf(model, 0x160), to, 16); }
 
 static ItemType* typeNamed(const std::string& n) { for (auto& t : types) if (n == t.b + 0x10) return &t; return nullptr; }
@@ -88,7 +88,8 @@ static bool likeSword(const char* n) {
 static Held* carried(void*, int id, int, uintptr_t, uintptr_t) { for (Held* h = first; h; memcpy(&h, h->b + 8, 8)) { int i; memcpy(&i, h->type->b + 0x448, 4); if (i == id) return h; } return nullptr; }
 static void* away(void*, Held* h) { return h; }
 static void finish(void*, Held* h, int) { h->b[0x94] = 1; }
-static uintptr_t takeOut(void*, ItemType* t, uint8_t keep) {
+static uintptr_t takeOut(uint8_t* c, ItemType* t, uint8_t keep) {
+    if (c != who) { uint8_t* b; memcpy(&b, c + 0x780, 8); Held* h = new Held{}; h->type = t; void* i = h->item; memcpy(h->b + 0x20, &i, 8); memcpy(h->item + 0x1D0, &t, 8); h->b[0x94] = 3; memcpy(b + 0xD0, &h, 8); return 1; }
     int id; memcpy(&id, t->b + 0x448, 4); Held* h = carried(nullptr, id, 0, 0, 0);
     if (h && h->b[0x94] == 3) { if (!keep) h->b[0x94] = 1; return 1; }
     for (Held* x = first; x; memcpy(&x, x->b + 8, 8)) x->b[0x94] = 1;
@@ -111,13 +112,14 @@ static uint8_t controls[0x100], pad[0x300], pads[0x100], other[0x3000]; static b
 static const std::vector<uint8_t>& empty() { static const std::vector<uint8_t> d = [] { tex::Image im; im.w = im.h = models::kPicture; im.px.assign(size_t(im.w) * size_t(im.h) * 4, 0); return tex::encodeDds(im, true); }(); return d; }
 static constexpr size_t kPic = 272;  // where the picture starts, its header included. The mark comes after the header
 static std::vector<uint8_t> stored(bool textures) { std::vector<uint8_t> d(700); if (textures) { tex::Image im; im.w = im.h = models::kSkin; im.px.assign(size_t(im.w) * size_t(im.h) * 4, 190); uint8_t id[16]; models::mark(104, id); const auto p = tex::encodeDds(im, false, id); d.resize(kPic + p.size() + 40); memcpy(&d[kPic], p.data(), p.size()); for (size_t i = 0; i < 40; i++) d[kPic + p.size() + i] = uint8_t(i + 1); } for (size_t i = 0; i < (textures ? kPic : d.size()); i++) d[i] = uint8_t(i * 7 + 3); for (int i = 0; i < 16; i++) d[size_t(textures ? 21 : 333) + size_t(i)] = uint8_t(i == 2 ? 0 : 0x90 + i); return d; }
-static std::string lastFound; static bool findFile(void*, const char** path, void*, void*) { lastFound = *path; const std::string& p = lastFound; return strlen(*path) + 1 == *(uint16_t*)(path + 1) && (p == "CHARS\\MISC\\ITEMS\\LWSM\\M104_DX11.GSC" || p == "CHARS\\MISC\\ITEMS\\LWSM\\M104_DX11.NXG_TEXTURES" || p == "chars/misc/items/lwsm/m104_dx11.nxg_textures" || p == "ICONS\\LWSM\\I_DX11.TEX" || p == "ICONS\\APPLE_DX11.TEX"); }
+static std::string lastFound; static bool findFile(void*, const char** path, void*, void*) { lastFound = *path; const std::string& p = lastFound; return strlen(*path) + 1 == *(uint16_t*)(path + 1) && (p == "CHARS\\MISC\\ITEMS\\LWSM\\M104_DX11.GSC" || p == "CHARS\\MISC\\ITEMS\\LWSM\\M104_DX11.NXG_TEXTURES" || p == "chars/misc/items/lwsm/m104_dx11.nxg_textures" || p == "ICONS\\LWSM\\I_DX11.TEX" || p == "ICONS\\APPLE_DX11.TEX" || p == "CHARS\\SUPER_CHARACTER\\SURVIVAL\\LWSM\\M130_DX11.GSC" || p == "CHARS\\SUPER_CHARACTER\\SURVIVAL\\LWSM\\M130_DX11.NXG_TEXTURES" || p == "icons\\LWSM\\ROW_DX11.TSH"); }
 struct FileEntry { void* archive; int64_t first, now; int size; }; struct Archived { uint8_t b[0x18] = {}; const char* name; uint8_t c[0x110] = {}; FileEntry* entry; void* packed = nullptr; }; static_assert(offsetof(Archived, name) == 0x18 && offsetof(Archived, entry) == 0x130 && offsetof(Archived, packed) == 0x138);
-static int64_t readFile(Archived* f, uint8_t* to, uintptr_t most) { static const std::vector<uint8_t> shape = stored(false), skin = stored(true); const auto& d = strstr(f->name, "_DX11.TEX") ? empty() : strstr(f->name, "TEX") || strstr(f->name, "tex") ? skin : shape; const int64_t n = std::min(int64_t(most), f->entry->first + int64_t(d.size()) - f->entry->now); if (n > 0) memcpy(to, &d[size_t(f->entry->now - f->entry->first)], size_t(n)); f->entry->now += n; return n; }
+static const std::vector<uint8_t>& iconSheet() { static const std::vector<uint8_t> d = [] { tex::Image im; im.w = im.h = 256; im.px.assign(256 * 256 * 4, 0); auto p = tex::encodeCutout(im); p.insert(p.begin(), 200, uint8_t(3)); return p; }(); return d; }
+static int64_t readFile(Archived* f, uint8_t* to, uintptr_t most) { static const std::vector<uint8_t> shape = stored(false), skin = stored(true); const auto& d = strstr(f->name, ".TSH") ? iconSheet() : strstr(f->name, "_DX11.TEX") ? empty() : strstr(f->name, "TEX") || strstr(f->name, "tex") ? skin : shape; const int64_t n = std::min(int64_t(most), f->entry->first + int64_t(d.size()) - f->entry->now); if (n > 0) memcpy(to, &d[size_t(f->entry->now - f->entry->first)], size_t(n)); f->entry->now += n; return n; }
 // What the game has in memory once it has loaded this file, `piece` bytes at a time.
 static std::vector<uint8_t> load(const std::string& path, size_t piece) {
     struct { const char* p; uint16_t n, room; } name{path.c_str(), uint16_t(path.size() + 1), uint16_t(path.size() + 1)}; uint64_t a[4], b; std::vector<uint8_t> d, part(piece); if (!at<bool (*)(void*, void*, void*, void*)>(0x1A2940)(nullptr, &name, a, &b)) return d;
-    FileEntry e{nullptr, 5000, 5000, int(path.find("_DX11.TEX") != path.npos ? empty().size() : stored(path.find("TEX") != path.npos || path.find("tex") != path.npos).size())}; Archived f; f.name = path.c_str(); f.entry = &e; for (int64_t n; (n = at<int64_t (*)(Archived*, uint8_t*, uintptr_t)>(0x1AE900)(&f, part.data(), piece)) > 0;) d.insert(d.end(), part.begin(), part.begin() + n); return d;
+    FileEntry e{nullptr, 5000, 5000, int(path.find(".TSH") != path.npos ? iconSheet().size() : path.find("_DX11.TEX") != path.npos ? empty().size() : stored(path.find("TEX") != path.npos || path.find("tex") != path.npos).size())}; Archived f; f.name = path.c_str(); f.entry = &e; for (int64_t n; (n = at<int64_t (*)(Archived*, uint8_t*, uintptr_t)>(0x1AE900)(&f, part.data(), piece)) > 0;) d.insert(d.end(), part.begin(), part.begin() + n); return d;
 }
 
 static void buildItems() {

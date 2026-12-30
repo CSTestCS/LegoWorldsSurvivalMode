@@ -10,9 +10,11 @@
 // The places below belong to the last Steam version of the game. If the code there is different, nothing is touched. Should one
 // of the game's functions fail when it is used from here, this part switches itself off and the game goes on.
 #include "capes.h"
+#include "cd.h"
 #include "copies.h"
 #include "patch.h"
 #include <map>
+#include <memory>
 #include <utility>
 #include <unordered_map>
 
@@ -79,11 +81,13 @@ static void show(uint8_t* type, const std::string& label) {
     std::string& have = g_named[type]; if (have != label) { call(0x0B0170, type + 0x58, label.c_str()); have = label; }
     *(int*)(type + 0x47C) = -1;
 }
+static void lose(uint8_t* list, uint8_t* who, uint8_t* type) {
+    uint8_t* entry = nullptr; if (stateOf(list, (const char*)type + 0x10, &entry) < 2 || !entry) return;
+    if (uint8_t* c = who ? carried(who, type) : nullptr; c && c[0x94] == 3) putAway(who, c);
+    call(0x6F5010, entry, 0, 0, 0); call(0x1391D60, list, entry);
+}
 static void takeAway(uint8_t* list, uint8_t* who, uint8_t* type) {
-    uint8_t* entry = nullptr; if (stateOf(list, (const char*)type + 0x10, &entry) >= 2 && entry) {
-        if (uint8_t* c = who ? carried(who, type) : nullptr; c && c[0x94] == 3) putAway(who, c);
-        call(0x6F5010, entry, 0, 0, 0); call(0x1391D60, list, entry);
-    }
+    lose(list, who, type);
     *(int*)(type + 0x47C) = kNotForSale;
 }
 // The game's own way to get and give back memory, for what a kind of item owns.
@@ -137,6 +141,7 @@ static int hides(const std::string& place) {  // 1: a helmet, 2: a chestplate, 0
     auto has = [&](const char* what) { return place.find(what) != place.npos; };
     return has("Hat") || has("Hair") ? 1 : has("Cape") || has("Torso_Attachment") || has("Wings") ? 2 : 0;
 }
+#include "outfits.h"
 template <class F> static void each(const void* list, size_t head, F&& f) { int left = 200; for (uint8_t* n = look(list, head); n && left--; n = look(n, 0)) if (uint8_t* item = look(n, 0x10)) f(item); }
 #include "wearcape.h"
 static void cover(uint8_t* who, bool head, bool back) {
@@ -164,11 +169,12 @@ static void tick(uint8_t* who) {
     {
         std::lock_guard<std::mutex> l(g_lock); if (g_game.stands.empty()) return;
         g_game.expire(seconds());
-        std::unordered_map<int, std::pair<int, const sm::Owned*>> have; if (g_game.enabled) { for (auto& o : g_game.waiting) have[o.stand] = {1, &o}; for (auto& o : g_game.bag) have[o.stand] = {2, &o}; }
+        std::unordered_map<int, std::pair<int, const sm::Owned*>> have; if (g_game.enabled) { for (auto& o : g_game.waiting) have[o.stand] = {1, &o}; for (auto& o : g_game.bag) have[o.stand] = {2, &o}; for (auto& x : g_game.dropped) have.erase(x.stand); }  // what is about to drop isn't the player's any more, and nothing to pick up yet
         for (auto& s : g_game.stands) { auto h = have.find(s.number); if (h != have.end()) if (const sm::ItemDef* d = g_game.def(h->second.second->def); d && g_game.locked(*d)) h = have.end();
             if (h == have.end()) items.push_back({s.number, 0, s.type, "", "", ""}); else { const sm::Owned& o = *h->second.second; const std::string m = g_game.modelOf(o); auto k = g_game.like.find(o.def); items.push_back({s.number, !m.empty() && k != g_game.like.end() ? h->second.first : 0, s.type, g_game.label(o), k != g_game.like.end() ? k->second : "", m}); } }
         patterns = g_game.patterns;
         for (auto& d : g_game.defs) people.insert(d.owners.begin(), d.owners.end());
+        for (auto& n : g_game.names) people.insert(n.first);
     }
     uint8_t *list = global(kOwned), *folk = global(kPeople); if (!list) return;
     uint8_t* hand = inHand(who);
@@ -261,6 +267,9 @@ bool flyingActive() { return g_on && g_flying; }
 
 #include "pickups.h"
 #include "trades.h"
+#include "survive.h"
+#include "surprise.h"
+#include "customizer.h"
 
 // --- What the mod is in front of --------------------------------------------------------------------------------------------------
 // The game does this once each time the world moves on, before its characters do.
@@ -278,14 +287,16 @@ static void hkFrame(float step) {
         static double cloth; if (cape::g_on && who && now - since > 3 && now >= cloth) { cloth = now + .1; safely("Capes", [&] { cape::tick(who); }, &cape::g_on); }
     }
     drops::frame(g_on ? player() : nullptr, g_riding);
+    if (g_on) { survive::frame(player()); surprise::frame(); editor::frame(); }
     g_frame(step);
 }
 // The health of anything is kept by a part that knows whose it is, and that can be asked for its character.
 bool hasPlayer() { return g_on && g_who; }
-int isPlayers(const void* health, sm::Spot* where) {
+int isPlayers(const void* health, sm::Spot* where, std::string* own) {
     if (!g_on || !g_who) return -1;
     uint8_t *owner = look(health, 0x30), *table = look(owner, 0), *who = nullptr; if (!table || table < g_base || table > g_base + 0x4000000) return -1;
     if (!safely("Finding whose health it is", [&] { uint8_t* thing = call<uint8_t*>(kThing, owner); if (thing) who = at<uint8_t* (*)(void*)>(at<uint8_t*>(thing, 0), 0x590)(thing); })) return -1;
+    if (who && own) safely("Whose health it is", [&] { *own = survive::ownOf(who); });
     if (who && where) { for (size_t i = 0; i < 3; i++) where->at[i] = look<float>(who, 0x180 + i * 4); where->at[1] += .2f; where->known = true; }
     return who && who == player();
 }
@@ -338,7 +349,9 @@ static void hkRecords(uint8_t* list, uintptr_t part) {
 struct Path { const char* text; int16_t length, room; uint32_t rest; };
 typedef uintptr_t (*FindFn)(void*, const Path*, void*, void*); static FindFn g_find;
 static uintptr_t hkFind(void* disk, const Path* path, void* where, void* archive) {
-    copies::Name n; if (!path || !(copies::parse(path->text, n) || copies::parsePicture(path->text, n))) return g_find(disk, path, where, archive);
+    copies::Name n; if (!path) return g_find(disk, path, where, archive);
+    if (outfits::Asked a; outfits::parse(path->text, a) || outfits::parseSheet(path->text, a)) { const Path p{a.stored.c_str(), int16_t(a.stored.size() + 1), int16_t(a.stored.size() + 1), 0}; return g_find(disk, &p, where, archive); }
+    if (!copies::parse(path->text, n) && !copies::parsePicture(path->text, n)) return g_find(disk, path, where, archive);
     std::string stored(path->text, n.from); stored += path->text + n.to; const Path p{stored.c_str(), int16_t(stored.size() + 1), int16_t(stored.size() + 1), 0}; return g_find(disk, &p, where, archive);
 }
 // The picture of an item in its material, as a file of the size that is stored: the one in the backpack, or the one on its model.
@@ -346,6 +359,7 @@ static bool picture(int copy, bool model, size_t from, uint8_t* to, size_t n) {
     static std::mutex m; static std::map<int, tex::Bytes> all[2]; std::lock_guard<std::mutex> l(m); auto& made = all[model]; auto it = made.find(copy);
     if (it == made.end()) {
         sm::ItemDef d; int material = -1; { std::lock_guard<std::mutex> g(g_lock); for (auto& k : g_game.looks) if (k.second == copy) if (const sm::ItemDef* x = g_game.def(k.first.first)) { d = *x; material = k.first.second; } }
+        if (outfits::Row row; material < 0 && model && outfits::byMark(copy, row)) { std::lock_guard<std::mutex> g(g_lock); if (const sm::ItemDef* x = g_game.def(row.def)) { d = *x; material = row.material; } }
         if (material < 0) return false;
         if (made.size() > (model ? 60 : 600)) made.clear();
         it = made.emplace(copy, model ? scene::skinFile(d, material, copy) : scene::pictureFile(d, material)).first; static bool told[2]; if (!told[model]) { told[model] = true; logLine("the game reads its first picture %s (%s in %s, %zu bytes)", model ? "on a model" : "of an item", d.name.c_str(), sm::gMaterials[size_t(material)].name.c_str(), it->second.size()); }
@@ -360,7 +374,8 @@ static int64_t hkRead(uint8_t* file, uint8_t* to, uintptr_t most) {
     const int64_t got = g_read(file, to, most); copies::Name n; if (got <= 0 || at<void*>(file, 0x138)) return got;
     const char* name = at<const char*>(file, 0x18); const uint8_t* entry = at<const uint8_t*>(file, 0x130); if (!entry) return got;
     if (copies::parsePicture(name, n)) { if (const int64_t past = at<int64_t>(entry, 0x10) - at<int64_t>(entry, 8); past >= got) picture(n.copy, false, size_t(past - got), to, size_t(got)); return got; }
-    if (!copies::parse(name, n)) return got;
+    outfits::Asked a; if (outfits::parseSheet(name, a)) { if (const int64_t past = at<int64_t>(entry, 0x10) - at<int64_t>(entry, 8); past >= got) outfits::icon(a.row, a.name.copy, size_t(past - got), to, size_t(got)); return got; }
+    if (outfits::parse(name, a)) n = a.name; else if (!copies::parse(name, n)) return got;
     auto s = g_stored.find(n.model); if (s == g_stored.end()) return got;
     const int64_t end = at<int64_t>(entry, 0x10) - at<int64_t>(entry, 8); if (end < got) return got;
     const size_t from = size_t(end - got), upTo = size_t(end); const auto& marks = s->second.marks; copies::fill(s->second, n, from, to, size_t(got));
@@ -374,19 +389,30 @@ bool active() { return g_on; }
 bool traderSells() { return g_on && trades::g_trader; }
 bool friendsTrade() { return g_on && trades::g_friends; }
 void hold(int stand) { g_request = stand; }
+void eat(const std::string& type) { std::lock_guard<std::mutex> l(survive::g_m); survive::g_wanted = type; }
+bool eats() { return g_on && survive::g_food; }
+bool mends() { return g_on && survive::g_mend; }
+bool inLava() { return survive::t_lava; }
+// The game has a number for the saved game that is played, and a bit for each that there is.
+int slot(bool* saved) {
+    if (!g_on) return -2;
+    const uint8_t* core = look(g_base, 0x29ED498); const int n = core ? look<int>(core, 0x158) : -1; const uint32_t all = look<uint32_t>(core, 0x144); if (saved) for (int i = 0; i < 4; i++) saved[i] = core && (all >> i & 1); return n >= 0 && n < 4 ? n : n == -1 ? -1 : -3;
+}
 // The game's character editor looks for an icon by its name, on sheets that it has a fixed list of. The mod's names are on the mod's
 // own sheets. One function gets the sheet's file, the other a sheet that is loaded.
 static std::map<std::string, std::string> g_icons;  // name -> file
 static const char* sheetOf(const char* name) {
     if (!name || (name[0] | 32) != 'l' || (name[1] | 32) != 'w') return nullptr;
+    static thread_local std::string row; row = outfits::sheet(name); if (!row.empty()) return row.c_str();
     std::string n = name; for (char& c : n) c = char(std::toupper(uint8_t(c))); auto it = g_icons.find(n); if (it == g_icons.end()) return nullptr;
     return it->second.c_str();
 }
+static const char* spriteOf(const char* name) { static const char kRow[] = "LWSM_ROW."; for (size_t i = 0; kRow[i]; i++) if (std::toupper(uint8_t(name[i])) != kRow[i]) return name; return "LWSM_ROW"; }  // what it is called on that sheet
 static void iconShown(const char* name, bool there) { static int told; if (told < 4) { told++; logLine("the character editor's icon %s is %s", name, there ? "there" : "missing"); } }
 typedef uint8_t (*IconFn)(void*, const char*, const char*); static IconFn g_icon;
-static uint8_t hkIcon(void* to, const char* file, const char* name) { const char* mine = sheetOf(name); if (!mine) return g_icon(to, file, name); const uint8_t r = g_icon(to, mine, name); iconShown(name, r); return r; }
+static uint8_t hkIcon(void* to, const char* file, const char* name) { const char* mine = sheetOf(name); if (!mine) return g_icon(to, file, name); const uint8_t r = g_icon(to, mine, spriteOf(name)); iconShown(name, r); return r; }
 typedef uint8_t (*SpriteFn)(void*, void**, const char*); static SpriteFn g_sprite;
-static uint8_t hkSprite(void* to, void** sheet, const char* name) { const char* mine = sheetOf(name); if (!mine) return g_sprite(to, sheet, name); const uint8_t r = g_icon(to, mine, name); iconShown(name, r); return r; }
+static uint8_t hkSprite(void* to, void** sheet, const char* name) { const char* mine = sheetOf(name); if (!mine) return g_sprite(to, sheet, name); const uint8_t r = g_icon(to, mine, spriteOf(name)); iconShown(name, r); return r; }
 
 void install(bool backpack) {
     static std::atomic<bool> done; if (done.exchange(true)) return;
@@ -397,10 +423,12 @@ void install(bool backpack) {
     const std::vector<uint8_t> frame = {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA1};
     const sm::Standins in = sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")); for (auto& i : in.icons) g_icons[i.first] = "icons\\LWSM\\parts" + std::to_string(i.second) + ".tsh";
     for (auto& s : in.shapes) g_stored[s.number] = s;
+    for (auto& s : in.bases) g_stored[s.number] = s;
+    outfits::load(in);
     AddVectoredExceptionHandler(0, onError);
     g_on = patch::put(g_base, {{0xA22FE0, {0x48, 0x8B, 0xC4, 0x55, 0x48, 0x8D, 0x68, 0xA1, 0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00}, (void*)hkFrame, (void**)&g_frame}, {0xB7EF49, frame, (void*)hkTake, (void**)&g_take}, {0x1390840, frame, (void*)hkLoot, (void**)&g_loot},
         {0x1A2940, {0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x53, 0x55, 0x56, 0x41, 0x54}, (void*)hkFind, (void**)&g_find}, {0x1AE900, {0x40, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x28, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkRead, (void**)&g_read}}, "backpack");
-    if (g_on) { installTools(test); drops::install(test); cape::install(test); trades::install(test); }
-    if (g_on && !g_icons.empty()) patch::put(g_base, {{0x52A5F0, {0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x70}, (void*)hkIcon, (void**)&g_icon}, {0x52A3F0, {0x40, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x49, 0x8B, 0xF0, 0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xD9}, (void*)hkSprite, (void**)&g_sprite}}, "icon");
+    if (g_on) { installTools(test); drops::install(test); cape::install(test); trades::install(test); survive::install(test); surprise::install(test); editor::install(test); }
+    if (g_on && (!g_icons.empty() || !in.bases.empty())) patch::put(g_base, {{0x52A5F0, {0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x70}, (void*)hkIcon, (void**)&g_icon}, {0x52A3F0, {0x40, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x49, 0x8B, 0xF0, 0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xD9}, (void*)hkSprite, (void**)&g_sprite}}, "icon");
 }
 }  // namespace native

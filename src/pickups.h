@@ -45,7 +45,7 @@ static int ready(int material, const std::string& path) {
 }
 
 // --- Bricks in the world --------------------------------------------------------------------------------------------------------------
-struct Lying { int material; int64_t cells; }; static std::map<uint8_t*, Lying> g_lying;  // game thread only
+struct Lying { int material; int64_t cells; bool own; }; static std::map<uint8_t*, Lying> g_lying;  // game thread only
 // The game says so when it takes one out of the world, for whatever reason.
 static void gone(uint8_t* part, int) { g_lying.erase(part); }
 static bool there(uint8_t* part) { return look(part, 0x1A0) == (uint8_t*)&gone && (look(part, 0x20) || look(part, 0x28)); }
@@ -65,36 +65,41 @@ static void jingle(uint8_t* who, const float* where) {
         ((void (*)(void*, void*, const void*, const float*, uintptr_t, float, float, uintptr_t, uintptr_t))(g_base + 0x7D6FB0))(sounds, who, g_base + kStudSound, pos, 0, .8f, some(1.05f, 1.2f), 0, 0);
 }
 // Where something drops: where it came from, or else next to the player.
-static void placeFor(const sm::Spot& from, const float* me, float* to) {
-    if (from.known) { for (int i = 0; i < 3; i++) to[i] = from.at[i]; to[1] += .05f; return; }
-    const float turn = some(0, 6.283f); to[0] = me[0] + std::sin(turn) * .6f; to[1] = me[1] + .45f; to[2] = me[2] + std::cos(turn) * .6f;
+static void placeFor(const sm::Spot& from, const float* me, float* to, bool away = false, bool lost = true) {  // away: the player doesn't want it, so it lands out of reach
+    const bool here = lost && from.known && std::fabs(from.at[0] - me[0]) < .4f && std::fabs(from.at[1] - me[1]) < 1 && std::fabs(from.at[2] - me[2]) < .4f;  // the player was defeated right there: around them, not on top of them
+    if (from.known && !here) { for (int i = 0; i < 3; i++) to[i] = from.at[i]; to[1] += .05f; return; }
+    for (int tries = 0; tries < 12; tries++) {  // not inside a wall, if there is anywhere else
+        const float turn = some(0, 6.283f), out = (away ? some(1.3f, 1.6f) : here ? some(.8f, 1.5f) : .6f) * (tries < 6 ? 1 : .6f); to[0] = me[0] + std::sin(turn) * out; to[1] = me[1] + .45f; to[2] = me[2] + std::cos(turn) * out; if (terrain::isFree(to)) return;
+    }
+    to[0] = me[0]; to[2] = me[2];
 }
 static void bricks(uint8_t* who, const float* me, bool riding) {
     // What lies within reach is collected, a while after it dropped, so that it can be seen.
-    std::map<int, int64_t> got; std::vector<uint8_t*> reached; const float wide = riding ? 1.7f : .55f, up = riding ? 1.7f : .85f, down = riding ? 1.7f : .55f;
+    std::map<std::pair<int, bool>, int64_t> got; std::vector<uint8_t*> reached; float reach = 1; { std::lock_guard<std::mutex> l(g_lock); reach += float(g_game.perk(sm::MAGNET)) / 100; }
+    const float wide = (riding ? 1.7f : .55f) * reach, up = (riding ? 1.7f : .85f) * reach, down = (riding ? 1.7f : .55f) * reach;
     for (auto it = g_lying.begin(); it != g_lying.end();) {
         uint8_t* part = it->first; if (!there(part)) { it = g_lying.erase(it); continue; }
         const float d[3] = {at<float>(part, 0x60) - me[0], at<float>(part, 0x64) - me[1], at<float>(part, 0x68) - me[2]};
-        if (at<float>(part, 0xE8) > kUntouchable && d[0] * d[0] + d[2] * d[2] < wide * wide && d[1] < up && d[1] > -down) reached.push_back(part);
+        if (at<float>(part, 0xE8) > (it->second.own ? 3 : kUntouchable) && d[0] * d[0] + d[2] * d[2] < wide * wide && d[1] < up && d[1] > -down) reached.push_back(part);
         ++it;
     }
-    for (uint8_t* part : reached) { auto it = g_lying.find(part); if (it == g_lying.end()) continue; got[it->second.material] += it->second.cells; g_lying.erase(it); const float where[3] = {at<float>(part, 0x60), at<float>(part, 0x64), at<float>(part, 0x68)}; jingle(who, where); call(0xE76020, part, 2, uintptr_t(0)); }
-    if (!got.empty()) { std::lock_guard<std::mutex> l(g_lock); for (auto& g : got) g_game.collected(g.first, g.second); static bool told; if (!told) { told = true; logLine("bricks: the first ones are picked up"); } }
+    for (uint8_t* part : reached) { auto it = g_lying.find(part); if (it == g_lying.end()) continue; got[{it->second.material, it->second.own}] += it->second.cells; g_lying.erase(it); const float where[3] = {at<float>(part, 0x60), at<float>(part, 0x64), at<float>(part, 0x68)}; jingle(who, where); call(0xE76020, part, 2, uintptr_t(0)); }
+    if (!got.empty()) { std::lock_guard<std::mutex> l(g_lock); for (auto& g : got) g_game.collected(g.first.first, g.second, g.first.second); static bool told; if (!told) { told = true; logLine("bricks: the first ones are picked up"); } }
 
     std::vector<sm::Loose> loose; std::map<int, std::string> paths;
     { std::lock_guard<std::mutex> l(g_lock); if (g_game.loose.empty()) return; loose.swap(g_game.loose); for (auto& x : loose) if (!paths.count(x.material)) { sm::Owned o; o.def = sm::kLooseBrick; o.material = x.material; o.shape = g_game.lookOf(o.def, o.material); const std::string m = g_game.modelOf(o); paths[x.material] = m.empty() ? "" : "Chars/Misc/Items/" + m + ".GSC"; } }
     // The game has room for a number of loose models, and studs and hearts need some too. When there are many bricks already, one of the same material gets worth more.
-    uint8_t* world = call<uint8_t*>(0x796310, who); const int room = global<int>(kRoomForParts); const size_t most = size_t(std::clamp(room / 4, 8, 60)); std::vector<sm::Loose> later; std::map<int, int64_t> direct; static double full;
+    uint8_t* world = call<uint8_t*>(0x796310, who); const int room = global<int>(kRoomForParts); const size_t most = size_t(std::clamp(room / 4, 8, 60)); std::vector<sm::Loose> later; std::map<std::pair<int, bool>, int64_t> direct; static double full;
     for (auto& x : loose) {
-        const int state = ready(x.material, paths[x.material]); if (state == 3) { direct[x.material] += x.cells; continue; }
+        const int state = ready(x.material, paths[x.material]); if (state == 3) { direct[{x.material, x.own}] += x.cells; continue; }
         if (state != 2 || !world || !global(kParts) || seconds() < full) { later.push_back(x); continue; }
-        if (g_lying.size() >= most) { bool added = false; for (auto& l : g_lying) if (l.second.material == x.material) { l.second.cells += x.cells; added = true; break; } if (!added) later.push_back(x); continue; }
-        float where[3]; placeFor(x.from, me, where); const float turn = some(0, 6.283f), fast = some(.2f, .7f), speed[3] = {std::sin(turn) * fast, some(1.f, 1.8f), std::cos(turn) * fast};
+        if (g_lying.size() >= most) { bool added = false; for (auto& l : g_lying) if (l.second.material == x.material && l.second.own == x.own) { l.second.cells += x.cells; added = true; break; } if (!added) later.push_back(x); continue; }
+        float where[3]; placeFor(x.from, me, where, x.away, x.own); const float turn = some(0, 6.283f), fast = some(.2f, .7f), speed[3] = {std::sin(turn) * fast, some(1.f, 1.8f), std::cos(turn) * fast};
         uint8_t* part = spawn(world, g_models[x.material], where, speed); if (!part) { full = seconds() + .5; later.push_back(x); static bool told; if (!told) { told = true; logLine("bricks: the game has no room for one right now"); } continue; }
-        g_lying[part] = {x.material, x.cells}; static bool told; if (!told) { told = true; logLine("bricks: the first one drops, %.2f from the player. The game has room for %d loose things", std::sqrt((where[0] - me[0]) * (where[0] - me[0]) + (where[1] - me[1]) * (where[1] - me[1]) + (where[2] - me[2]) * (where[2] - me[2])), room); }
+        g_lying[part] = {x.material, x.cells, x.own}; static bool told; if (!told) { told = true; logLine("bricks: the first one drops, %.2f from the player. The game has room for %d loose things", std::sqrt((where[0] - me[0]) * (where[0] - me[0]) + (where[1] - me[1]) * (where[1] - me[1]) + (where[2] - me[2]) * (where[2] - me[2])), room); }
     }
     if (later.empty() && direct.empty()) return;
-    std::lock_guard<std::mutex> l(g_lock); g_game.loose.insert(g_game.loose.begin(), later.begin(), later.end()); for (auto& d : direct) g_game.collected(d.first, d.second);
+    std::lock_guard<std::mutex> l(g_lock); g_game.loose.insert(g_game.loose.begin(), later.begin(), later.end()); for (auto& d : direct) g_game.collected(d.first.first, d.second, d.first.second);
 }
 
 // --- Weapons and armor ----------------------------------------------------------------------------------------------------------------
@@ -103,13 +108,23 @@ static bool gear(uint8_t* who, const float* me, const sm::Dropped& x) {
     { std::lock_guard<std::mutex> l(g_lock); const sm::Stand* s = g_game.standOf(x.stand); const sm::Owned* o = nullptr; for (auto& w : g_game.waiting) if (w.stand == x.stand) o = &w; if (!s || !o) return true; type = s->type; label = g_game.label(*o); like = g_game.like[o->def]; model = g_game.modelOf(*o); }
     uint8_t *list = global(kOwned), *kind = typeOf(type), *world = call<uint8_t*>(0x796310, who), *maker = global(kItemMaker); if (!list || !kind || !world || !maker) return false;
     takeAway(list, who, kind); if (!become(kind, like, model)) return false;
-    show(kind, label); float to[3]; placeFor(x.from, me, to); alignas(16) const float pos[4] = {to[0], to[1] + .1f, to[2], 1};
+    show(kind, label); float to[3]; placeFor(x.from, me, to, x.away); alignas(16) const float pos[4] = {to[0], to[1] + .1f, to[2], 1};
     auto make = at<uint8_t* (*)(void*, void*, void*, uintptr_t, uintptr_t, const float*)>(at<uint8_t*>(maker, 0), 0x1A8); uint8_t* item = make(maker, world, kind, 0, 0, pos); if (!item) return false;
     if (uint8_t* body = call<uint8_t*>(0xC8E520, item)) { const float turn = some(0, 6.283f); alignas(16) const float speed[4] = {std::sin(turn) * 1.2f, 2.2f, std::cos(turn) * 1.2f, 0}; call(0xC8EAF0, body, item, (const void*)speed); }
     static int told; if (told < 10) { told++; logLine("a %s drops", label.c_str()); }
     return true;
 }
+// Something of the game's own, like food. If it was the player's, it isn't any more once it lies there.
+static void meal(uint8_t* who, const float* me, const sm::Meal& x) {
+    uint8_t *list = global(kOwned), *kind = typeOf(x.type), *world = call<uint8_t*>(0x796310, who), *maker = global(kItemMaker); if (!list || !kind || !world || !maker || (x.theirs && stateOf(list, x.type.c_str()) < 2)) return;
+    float to[3]; placeFor(x.from, me, to, x.away); alignas(16) const float pos[4] = {to[0], to[1] + .1f, to[2], 1};
+    auto make = at<uint8_t* (*)(void*, void*, void*, uintptr_t, uintptr_t, const float*)>(at<uint8_t*>(maker, 0), 0x1A8); uint8_t* item = make(maker, world, kind, 0, 0, pos); if (!item) return;
+    if (uint8_t* body = call<uint8_t*>(0xC8E520, item)) { const float turn = some(0, 6.283f); alignas(16) const float speed[4] = {std::sin(turn), 2, std::cos(turn), 0}; call(0xC8EAF0, body, item, (const void*)speed); }
+    if (x.theirs) lose(list, who, kind);
+    static int told; if (told < 5) { told++; logLine("%s drops%s", x.type.c_str(), x.theirs ? " out of the player's backpack" : ""); }
+}
 static void gears(uint8_t* who, const float* me) {
+    { std::vector<sm::Meal> food; { std::lock_guard<std::mutex> l(g_lock); food.swap(g_game.meals); } for (auto& x : food) meal(who, me, x); }
     std::vector<sm::Dropped> all; { std::lock_guard<std::mutex> l(g_lock); all.swap(g_game.dropped); }
     for (auto& x : all) if (!gear(who, me, x)) { static bool told; if (!told) { told = true; logLine("an item couldn't be dropped, so the player gets it directly"); } std::lock_guard<std::mutex> l(g_lock); g_game.pickedUp(x.stand); }
 }
@@ -119,8 +134,8 @@ static void frame(uint8_t* who, bool riding) {
     bool brick = g_on && g_bricks, item = g_on && g_gear;
     {
         std::lock_guard<std::mutex> l(g_lock); brick = brick && g_game.shapeOf(sm::kLooseBrick); g_game.bricksDrop = brick; g_game.gearDrops = item;
-        if (!brick) { for (auto& x : g_game.loose) g_game.collected(x.material, x.cells); g_game.loose.clear(); }
-        if (!item) { for (auto& x : g_game.dropped) g_game.pickedUp(x.stand); g_game.dropped.clear(); }
+        if (!brick) { for (auto& x : g_game.loose) g_game.collected(x.material, x.cells, x.own); g_game.loose.clear(); }
+        if (!item) { for (auto& x : g_game.dropped) g_game.pickedUp(x.stand); g_game.dropped.clear(); g_game.meals.clear(); }
         if (g_game.stands.empty() ? false : g_object.empty()) g_object = "?";
     }
     if (!who || (!brick && !item)) return;

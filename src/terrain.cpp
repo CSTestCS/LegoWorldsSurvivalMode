@@ -146,6 +146,33 @@ static void* hkJob(void* job, void* palette, void* params) {
     return g_job(job, palette, params);
 }
 
+// --- What is there -------------------------------------------------------------------------------------------------------------
+// The game tells what kind of cell is at a place in the world. This looks at the surface at a number of places nearby.
+static constexpr uint32_t kCellAt = 0xFEE210; static std::atomic<bool> g_look;
+std::vector<int> around(const float* place) {
+    std::vector<int> found; if (!g_look) return found;
+    uint8_t* world = read<uint8_t*>(g_base, kWorld); if (!world || !read<uint8_t*>(world, 0x280)) return found;
+    int kinds[256]; { std::lock_guard<std::mutex> l(g_lock); readTypes(); std::copy(g_kind, g_kind + 256, kinds); }
+    if (!g_table) return found;
+    const uint32_t air = read<uint32_t>(g_base, kAir);
+    for (int i = 0; i < 24; i++) {
+        const float turn = float(i) * 2.4f, away = .25f + float(i) * .2f; alignas(16) float at[4] = {place[0] + std::sin(turn) * away, place[1] + 1.5f, place[2] + std::cos(turn) * away, 1};
+        for (int down = 0; down < 40; down++, at[1] -= .1f) {
+            if (at[1] < 0) break;
+            const uint32_t cell = uint32_t(((int (*)(void*, const float*))(g_base + kCellAt))(world, at)); if (cell == air || cell > 255) continue;
+            if (const int k = kinds[cell]; k >= 0) { if (std::find(found.begin(), found.end(), k) == found.end()) found.push_back(k); break; }
+        }
+    }
+    return found;
+}
+
+// Nothing solid is there, as far as that is known.
+bool isFree(const float* place) {
+    if (!g_look) return true;
+    uint8_t* world = read<uint8_t*>(g_base, kWorld); if (!world || !read<uint8_t*>(world, 0x280)) return true;
+    alignas(16) const float at[4] = {place[0], place[1], place[2], 1}; return uint32_t(((int (*)(void*, const float*))(g_base + kCellAt))(world, at)) == read<uint32_t>(g_base, kAir);
+}
+
 // --- Putting the hooks in ----------------------------------------------------------------------------------------------------
 bool active() { return g_active; }
 void install() {
@@ -160,5 +187,6 @@ void install() {
         {0x11F9310, {0x48, 0x8B, 0xC4, 0x48, 0x89, 0x48, 0x08, 0x56, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57}, (void*)hkJob, (void**)&g_job},
     };
     g_active = patch::put(g_base, hooks, "terrain");
+    const uint8_t cellAt[] = {0x48, 0x8B, 0xC4, 0x57, 0x48}; g_look = patch::same(g_base + kCellAt, cellAt, sizeof cellAt);
 }
 }  // namespace terrain

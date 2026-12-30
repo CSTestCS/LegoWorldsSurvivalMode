@@ -62,17 +62,17 @@ static bool isPlayer(uintptr_t obj) {
 }
 
 extern "C" int __attribute__((used)) lwsm_onHealth(uintptr_t obj, int oldHp, int newHp, const void* part) {
-    sm::Spot where; const int mine = native::isPlayers(part, &where); std::lock_guard<std::mutex> l(g_lock);
+    sm::Spot where; std::string who; const int mine = native::isPlayers(part, &where, &who); const bool lava = native::inLava(); std::lock_guard<std::mutex> l(g_lock);
     g_healthEvents++;
     if (mine > 0 || (mine < 0 && isPlayer(obj))) {
         if (!g_playerSeen) logLine("player health identified (%d -> %d)", oldHp, newHp);
         g_playerSeen = obj;
-        return g_game.onPlayerHealth(oldHp, newHp, rand() % 100);
+        return g_game.onPlayerHealth(oldHp, newHp, rand() % 100, lava, where, unsigned(rand()));
     }
     // Until the player has been recognised once, this could be the player, and extra damage must not go to them.
     if (mine < 0 && !g_playerSeen) return newHp;
     int hp = g_game.onEnemyHealth(oldHp, newHp, rand() % 100);
-    if (hp < oldHp && hp <= 0) g_game.enemyDefeated(rand() % 100, rand(), where);
+    if (hp < oldHp && hp <= 0) g_game.enemyDefeated(rand() % 100, rand(), where, who);
     return hp;
 }
 
@@ -173,9 +173,45 @@ static void installHooks() {
 
 // ---------------------------------------------------------------- saving
 
-static void saveGame() {  // g_lock held
-    if (g_game.dirty && sm::writeFile(g_dir / L"save.txt", g_game.toText())) g_game.dirty = false;
+// Each of the game's saved games has a survival mode of its own, in a file with the same number. The game says which one is being played and
+// which there are. All of this with g_lock held.
+namespace saves {
+enum { NOTHING = -9, NEW = -1, SINGLE = 4 };                          // NEW: a game that hasn't been saved yet. SINGLE: another version of the game, where that isn't known
+static int g_now = NOTHING, g_asked = NOTHING; static double g_since; static unsigned g_before; static bool g_seen[4], g_gone[4]; static double g_last[4];
+static bool known() { return g_now != NOTHING; }
+static sm::fs::path file(int n) { return n == SINGLE ? g_dir / L"save.txt" : g_dir / L"saves" / (L"slot" + std::to_wstring(n + 1) + L".txt"); }
+static sm::fs::path older(const sm::fs::path& p) { sm::fs::path o = p; o.replace_extension(L".old.txt"); return o; }
+static void setAside(const sm::fs::path& p) { std::error_code ec; if (!sm::fs::exists(p, ec)) return; sm::fs::remove(older(p), ec); sm::fs::rename(p, older(p), ec); }
+static void write() {
+    if (!g_game.dirty || g_now == NOTHING || g_now == NEW) return;
+    std::error_code ec; if (g_now != SINGLE) sm::fs::create_directories(g_dir / L"saves", ec);
+    if (sm::writeFile(file(g_now), g_game.toText())) g_game.dirty = false;
 }
+static void adopt(const std::string& text) { g_game.fromText(text); g_game.messages.clear(); if (g_game.enabled && !g_game.toolsGiven) g_game.setEnabled(true); g_game.unlocked.clear(); g_game.locksKnown = false; }  // a save from before tools existed
+static void open(int n, bool there) {
+    const sm::fs::path p = file(n); std::error_code ec; std::string text = sm::readFile(p); const char* how = text.empty() ? "is new" : "goes on";
+    g_game.fromText(text); if (n != SINGLE && !text.empty() && (g_gone[n] || (g_game.gameSaved && !there))) { setAside(p); text.clear(); how = "starts over, because the saved game it belonged to is gone"; }
+    // Before each saved game had its own, there was one for all of them. It goes to the first that is played.
+    if (n != SINGLE && text.empty() && there && !g_gone[n]) if (const std::string old = sm::readFile(g_dir / L"save.txt"); !old.empty()) { text = old; setAside(g_dir / L"save.txt"); how = "takes over what there was"; }
+    adopt(text); g_now = n; if (n != SINGLE) { g_gone[n] = false; if (there) g_game.gameSaved = true; } g_game.dirty = g_game.dirty || !text.empty();
+    logLine("survival mode for %s %s: it is %s, %zu items owned", n == SINGLE ? "all saved games" : ("saved game " + std::to_string(n + 1)).c_str(), how, g_game.enabled ? "on" : "off", g_game.bag.size());
+}
+static void follow() {  // every frame
+    bool there[4] = {}; const int n = native::slot(there); const double now = seconds();
+    if (n == -2) { if (g_now == NOTHING) open(SINGLE, true); return; }
+    if (g_now == SINGLE) return;
+    unsigned all = 0; for (int i = 0; i < 4; i++) { if (there[i]) { g_seen[i] = true; g_last[i] = now; all |= 1u << i; } else if (g_seen[i] && now - g_last[i] > 2) { g_seen[i] = false; g_gone[i] = true; logLine("saved game %d was deleted", i + 1); } }
+    if (n == -3) return;
+    if (n != g_asked) { g_asked = n; g_since = now; if (n < 0) g_before = all; }
+    if (n >= 0 && g_now >= 0 && n != g_now) { write(); adopt(""); g_now = NOTHING; }
+    if (!native::hasPlayer()) { g_since = now; return; }
+    if (now - g_since < (n < 0 ? 5 : 1)) return;
+    if (n == g_now && !(n >= 0 && g_gone[n])) { if (n >= 0 && there[n] && !g_game.gameSaved) { g_game.gameSaved = true; g_game.dirty = true; } return; }
+    if (n < 0) { write(); adopt(""); g_now = NEW; g_before = all; logLine("a new game, which isn't saved yet"); return; }
+    if (g_now == NEW && !(g_before >> n & 1)) { setAside(file(n)); g_now = n; g_gone[n] = false; g_game.gameSaved = there[n]; g_game.dirty = true; write(); logLine("the new game is saved as number %d", n + 1); return; }
+    write(); open(n, there[n]);
+}
+}  // namespace saves
 
 // ---------------------------------------------------------------- overlay
 
@@ -235,11 +271,12 @@ static void durabilityBar(const sm::Owned& o, float width) {
     ImGui::PopStyleColor();
 }
 
+static std::string abilities(const sm::ItemDef& d) { std::string o; for (auto& p : d.perks) o += (o.empty() ? "" : "\n") + std::string(sm::kPerks[p.first].name) + ": " + sm::perkText(p.first, p.second); return o; }
 static std::string statText(const sm::ItemDef& d, int m) {
     sm::Stats s = sm::statsFor(d, m);
     if (d.slot > sm::WEAPON) { char b[80]; snprintf(b, sizeof b, "%.1f uses per second, %d durability", s.power / 100. / sm::kToolSeconds[d.slot - sm::BUILD], s.durability); return b; }
     return (d.slot == sm::WEAPON ? "+" + std::to_string(s.power) + "% damage dealt, " : "-" + std::to_string(s.power) + "% damage taken, ") +
-           std::to_string(s.durability) + " durability" + (d.dig ? ", +" + std::to_string(d.dig) + "% bricks when digging" : "");
+           std::to_string(s.durability) + " durability" + (d.dig ? ", +" + std::to_string(d.dig) + "% bricks when digging" : "") + (d.perks.empty() ? "" : d.perks.size() == 1 ? ", 1 ability" : ", " + std::to_string(d.perks.size()) + " abilities");
 }
 
 static void brickPicture(int material, float size) {
@@ -249,19 +286,59 @@ static void brickPicture(int material, float size) {
 }
 static bool matches(const std::string& name, const char* want) { auto low = [](std::string s) { for (char& c : s) c = char(tolower(uint8_t(c))); return s; }; return low(name).find(low(want)) != std::string::npos; }
 static void materialsTab() {
-    static char find[40]; static bool all;
+    static char find[40]; static bool all; static int chosen = -1, amount = 10;
     ImGui::SetNextItemWidth(220); ImGui::InputTextWithHint("##find", "Search", find, sizeof find); ImGui::SameLine(); ImGui::Checkbox("Show the ones I haven't found", &all);
     int have = 0; for (char k : g_game.known) have += k; ImGui::SameLine(0, 30); ImGui::TextDisabled("%d of %d found", have, sm::materialCount());
-    ImGui::BeginChild("materials"); int columns = std::max(1, int(ImGui::GetContentRegionAvail().x / 250));
+    ImGui::TextDisabled("Click a material to drop some of its bricks."); ImGui::BeginChild("materials"); int columns = std::max(1, int(ImGui::GetContentRegionAvail().x / 250));
     if (ImGui::BeginTable("m", columns)) {
         for (int i = 0; i < sm::materialCount(); i++) {
             const sm::Material& m = sm::gMaterials[size_t(i)]; bool known = g_game.known[size_t(i)]; if ((!known && !all) || !matches(m.name, find)) continue;
-            ImGui::TableNextColumn(); ImGui::PushID(i); ImVec2 at = ImGui::GetCursorPos(); ImGui::Selectable("##pick", false, 0, {0, 24});
-            ImGui::SetItemTooltip("%s", sm::effectText(m).c_str()); ImGui::SetCursorPos(at); brickPicture(i, 20); ImGui::SameLine(); if (known) ImGui::Text("%s  %d", m.name.c_str(), g_game.bricks(i)); else ImGui::TextDisabled("%s", m.name.c_str()); ImGui::PopID();
+            ImGui::TableNextColumn(); ImGui::PushID(i); ImVec2 at = ImGui::GetCursorPos(); if (ImGui::Selectable("##pick", false, 0, {0, 24}) && known && g_game.bricks(i) > 0) { chosen = i; ImGui::OpenPopup("throw"); }
+            ImGui::SetItemTooltip("%s", sm::effectText(m).c_str()); ImGui::SetCursorPos(at); brickPicture(i, 20); ImGui::SameLine(); if (known) ImGui::Text("%s  %d", m.name.c_str(), g_game.bricks(i)); else ImGui::TextDisabled("%s", m.name.c_str());
+            if (chosen == i && ImGui::BeginPopup("throw")) {
+                const int have = g_game.bricks(i); amount = std::clamp(amount, 1, std::max(1, have)); ImGui::Text("%s", m.name.c_str()); ImGui::SetNextItemWidth(220); ImGui::SliderInt("##amount", &amount, 1, std::max(1, have), "%d", ImGuiSliderFlags_AlwaysClamp | (have > 500 ? ImGuiSliderFlags_Logarithmic : 0));
+                ImGui::BeginDisabled(!g_game.bricksDrop || have < 1); if (ImGui::Button("Drop them")) { g_game.dropBricks(i, amount); ImGui::CloseCurrentPopup(); } ImGui::SameLine(); if (ImGui::Button("All")) amount = have; ImGui::EndDisabled(); ImGui::EndPopup();
+            }
+            ImGui::PopID();
         }
         ImGui::EndTable();
     }
     ImGui::EndChild();
+}
+
+// Food the player has, and what lets them eat it.
+static void foodTab() {
+    ImGui::TextWrapped("Wounds don't heal by themselves. Eat something: take it out of your backpack and attack with it in hand, or use the buttons here. Creatures and enemies leave food behind when they are defeated, and food you find in chests or get from others works too.");
+    if (!native::eats()) { ImGui::TextWrapped("This game version is different, so eating doesn't work in it."); return; }
+    ImGui::Spacing(); if (g_game.larder.empty()) ImGui::TextDisabled("You have nothing to eat.");
+    for (size_t i = 0; i < g_game.larder.size(); i++) { auto& f = g_game.larder[i]; ImGui::PushID(int(i)); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(f.second.c_str()); ImGui::SameLine(220); ImGui::TextDisabled("%d%% of your health", g_game.foods[f.first]); ImGui::SameLine(420); ImGui::BeginDisabled(!g_game.enabled); if (ImGui::Button("Eat", {80, 0})) native::eat(f.first); ImGui::EndDisabled(); ImGui::PopID(); }
+}
+// What has to be done for the characters that need more than being found.
+static void charactersTab() {
+    if (g_game.names.empty()) { ImGui::TextWrapped("The characters you make in Survival Forge are listed here."); return; }
+    for (auto& n : g_game.names) {
+        const bool has = g_game.unlocked.count(n.first); ImGui::PushID(n.first.c_str()); ImGui::Text("%s", n.second.c_str()); ImGui::SameLine(240);
+        if (has) ImGui::TextColored({.4f, .9f, .4f, 1}, "unlocked");
+        else {
+            const std::string task = g_game.task(n.first); auto l = g_game.locks.find(n.first); const auto p = g_game.progress(n.first);
+            if (task.empty()) ImGui::TextDisabled("%s", g_game.met.count(n.first) ? "found, but not unlocked yet" : "find them with the Discovery Tool");
+            else if (g_game.earned.count(n.first)) ImGui::TextDisabled("done. Now find them with the Discovery Tool");
+            else { ImGui::PushTextWrapPos(); ImGui::Text("%c%s%s", toupper(uint8_t(task[0])), task.c_str() + 1, l->second.how.find ? ", and find them with the Discovery Tool" : ""); ImGui::PopTextWrapPos(); if (p.second > 1) { char b[60]; snprintf(b, sizeof b, "%lld of %lld", (long long)p.first, (long long)p.second); ImGui::ProgressBar(float(p.first) / float(p.second), {240, 0}, b); } }
+        }
+        ImGui::PopID(); ImGui::Separator();
+    }
+}
+static void settingsTab() {
+    if (ImGui::Checkbox("Keep everything when defeated", &g_game.keep)) g_game.dirty = true;
+    ImGui::PushTextWrapPos(); ImGui::TextDisabled("When this is off, being defeated makes you drop %d random things you have where it happened. Up to %d bricks of a material count as one. Pick them up again before you leave, or they are gone.", sm::Survival::kLost, sm::Survival::kStack);
+    ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+    if (saves::g_now == saves::NEW) ImGui::TextUnformatted("This is a new game. What you have here is kept once the game has saved it."); else if (saves::g_now != saves::SINGLE) ImGui::Text("This belongs to saved game %d. The others have their own.", saves::g_now + 1); else ImGui::TextUnformatted("This game version is different, so all saved games share one survival mode.");
+    if (ImGui::Button("Start survival over...")) ImGui::OpenPopup("Start over?");
+    ImGui::SameLine(); ImGui::TextDisabled("Only for this saved game."); ImGui::PopTextWrapPos();
+    if (ImGui::BeginPopupModal("Start over?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Everything survival mode has given you in this saved game is gone for good:\nweapons, armor, tools, bricks, known materials and what you did for characters.\nThe game's own things and your settings stay.");
+        if (ImGui::Button("Start over", {120, 0})) { g_game.startOver(); logLine("survival mode starts over"); ImGui::CloseCurrentPopup(); } ImGui::SameLine(); if (ImGui::Button("Cancel", {120, 0})) ImGui::CloseCurrentPopup(); ImGui::EndPopup();
+    }
 }
 
 static void drawMenu() {
@@ -270,6 +347,7 @@ static void drawMenu() {
     ImGui::SetNextWindowSize({std::min(800.f, io.DisplaySize.x * .9f), std::min(560.f, io.DisplaySize.y * .9f)}, ImGuiCond_Appearing);
     bool open = true;
     ImGui::Begin("Survival Mode", &open, ImGuiWindowFlags_NoCollapse);
+    if (!saves::known()) { ImGui::TextWrapped("Load a saved game or start a new one. Each saved game has its own survival mode, so there is nothing to show until you are in one."); ImGui::End(); if (!open) g_menuOpen = false; return; }
     bool on = g_game.enabled;
     if (ImGui::Checkbox("Survival Mode is on", &on)) g_game.setEnabled(on);
     ImGui::SameLine(0, 30);
@@ -279,7 +357,7 @@ static void drawMenu() {
         if (ImGui::BeginTabItem("My gear")) {
             ImGui::BeginChild("list");
             if (g_game.bag.empty()) ImGui::TextWrapped("Nothing here yet. Make something in the Workshop, or look in chests.");
-            ImGuiListClipper rows; rows.Begin(int(g_game.bag.size())); while (rows.Step()) for (int i = rows.DisplayStart; i < rows.DisplayEnd; i++) {
+            int dropped = -1; ImGuiListClipper rows; rows.Begin(int(g_game.bag.size())); while (rows.Step()) for (int i = rows.DisplayStart; i < rows.DisplayEnd; i++) {
                 sm::Owned& o = g_game.bag[i];
                 const sm::ItemDef& d = *g_game.def(o.def);
                 bool worn = g_game.equipped[d.slot] == i;
@@ -287,10 +365,10 @@ static void drawMenu() {
                 drawIcon(d, o.material, 48); ImGui::SameLine();
                 ImGui::BeginGroup();
                 ImGui::Text("%s%s", g_game.label(o).c_str(), !worn ? "" : d.slot == sm::WEAPON ? "  (in hand)" : "  (equipped)");
-                ImGui::TextDisabled("%s", statText(d, o.material).c_str());
+                ImGui::TextDisabled("%s", statText(d, o.material).c_str()); if (!d.perks.empty()) ImGui::SetItemTooltip("%s", abilities(d).c_str());
                 durabilityBar(o, 220);
                 ImGui::EndGroup();
-                ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 320));
+                ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 390));
                 if (d.slot == sm::WEAPON && native::active()) {  // the game decides what is in hand
                     ImGui::BeginDisabled(worn || (o.stand < 0 && !g_game.fits(d))); if (ImGui::Button(worn ? "In hand" : "Take out", {80, 0}) && g_game.bring(i)) native::hold(o.stand);
                     ImGui::EndDisabled();
@@ -302,11 +380,20 @@ static void drawMenu() {
                 char label[40]; if (!cost) strcpy(label, "Full"); else if (withBricks) snprintf(label, sizeof label, bricks == 1 ? "Repair (1 brick)" : "Repair (%d bricks)", bricks); else snprintf(label, sizeof label, "Repair (%d)", cost);
                 if (ImGui::Button(label, {180, 0}) && (withBricks || spendStuds(cost))) { if (withBricks) g_game.gain(o.material, -int64_t(bricks) * sm::Survival::kBrick); o.durability = sm::statsFor(d, o.material).durability; g_game.dirty = true; }
                 ImGui::EndDisabled();
+                ImGui::SameLine(); ImGui::BeginDisabled(!g_game.gearDrops || !g_game.droppable(d)); if (ImGui::Button("Drop", {60, 0})) dropped = i; ImGui::EndDisabled();
+                ImGui::SetItemTooltip("Puts it on the ground in front of you. It is gone if you leave it there.");
                 ImGui::PopID();
                 ImGui::Separator();
             }
+            if (dropped >= 0) g_game.drop(dropped);
+            if (!g_game.pack.empty()) {
+                ImGui::SeparatorText("Everything else in your backpack"); std::string gone; ImGuiListClipper more; more.Begin(int(g_game.pack.size()));
+                while (more.Step()) for (int i = more.DisplayStart; i < more.DisplayEnd; i++) { auto& x = g_game.pack[size_t(i)]; ImGui::PushID(x.first.c_str()); ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(x.second.c_str()); ImGui::SameLine(330); ImGui::BeginDisabled(!g_game.enabled || !g_game.gearDrops); if (ImGui::Button("Drop", {60, 0})) gone = x.first; ImGui::EndDisabled(); ImGui::PopID(); }
+                if (!gone.empty()) g_game.dropOther(gone);
+            }
             ImGui::EndChild(); ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("Food")) { foodTab(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Workshop")) {
             static int mat = 0; static char find[40]; mat = std::clamp(mat, 0, sm::materialCount() - 1);
             if (!g_game.known[size_t(mat)]) for (int m = 0; m < sm::materialCount(); m++) if (g_game.known[size_t(m)]) { mat = m; break; }
@@ -335,7 +422,7 @@ static void drawMenu() {
                 drawIcon(d, mat, 48); ImGui::SameLine();
                 ImGui::BeginGroup();
                 ImGui::Text("%s %s", material.name.c_str(), d.name.c_str());
-                ImGui::TextDisabled("%s", statText(d, mat).c_str());
+                ImGui::TextDisabled("%s", statText(d, mat).c_str()); if (!d.perks.empty()) ImGui::SetItemTooltip("%s", abilities(d).c_str());
                 ImGui::EndGroup();
                 ImGui::SameLine(std::max(330.f, ImGui::GetWindowWidth() - 200));
                 const int bricks = sm::statsFor(d, mat).bricks;
@@ -360,6 +447,8 @@ static void drawMenu() {
             ImGui::TextWrapped("Building, painting and raising land use up bricks of the material you put down. Whatever breaks terrain makes its bricks drop there for you to pick up: tools, spades, pickaxes, pneumatic hammers, explosions and vehicles. The Discovery Tool only places what you picked up with it, %d things at most. What you take out of your backpack is always yours to use.", sm::Survival::kMaxCarried);
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("Characters")) { charactersTab(); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Settings")) { settingsTab(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Loot")) {
             ImGui::TextDisabled("Ctrl+click a slider to type a number."); ImGui::Spacing();
             for (int i = 0; i < sm::RATE_COUNT; i++) {
@@ -384,6 +473,7 @@ static void drawMenu() {
             if (native::hasPlayer()) { row("Bricks", g_game.bricksDrop, "drop where you dig", "go straight to you, because their model isn't there. Press Install in Survival Forge"); row("Found gear", g_game.gearDrops, "drops on the ground", "goes straight to you"); }
             char places[64]; snprintf(places, sizeof places, "room for %zu in the backpack, %zu in use", g_game.stands.size(), size_t(std::count_if(g_game.bag.begin(), g_game.bag.end(), [](const sm::Owned& o) { return o.stand >= 0; }))); row("Items", !g_game.stands.empty(), places, "not added yet. Press Install in Survival Forge again");
             row("Trader", native::traderSells(), "sells gear", "sells only the game's own things, because this game version is different"); row("Characters", native::friendsTrade(), "trade gear", "trade only the game's own things, because this game version is different");
+            row("Food", native::eats(), "can be eaten", "can't be eaten in this game version"); row("Wounds", native::mends(), "only heal with food", "heal by themselves, because this game version is different");
             row("Item models", scene::armorSeen(), "loaded", "none seen yet. Take something out of your backpack");
             if (g_care) ImGui::TextWrapped("The game crashed while starting, so %s. \"Install again\" in Survival Forge turns everything on again.", crash::kCare[g_care]);
             row("Materials", !sm::gBiomes.empty(), "read from your game", "the built-in list is used. Press Install in Survival Forge again to read your game's own");
@@ -409,7 +499,7 @@ static void drawHud(double now) {
     if (now < until) {
         ImGui::SetNextWindowPos({size.x / 2, size.y * .2f}, 0, {.5f, .5f}); ImGui::SetNextWindowBgAlpha(.7f);
         ImGui::Begin("##toast", nullptr, flags); ImGui::TextUnformatted(toast.c_str()); ImGui::End();
-    } else if (!g_opened && (now < 30 || !g_game.enabled)) {  // stays until the menu was found once
+    } else if (!g_opened && (now < 30 || (saves::known() && !g_game.enabled))) {  // stays until the menu was found once
         ImGui::SetNextWindowPos({size.x / 2, 12}, 0, {.5f, 0}); ImGui::SetNextWindowBgAlpha(.7f);
         ImGui::Begin("##hint", nullptr, flags); ImGui::TextUnformatted("Press F8 or Insert for Survival Mode (on many laptops: Fn + F8)"); ImGui::End();
     }
@@ -470,10 +560,9 @@ static void drawFrame(IDXGISwapChain* chain) {
         auto gear = sm::gearFromText(sm::readFile(g_dir / L"gear.txt")); sm::addGear(g_game.defs, gear);
         g_game.defs.insert(g_game.defs.end(), custom.begin(), custom.end()); g_game.defs.push_back(sm::looseBrick());
         sm::applyOwners(sm::readFile(g_dir / L"owners.txt"), g_game.defs); g_game.places(sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")));
-        g_game.fromText(sm::readFile(g_dir / L"save.txt"));
-        if (g_game.enabled && !g_game.toolsGiven) g_game.setEnabled(true);  // a save from before tools existed
+        g_game.useLocks(sm::unlocksFromText(sm::readFile(g_dir / L"unlocks.txt"))); g_game.chances = sm::chancesFromText(sm::readFile(g_dir / L"chances.txt")); g_game.foods = sm::foodsFromText(sm::readFile(g_dir / L"foods.txt"));
         srand(GetTickCount());
-        logLine("%zu weapons and tools from the game, %zu custom items, %zu items owned, %zu places in the backpack", gear.size(), custom.size(), g_game.bag.size(), g_game.stands.size());
+        logLine("%zu weapons and tools from the game, %zu custom items, %zu places in the backpack, %zu kinds of food, %zu characters with something to do first", gear.size(), custom.size(), g_game.stands.size(), g_game.foods.size(), g_game.locks.size());
     }
     ID3D11Device* dev = nullptr;
     if (FAILED(chain->GetDevice(__uuidof(ID3D11Device), (void**)&dev))) return;
@@ -509,7 +598,7 @@ static void drawFrame(IDXGISwapChain* chain) {
         std::lock_guard<std::mutex> l(g_lock);
         double now = ImGui::GetTime();
         static double nextTick = 1;
-        if (now >= nextTick) { nextTick = now + 1; g_game.tickSecond(); saveGame(); }
+        saves::follow(); if (now >= nextTick) { nextTick = now + 1; if (saves::known()) { g_game.tickSecond(); saves::write(); } }
         drawHud(now);
         if (g_menuOpen) drawMenu();
     }

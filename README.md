@@ -28,8 +28,16 @@ with the app, switch to another one first.
   for it instead of one of the game's things. In the F8 workshop gear is only made, from bricks, and repaired.
 - **Loot** in the F8 menu sets how often gear and bricks turn up: from enemies, digging, studs, chests, the trader and characters who
   trade, how many bricks terrain gives and what studs are worth.
-- **What you made for a character** is locked until you have unlocked that character: its parts in the character editor, and its
-  weapons and armor in the workshop and in chests. Things no character uses are open from the start.
+- **Health** doesn't come back by itself. Eat food: hold it and attack, or use the Food page in the F8 menu. Enemies and creatures
+  sometimes leave some behind.
+- **Dropping things:** the F8 menu drops gear, everything else in your backpack, and bricks (Materials page). It is gone if you leave it there.
+- **Keep everything when defeated** (F8 > Settings) is on at first. When it is off, you drop 10 random things where you were
+  defeated. Up to 64 bricks of a material count as one thing. The five building tools stay with you.
+- **Every saved game** has a survival mode of its own. A new game starts without one, and F8 > Settings > Start survival over resets it.
+- **The game's character editor** only has what you unlocked. A part you made is there once you found and unlocked a character who
+  has it on, looking the way it does on them. Armor is there once you had it, only in the materials you had it in.
+- **What you made for a character** is locked until you have unlocked that character, also in the workshop and in chests.
+- **Characters you made** can ask for something first, like defeating enemies. F8 > Characters shows what is left to do.
 - **Weapons and tools** are the game's own: every one the app can read from your game files can be made in the workshop from every
   material. Spades, pickaxes, drills and pneumatic hammers collect more bricks.
 - **Materials** are the game's own: grass, mud, sand, stone, lava, ice, wood, crystal, candy, water, the LEGO colors,
@@ -66,9 +74,11 @@ with the app, switch to another one first.
   swings and flutters like every other cape. The preview in the app shows it at rest. You wear one cape at a time.
 - **Armor that bends:** with "Bends with the body" on, the app cuts extra edges into the model at every joint it crosses, gives it
   the character's own bone weights, and the mod moves it with the bones in the game. **Pose** under the preview shows how it bends.
+- **Abilities:** armor can have any of 17, such as speed, high jump, double jump, walking on water, being lava proof or healing.
+  They work while it is worn.
 - **Character parts:** add hats, hair, back items, capes, beards, faces, and torso, arm, hip and leg prints to the
   game's character editor. Set a print's position, size and the color behind it here, and it looks the same everywhere it is used.
-  Each has its own icon there, and so does every character.
+  Each has its own icon there, and so does every character. A part is only in the game once one of your characters has it on.
   A torso print only shows on the front, unless you give the back its own picture or the same one.
 - **Bodies, arms, hands, hips and legs** can be models of your own. The app gives them the character's own bones, like armor that bends,
   and the mod draws them in place of the game's. Model one arm, hand or leg and
@@ -76,8 +86,11 @@ with the app, switch to another one first.
 - **Left and right** arms, hands and legs of a character can be different ones.
 - **Characters:** combine any part in the game with your own. Give each part one of the game's own colors or any other,
   and type or drag its position, rotation and size. Choose how the character moves, which of the game's weapons, tools and
-  items it carries (as it is, or made of any material), which of your armor it wears and what that is made of, whether it is friendly or attacks you, where it lives and what it costs. Buying it in the game unlocks its
-  parts, including the new colors.
+  items it carries (as it is, or made of any material), which of your armor it wears and what that is made of, whether it is friendly or attacks you, where it lives, and what
+  has to be done to unlock it: finding it, paying studs, defeating it or others, getting an item, collecting bricks, unlocking
+  someone else, eating, or surviving for a while.
+- **Random gear:** a character can have lists of weapons, helmets, chestplates and leggings. Each time it appears, each kind has a 25%
+  chance to be something from its list, made of a material from the ground nearby or of what it usually has there.
 
 - **Biomes:** start from one of the game's or from plain hills. Set the shapes of the land, the bricks in every layer and height, water,
   sky, sounds, characters, plants, chests and buildings, and where it is found: as a small world, in bigger worlds, or as a choice when
@@ -99,8 +112,7 @@ with the app, switch to another one first.
 - **Saves from earlier versions** keep their bricks times ten, and gear costs about ten times more. Digs give more now.
 - **Water, clouds and music bricks** are in the list too. The 24 music notes count as one material.
 - **Placed things** are counted, not told apart: picking up a chair lets you place one thing of any kind.
-- **Your own armor and weapons** are in the app's lists of parts. In the game's own character editor, helmets are among the hats
-  and chest armor among the back items. It has no list for leg armor and weapons, so give those to a character in the app.
+- **Your own armor** is in the game's character editor once you had it: helmets are among the hats and chest armor among the back items. It has no list for leg armor and weapons, so give those to a character in the app.
 - **How many of a kind:** as many as you like. The game numbers its items in blocks of 1,000 for everything it has, so
   the mod adds a shared set of up to 900 places, and each place can be any weapon or piece of armor in any material. If
   you own more than there are places, the rest stay in the F8 menu, where "Take out" swaps them in. F8 > Status shows
@@ -114,7 +126,8 @@ with the app, switch to another one first.
 - **The backpack part** belongs to the last Steam version of the game, like the terrain part. In another version, or if something in it
   fails, it switches itself off and the F8 menu is used to wield and wear things.
 - **Weapon damage** applies to any creature losing health while you have a weapon in hand, whatever caused it.
-- **Gear** is shared by all your worlds.
+- **Earlier versions** had one survival mode for all saved games. The first saved game you play takes that over.
+- **Starting a new game over an old one:** if the mod still has the old things there, use F8 > Settings > Start survival over.
 - **Other mods** that use `PATCH.DAT` files keep working; press Install again after adding one. ReShade and other mods
   that use `d3d11.dll` can't run together with this one. If another mod uses `dinput8.dll`, that file is left alone.
 - **Bending armor** follows the game's own body. On characters with another build, such as skeletons, it moves as far as their
@@ -138,6 +151,7 @@ with the app, switch to another one first.
 - `src/materials.h`: the materials. `src/loader.cpp`: makes sure the game loads the mod.
 - `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`, `rig.h`, `shape.h`, `gameitems.h`: the game's file formats. `src/content.h`, `studio.h`, `wardrobe.h`, `pile.h`, `limbmake.h`: what gets built from them.
 - `src/biome.h`, `land.h`, `biometab.h`: biomes and the sample world. `src/trades.h`: the trader and characters who trade. `src/limbs.h`: own bodies and limbs in the game.
+- `src/perks.h`: abilities, unlocking, random gear and food. `src/survive.h`, `surprise.h`, `customizer.h`, `outfits.h`: the same in the game, and its character editor.
 - `src/forge.cpp`: the app.
 
 The byte patterns for the health and stud code come from Cheat Engine tables published on fearlessrevolution.com; see `src/mod.cpp`. Everything else the

@@ -643,8 +643,10 @@ static void installTab() {
     ImGui::BulletText("Close LEGO Worlds before you install or add something, then start it from Steam. If Steam asks, pick DirectX 11.");
     ImGui::BulletText("Press F8 or Insert in the game to open the Survival menu and switch the mode on.");
     ImGui::BulletText("Make gear from bricks in that menu, find it, buy it from the trader, or get it from characters who want an item for it. It is in your backpack like any other item.");
+    ImGui::BulletText("Wounds don't heal by themselves. Eat something: hold food and attack, or use the Food page in that menu.");
+    ImGui::BulletText("Each saved game has a survival mode of its own. The Settings page in that menu starts it over and says whether you keep your things when you are defeated.");
     ImGui::BulletText("Pick armor in the backpack to put it on or take it off. It shows on whoever you play as.");
-    ImGui::BulletText("What belongs to a character you made shows up once you unlock that character.");
+    ImGui::BulletText("What a character you made has on is in the character editor once you unlock that character, and armor once you had it, in the material you had it in.");
     ImGui::BulletText("Armor starts to protect you after the first time you lose health.");
     if (!g_notes.empty() && !busy()) { ImGui::Spacing(); ImGui::SeparatorText("Notes"); ImGui::PushTextWrapPos(); for (auto& n : g_notes) ImGui::TextUnformatted(n.c_str()); ImGui::PopTextWrapPos(); }
 }
@@ -1012,6 +1014,19 @@ static void extrasUi(bool& changed) {
     }
     if (gone >= 0) { all.erase(all.begin() + gone); e.more.erase(e.more.begin() + gone); changed = true; }
 }
+// What a piece of armor can do for whoever wears it.
+static void perksUi(sm::Perks& all, bool& ch) {
+    ImGui::SeparatorText("Abilities"); std::vector<int> left; for (int p = 0; p < sm::PERK_COUNT; p++) if (!all.count(p)) left.push_back(p);
+    size_t i; ImGui::SetNextItemWidth(-1); ImGui::BeginDisabled(left.empty()); if (pick("##ability", "Add an ability", left.size(), [&](size_t k) { return std::string(sm::kPerks[left[k]].name) + ": " + sm::perkText(left[k], 0); }, i)) { all[left[i]] = sm::perkStrength(left[i], 0); ch = true; } ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Works while this is worn, in any material");
+    int gone = -1; for (auto& p : all) {
+        const sm::PerkInfo& k = sm::kPerks[p.first]; ImGui::PushID(p.first); const float x = ImGui::CalcTextSize("Remove").x + ImGui::GetStyle().FramePadding.x * 2 + 4, name = 132 * ImGui::GetFontSize() / 18;
+        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(k.name); ImGui::SameLine(name); ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - x);
+        if (k.most) { if (ImGui::SliderInt("##much", &p.second, k.least, k.most, k.what, ImGuiSliderFlags_AlwaysClamp | (k.most >= 600 ? ImGuiSliderFlags_Logarithmic : 0))) ch = true; ImGui::SetItemTooltip("Drag, or hold Ctrl and click to type a number"); } else { ImGui::TextDisabled("%s", k.what); }
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - x + 4); if (ImGui::Button("Remove")) gone = p.first; ImGui::PopID();
+    }
+    if (gone >= 0) { all.erase(gone); ch = true; }
+}
 static void itemsTab() {
     g_edit = &g_gear;
     ImGui::BeginChild("list", {190, 0}, ImGuiChildFlags_Border);
@@ -1049,6 +1064,7 @@ static void itemsTab() {
     ch |= amount("Durability", d.durability, 1, 500, "%d");
     ch |= ImGui::InputInt("Price", &d.price, 50, 500);
     ImGui::PopItemWidth();
+    if (d.slot < sm::WEAPON && !d.game) perksUi(d.perks, ch);
     ImGui::SeparatorText("Look");
     if (!d.game) {
         if (d.slot < sm::WEAPON && g_gear.shape.empty()) { ImGui::PushTextWrapPos(); ImGui::TextUnformatted("Import a model or pick one of the game's. Armor is in the game once it has one."); ImGui::PopTextWrapPos(); }
@@ -1113,7 +1129,7 @@ static void partsTab() {
     }
     if (e.limb()) { ImGui::PushTextWrapPos(); ImGui::TextUnformatted(limbs::paired(e.pool) ? "Takes the place of the game's own and moves with the same bones. Model it hanging down like on the character standing here; try the poses under the picture." : "Takes the place of the game's own and moves with the same bones. Try the poses under the picture."); ImGui::PopTextWrapPos(); }
     if (ch) { sm::sanitize(e.def); e.unsaved = true; }
-    ImGui::Spacing(); ImGui::PushTextWrapPos(); ImGui::TextDisabled("Give a new part to one of your characters and it unlocks with them. Parts that nobody has are in the game's character editor from the start."); ImGui::PopTextWrapPos();
+    ImGui::Spacing(); ImGui::PushTextWrapPos(); ImGui::TextDisabled("A new part is in the game once one of your characters has it on. It is in the character editor after you found and unlocked that character, looking the way it does on them."); ImGui::PopTextWrapPos();
     ImGui::Spacing(); ImGui::BeginDisabled(busy());
     if (ImGui::Button(saveLabel(e.id, e.unsaved), {160, 36})) savePart();
     if (!e.id.empty() && deleteButton("Delete part?", e.def.name, "Characters that use it go without.")) { removeFiles(partsDir(), e.id); refreshItems(); startPart({}, "", {}); g_lookChanged = true; say("Part deleted."); if (installed()) startJob(true, "Part deleted."); }
@@ -1198,6 +1214,52 @@ static void randomize() {
     }
     g_who.moves = g_world->catalog.chars[any(g_world->catalog.chars.size())].id; auto w = weapons(); w.erase(std::remove_if(w.begin(), w.end(), [](const Option& o) { return content::ends(o.name, "(item)"); }), w.end()); g_who.weapon = w[any(w.size())].key; if (!g_who.weapon.compare(0, 5, "item:")) g_who.weapon += "|" + madeOf(rand() % sm::materialCount()).id;
 }
+// What the player has to do before the character is theirs.
+static bool unlockField() {
+    sm::Unlock& u = g_who.unlock; bool ch = false; const char* names[sm::Unlock::KINDS]; for (int k = 0; k < sm::Unlock::KINDS; k++) names[k] = sm::kUnlocks[k].name;
+    if (ImGui::Combo("To unlock", &u.kind, names, sm::Unlock::KINDS, sm::Unlock::KINDS)) { const bool find = u.find; const int kind = u.kind; u = {}; u.kind = kind; u.find = find; u.count = sm::kUnlocks[kind].usual; if (kind == sm::Unlock::STUDS && g_who.price < 1) g_who.price = u.count; ch = true; }
+    const float half = (ImGui::GetContentRegionAvail().x - 130) / 2 - 4; auto count = [&](const char* label, int step) { ch |= ImGui::InputInt(label, &u.count, step, step * 10); u.count = std::clamp(u.count, 1, sm::kUnlocks[u.kind].most); };
+    auto material = [&](const char* label) { const int m = sm::findMaterial(u.material); size_t i; if (pick(label, m < 0 ? "Any material" : madeOf(m).name, sm::gMaterials.size() + 1, [](size_t k) { return k ? madeOf(int(k - 1)).name : std::string("Any material"); }, i)) { u.material = i ? madeOf(int(i - 1)).id : ""; ch = true; } };
+    switch (u.kind) {
+        case sm::Unlock::STUDS: ch |= ImGui::InputInt("Price", &g_who.price, 500, 5000); g_who.price = std::clamp(g_who.price, 1, sm::kUnlocks[u.kind].most); u.count = g_who.price; break;
+        case sm::Unlock::DEFEAT: case sm::Unlock::FOOD: count("Times", 1); break;
+        case sm::Unlock::ENEMIES: count("Enemies", 5); break;
+        case sm::Unlock::SURVIVE: count("Minutes", 5); break;
+        case sm::Unlock::BRICKS: ImGui::SetNextItemWidth(half); material("##of"); ImGui::SameLine(0, 8); ImGui::SetNextItemWidth(half); count("Bricks", 100); break;
+        case sm::Unlock::GEAR: {
+            static std::vector<sm::ItemDef> all; static double at = -9; if (ImGui::GetTime() - at > 1) { at = ImGui::GetTime(); all = allItems(g_game, g_world.get()); all.erase(std::remove_if(all.begin(), all.end(), [](auto& d) { return d.slot > sm::WEAPON; }), all.end()); std::stable_partition(all.begin(), all.end(), [](auto& d) { return d.custom; }); }
+            std::string shown = u.what.empty() ? "Pick an item" : "Missing"; for (auto& d : all) if (d.id == u.what) shown = d.name; size_t i; ImGui::SetNextItemWidth(half);
+            if (pick("##item", shown, all.size(), [&](size_t k) { return all[k].name + (all[k].custom ? "  (yours)" : ""); }, i)) { u.what = all[i].id; ch = true; } ImGui::SameLine(0, 8); ImGui::SetNextItemWidth(half); material("Item"); break;
+        }
+        case sm::Unlock::FRIEND: {
+            std::vector<const content::NewCharacter*> v; for (auto& c : g_people) if (c.id != g_who.id && c.id != "survivor") v.push_back(&c); std::string shown = v.empty() ? "You have no other character" : u.what.empty() ? "Pick a character" : "Missing"; for (auto* c : v) if (c->id == u.what) shown = c->name;
+            size_t i; if (pick("Character", shown, v.size(), [&](size_t k) { return v[k]->name; }, i)) { u.what = v[i]->id; ch = true; } break;
+        }
+    }
+    if (u.own()) { ch |= ImGui::Checkbox("They have to be found with the Discovery Tool as well", &u.find); ImGui::SetItemTooltip("With this, trying to unlock them says what is left to do.\nWithout it, they are unlocked as soon as it is done."); }
+    if (!g_who.spawns && (!u.own() || u.find)) ImGui::TextDisabled("They don't live in worlds, so nobody can find them.");
+    return ch;
+}
+// Lists of gear that a character comes with now and then.
+static bool maybeUi() {
+    bool ch = false; size_t all = 0; for (auto& m : g_who.maybe) all += m.size(); if (ImGui::Button((all ? "Random gear (" + std::to_string(all) + ")###maybe" : std::string("Random gear###maybe")).c_str(), {-130, 0})) ImGui::OpenPopup("Random gear");
+    ImGui::SetItemTooltip("Weapons, helmets, chestplates and leggings they may come with"); const float u = ImGui::GetFontSize() / 18; ImGui::SetNextWindowSize({940 * u, 520 * u}, ImGuiCond_Appearing); bool open = true; if (!ImGui::BeginPopupModal("Random gear", &open)) return false;
+    ImGui::PushTextWrapPos(); ImGui::Text("Each time they appear in a world, each kind has a %d%% chance to be something from its list, picked at random. Otherwise they have what they always have. What it is made of is picked at random as well: a material of the ground around them, or the one of what they usually have there.", sm::kChance); ImGui::PopTextWrapPos(); ImGui::Spacing();
+    static std::vector<sm::ItemDef> items; static double at = -9; if (ImGui::GetTime() - at > 1) { at = ImGui::GetTime(); items = allItems(g_game, g_world.get()); std::stable_partition(items.begin(), items.end(), [](auto& d) { return d.custom; }); }
+    static const int order[] = {sm::WEAPON, sm::HEAD, sm::TORSO, sm::LEGS}; static const char* const titles[] = {"Helmets", "Chestplates", "Leggings", "Weapons"};
+    const float tall = ImGui::GetContentRegionAvail().y - 4 * ImGui::GetFrameHeightWithSpacing(); if (ImGui::BeginTable("kinds", 4, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchSame)) {
+        for (int k : order) ImGui::TableSetupColumn(titles[k]);
+        ImGui::TableHeadersRow(); ImGui::TableNextRow();
+        for (int k : order) {
+            auto& list = g_who.maybe[k]; ImGui::TableNextColumn(); ImGui::PushID(k); std::vector<const sm::ItemDef*> can; for (auto& d : items) if (d.slot == k && std::find(list.begin(), list.end(), d.id) == list.end()) can.push_back(&d);
+            size_t i; ImGui::SetNextItemWidth(-1); ImGui::BeginDisabled(can.empty()); if (pick("##add", can.empty() ? list.empty() ? "None made yet" : "All of them are in" : "Add", can.size(), [&](size_t q) { return can[q]->name + (can[q]->custom && k == sm::WEAPON ? "  (yours)" : ""); }, i)) { list.push_back(can[i]->id); ch = true; } ImGui::EndDisabled();
+            ImGui::BeginChild("list", {0, tall}); int gone = -1; for (size_t q = 0; q < list.size(); q++) { std::string name = "Missing"; for (auto& d : items) if (d.id == list[q]) name = d.name; ImGui::PushID(int(q)); if (ImGui::SmallButton("x")) gone = int(q); ImGui::SetItemTooltip("Remove"); ImGui::SameLine(); ImGui::TextUnformatted(name.c_str()); ImGui::SetItemTooltip("%s", name.c_str()); ImGui::PopID(); }
+            if (list.empty()) ImGui::TextDisabled("Always the usual"); if (gone >= 0) { list.erase(list.begin() + gone); ch = true; } ImGui::EndChild(); ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (ImGui::Button("Done", {160 * u, 0})) ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return ch;
+}
 static void saveCharacter() {
     if (!ready()) return;
     std::string id = g_who.id.empty() ? freeId(g_who.name, peopleDir(), "character") : g_who.id; std::error_code ec; sm::fs::create_directories(peopleDir(), ec); for (char& c : g_who.name) if (uint8_t(c) < 32) c = ' ';
@@ -1215,11 +1277,11 @@ static void peopleTab() {
     for (auto& c : g_people) if (ImGui::Selectable((c.name + "##" + c.id).c_str(), g_who.id == c.id)) openCharacter(c);
     ImGui::EndChild(); ImGui::SameLine();
 
-    ImGui::BeginChild("form", {ImGui::GetContentRegionAvail().x * .56f, 0}); bool ch = false, look = false; size_t i; bool hero = g_who.id == "survivor";
+    ImGui::BeginChild("form", {ImGui::GetContentRegionAvail().x * .56f, 0}); bool ch = false, look = false; size_t i; bool hero = g_who.id == "survivor"; ImGui::BeginChild("fields", {0, -56 * ImGui::GetFontSize() / 18});
     ImGui::PushItemWidth(-110); ch |= nameField(g_who.name);
     if (pick("Start from", "Copy a character's outfit", cat.chars.size(), [&](size_t k) { return cat.chars[k].label; }, i)) { copyOutfit(cat, cat.chars[i].id, g_who); look = true; }
     ImGui::PopItemWidth(); if (ImGui::Button("Surprise me")) { randomize(); look = true; }
-    ImGui::SeparatorText("Outfit"); ImGui::BeginChild("parts", {0, std::max(200.f, ImGui::GetContentRegionAvail().y - 575 * ImGui::GetFontSize() / 18)});
+    ImGui::SeparatorText("Outfit"); ImGui::BeginChild("parts", {0, std::max(200.f, ImGui::GetContentRegionAvail().y - (530 + (g_who.id == "survivor" ? 0 : 28 + (g_who.unlock.kind != sm::Unlock::FIND ? 28 : 0) + (g_who.unlock.own() ? 28 : 0))) * ImGui::GetFontSize() / 18)});
     if (ImGui::BeginTable("outfit", 3, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("a", ImGuiTableColumnFlags_WidthFixed, 120 * ImGui::GetFontSize() / 18); ImGui::TableSetupColumn("b"); ImGui::TableSetupColumn("c", ImGuiTableColumnFlags_WidthFixed, 150 * ImGui::GetFontSize() / 18);
         std::vector<std::string> rows; for (auto& p : partPools()) { rows.push_back(p); if (const std::string l = content::leftOf(p); !l.empty()) rows.push_back(l); }  // pairs have a line for the left one
@@ -1269,7 +1331,7 @@ static void peopleTab() {
         ImGui::PopID();
     }
     if (!hero) {
-        ch |= ImGui::Combo("Behaviour", &g_who.mood, content::kMoods, 3);
+        ch |= maybeUi(); ch |= ImGui::Combo("Behaviour", &g_who.mood, content::kMoods, 3);
         float half = (ImGui::GetContentRegionAvail().x - 130) / 2 - 4; ImGui::SetNextItemWidth(half); ch |= ImGui::InputInt("##h", &g_who.health); ImGui::SetItemTooltip("Health"); ImGui::SameLine(0, 8); ImGui::SetNextItemWidth(half); ch |= ImGui::InputInt("Health, damage", &g_who.damage); g_who.health = std::clamp(g_who.health, 1, 100); g_who.damage = std::clamp(g_who.damage, 0, 100);
         ch |= ImGui::Checkbox("Lives in worlds", &g_who.spawns);
         if (g_who.spawns) {
@@ -1278,10 +1340,10 @@ static void peopleTab() {
             int common = content::howCommon(g_who.weight); if (ImGui::Combo("How common", &common, content::kCommon, 4)) { g_who.weight = content::kCommonWeight[common]; ch = true; }
             ImGui::SetItemTooltip("Of the characters that appear in a biome, this one is about\nRare: 1 in 500\nSometimes: 1 in 150\nOften: 1 in 40\nVery often: 1 in 10\nThere is never more than one at a time of a rare or occasional character.");
         }
-        ch |= ImGui::InputInt("Price", &g_who.price, 500, 5000); g_who.price = std::clamp(g_who.price, 0, 1000000);
+        ch |= unlockField();
     }
     ImGui::PopItemWidth(); if (look) { g_lookChanged = true; } if (look || ch) g_whoUnsaved = true;
-    ImGui::Spacing(); ImGui::BeginDisabled(busy());
+    ImGui::EndChild(); ImGui::BeginDisabled(busy());
     if (ImGui::Button(saveLabel(g_who.id, g_whoUnsaved), {160, 36})) saveCharacter();
     if (!g_who.id.empty() && !hero && deleteButton("Delete character?", g_who.name, "Switch to another character in the game first if you're playing as them.")) { std::error_code ec; sm::fs::remove(peopleDir() / (g_who.id + ".txt"), ec); refreshItems(); newCharacter(); say("Character deleted."); if (installed()) startJob(true, "Character deleted."); }
     ImGui::EndDisabled(); ImGui::EndChild(); ImGui::SameLine();

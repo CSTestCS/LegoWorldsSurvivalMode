@@ -26,11 +26,14 @@ ID3D11ShaderResourceView* iconOf(ID3D11Device* device, const sm::ItemDef& d, int
 tex::Bytes skinFile(const sm::ItemDef& d, int material, int number);  // the picture on its model, for the game to read. Any thread
 tex::Bytes pictureFile(const sm::ItemDef& d, int material);           // the same, as a file for the game. Any thread
 bool armorSeen();
+tex::Bytes iconFile(const sm::ItemDef& d, int material);              // the same for the character editor
+void addLook(int number, const sm::FixedLook& look);                 // the game is about to read a texture with that number, and this is what it is on. Any thread
 void capesTagged();                                                  // from now on there may be capes whose tint names a material (capes.h)
 }
 namespace terrain {
 void install();                                                     // once, before a world is loaded
 bool active();
+std::vector<int> around(const float* place); bool isFree(const float* place);                        // what the ground there is made of. The game's own thread, g_lock not held
 }
 namespace native {
 void install(bool backpack);                                        // once, before a world is loaded. Without the backpack, the game is only kept from tripping over the added items
@@ -38,7 +41,11 @@ bool active();                                                      // the game'
 int tool();                                                          // the building tool in the player's hands: a sm::Slot, or -1
 int usedTool();                                                      // the one last used: the ground changes a little later
 bool toolsActive(); bool flyingActive(); bool hasPlayer(); bool traderSells(); bool friendsTrade();
-int isPlayers(const void* health, sm::Spot* where = nullptr);        // where: gets the place of whoever it is. 1: that health is the player's, 0: someone else's, -1: not known. g_lock not held
+int isPlayers(const void* health, sm::Spot* where = nullptr, std::string* own = nullptr);  // own: which of the player's own characters it is. where: gets the place of whoever it is. 1: that health is the player's, 0: someone else's, -1: not known. g_lock not held
+int slot(bool* saved);                                               // which of the game's saved games is being played: 0 to 3, -1: none, -2: not known in this game version, -3: something else for a moment. saved: which of the four there are
+bool inLava();                                                      // the damage that is dealt right now comes from lava
+void eat(const std::string& type);                                  // some food the player has
+bool eats(); bool mends();                                          // food works, and the player doesn't heal on their own
 void hold(int stand);                                               // takes an item out of the backpack, or puts it away
 }
 namespace input {
