@@ -70,6 +70,9 @@ with the app, switch to another one first.
 - **Armor, weapons and tools:** pick any of the game's own hats, hair, neck, back, cape, hip or held models, or import an `.fbx`
   model and a `.png` texture. Line it up on the character, set the stats, and add the item to the game. Armor is only in the game once you gave it a model. The game's
   own weapons and tools are listed too; change their numbers there.
+- **See-through model to line up with:** next to every item or part with a 3D model you can put a second, see-through one on the character.
+  Pick anything worn or carried in the game, body parts, a skeleton, a whole character's gear, your own items and parts, or any `.fbx`.
+  It sits where the game has it, follows the poses, and can be moved, made more or less solid, or shown in front of everything. It is never saved or added to the game.
 - **DLCs:** characters, parts, weapons and names of every DLC you have installed are read too, such as Classic Space.
 - **More models on one item:** "Add another .fbx" puts up to 15 more on it. Each is made of the item's material, one of its own, a plain
   color or its own picture. "Line up with the main model" puts it where it belongs if both came from the same scene.
@@ -88,7 +91,7 @@ with the app, switch to another one first.
   and the mod draws them in place of the game's. Model one arm, hand or leg and
   the app mirrors it for the other side, or turn on "The model has both sides".
 - **Left and right** arms, hands and legs of a character can be different ones.
-- **Characters:** combine any part in the game with your own. Give each part one of the game's own colors or any other,
+- **Characters:** start from one of the game's or one of your own, and combine any part in the game with yours. Give each part one of the game's own colors or any other,
   and type or drag its position, rotation and size. Choose how the character moves, which of the game's weapons, tools and
   items it carries (as it is, or made of any material), which of your armor it wears and what that is made of, whether it is friendly or attacks you, where it lives, and what
   has to be done to unlock it: finding it, paying studs, defeating it or others, getting an item, collecting bricks, unlocking

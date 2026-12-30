@@ -394,6 +394,12 @@ inline std::vector<sm::ItemDef> loadGear(const fs::path& game, const World& w) {
 inline std::vector<sm::ItemDef> allItems(const fs::path& game, const World* w) { auto v = sm::builtinItems(); if (w) sm::addGear(v, loadGear(game, *w)); for (auto& d : sm::loadItems(modDir(game) / "items")) v.push_back(d); return v; }
 
 inline void copyOutfit(const content::Catalog& c, const std::string& from, content::NewCharacter& n) { n.parts.clear(); for (auto& p : c.outfit(from)) n.parts[p.first] = {p.second}; if (auto* q = c.find(from)) { n.moves = n.voice = q->id; n.weapon = ""; } }
+// From one of the player's own: everything but who it is, where it lives and how it is unlocked. The Survivor is the player, so nothing about behaviour goes to or from them.
+inline void copyOutfit(const content::NewCharacter& from, content::NewCharacter& n) {
+    n.parts = from.parts; n.moves = from.moves; n.voice = from.voice; n.weapon = from.weapon; for (int k = 0; k < 3; k++) n.armor[k] = from.armor[k];
+    if (from.hero() || n.hero()) return;
+    n.mood = from.mood; n.health = from.health; n.damage = from.damage; for (int k = 0; k < sm::kKinds; k++) n.maybe[k] = from.maybe[k];
+}
 inline content::NewCharacter survivor(const content::Catalog& c) {
     content::NewCharacter n; std::string from = c.chars.at(0).id; for (const char* k : {"Explorer_M", "Cowboy", "Builder_60076_A", "Police_M"}) if (c.find(k) && !c.outfit(k).empty()) { from = k; break; }
     copyOutfit(c, from, n); for (auto it = n.parts.begin(); it != n.parts.end();) { const std::string& p = it->first; if (p.find("Hat") != p.npos || p.find("Hair") != p.npos || p.find("ttachment") != p.npos || p.find("ape") != p.npos) it = n.parts.erase(it); else ++it; }

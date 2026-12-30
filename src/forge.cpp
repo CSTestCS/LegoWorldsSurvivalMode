@@ -62,7 +62,7 @@ Texture2D tex : register(t0); SamplerState smp : register(s0);
 struct V { float4 pos : SV_Position; float3 w : W; float3 n : N; float2 uv : T; float4 c : C; };
 V vs(float3 p : P, float3 n : N, float2 uv : T, float4 c : C) { V o; o.c = c; if (halo.x > 0) { float3 d = mul(float4(n, 0), world).xyz; p += n * halo.x / max(dot(d, d), 1e-8) * length(n) * length(d); } o.pos = mul(float4(p, 1), mvp); if (halo.x > 0) { float w = o.pos.w; o.pos.z = w * 1.00025 * (1 - .05 / (w + .6)); } o.w = mul(float4(p, 1), world).xyz; o.n = mul(float4(n, 0), world).xyz; o.uv = uv; return o; }
 float facing0(float3 n, float3 e) { return saturate(dot(normalize(n), e)); }
-float4 ps(V i) : SV_Target {
+float4 shaded(V i) {
     if (eye.w < 0.5 && fmod(floor(i.pos.x) + floor(i.pos.y), 2) < 1) discard;  // glass
     float3 base = color.rgb;
     if (opts.x > 0.5) { float4 t = tex.Sample(smp, i.uv); if (color.a < 0.5) base = t.rgb * color.rgb; else if (opts.w > 0.5) base = lerp(base, t.rgb, t.a); else { clip(t.a - 0.1); base = t.rgb * color.rgb; } }
@@ -82,9 +82,12 @@ float4 ps(V i) : SV_Target {
     }
     if (color.a < 0.5) { float a = tex.Sample(smp, i.uv).a; clip(a - 0.004); return float4(saturate(base * light + spec * a), a); }  // a face: only its lines, over the head
     return float4(saturate(base * light + spec), 1);
+}
+float4 ps(V i) : SV_Target {  // halo.z: how solid a see-through model is
+    float4 c = shaded(i); return halo.z > 0 ? c * halo.z : c;
 })";
 static ID3D11VertexShader* g_vs; static ID3D11PixelShader* g_ps; static ID3D11InputLayout* g_layout; static ID3D11Buffer *g_cb, *g_madeCb;
-static ID3D11SamplerState* g_sampler; static ID3D11RasterizerState* g_raster; static ID3D11DepthStencilState* g_depthOn; static ID3D11BlendState* g_over;
+static ID3D11SamplerState* g_sampler; static ID3D11RasterizerState* g_raster; static ID3D11DepthStencilState *g_depthOn, *g_depthSame; static ID3D11BlendState *g_over, *g_unseen;
 
 template <class T> static void drop(T*& p) { if (p) p->Release(); p = nullptr; }
 struct GpuMesh {
@@ -118,9 +121,9 @@ static bool initRenderer() {
     D3D11_BUFFER_DESC cb{sizeof(Constants), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0}; g_dev->CreateBuffer(&cb, nullptr, &g_cb); cb.ByteWidth = sizeof(look::Made); g_dev->CreateBuffer(&cb, nullptr, &g_madeCb);
     D3D11_SAMPLER_DESC s{}; s.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; s.AddressU = s.AddressV = s.AddressW = D3D11_TEXTURE_ADDRESS_WRAP; s.MaxLOD = D3D11_FLOAT32_MAX; g_dev->CreateSamplerState(&s, &g_sampler);
     D3D11_RASTERIZER_DESC r{}; r.FillMode = D3D11_FILL_SOLID; r.CullMode = D3D11_CULL_NONE; r.DepthClipEnable = TRUE; g_dev->CreateRasterizerState(&r, &g_raster);
-    D3D11_DEPTH_STENCIL_DESC d{}; d.DepthEnable = TRUE; d.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; d.DepthFunc = D3D11_COMPARISON_LESS; g_dev->CreateDepthStencilState(&d, &g_depthOn);
-    D3D11_BLEND_DESC o{}; o.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL}; g_dev->CreateBlendState(&o, &g_over);
-    return g_over && g_vs && g_ps && g_layout && g_cb && g_madeCb && g_sampler && g_raster && g_depthOn;
+    D3D11_DEPTH_STENCIL_DESC d{}; d.DepthEnable = TRUE; d.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; d.DepthFunc = D3D11_COMPARISON_LESS; g_dev->CreateDepthStencilState(&d, &g_depthOn); d.DepthFunc = D3D11_COMPARISON_LESS_EQUAL; g_dev->CreateDepthStencilState(&d, &g_depthSame);
+    D3D11_BLEND_DESC o{}; o.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL}; g_dev->CreateBlendState(&o, &g_over); o = {}; g_dev->CreateBlendState(&o, &g_unseen);
+    return g_over && g_unseen && g_depthSame && g_vs && g_ps && g_layout && g_cb && g_madeCb && g_sampler && g_raster && g_depthOn;
 }
 
 // ---------------------------------------------------------------- what is being edited
@@ -192,14 +195,17 @@ static ID3D11ShaderResourceView* makeFace(tex::Image im) {
     for (size_t i = 0; i + 3 < im.px.size(); i += 4) for (size_t k = 0; k < 3; k++) im.px[i + k] = uint8_t(im.px[i + k] * im.px[i + 3] / 255);
     return makeTexture(im);
 }
+static bool sitsOnHead(const Editor& e) { return e.pool.empty() ? e.def.slot == sm::HEAD : e.pool == "Hat" || e.pool == "Hair"; }
+static float fittedSize(const Editor& e, Vec size, bool both) {
+    if (e.limb()) return std::clamp(limbScale(e.pool, both, size), .0001f, 1000.f);  // as tall as the game's own
+    // Helmets are matched by depth, so horns, plumes and crests don't shrink the part that covers the head.
+    return std::clamp(e.fit().size / (sitsOnHead(e) && size.z > .2f ? size.z : std::max({size.x, size.y, size.z, 1e-6f})), .0001f, 1000.f);
+}
 static void fitModel() {
     Editor& e = *g_edit; if (!e.def.model.empty() && e.pool.empty()) { e.def.scale = 1; for (int i = 0; i < 3; i++) e.def.pos[i] = e.def.rot[i] = 0; return; }  // where the game has it
     Vec size = e.mesh.hi - e.mesh.lo; for (int i = 0; i < 3; i++) e.def.pos[i] = e.def.rot[i] = 0;
-    if (e.limb()) { e.def.scale = std::clamp(limbScale(e.pool, e.print.both, size), .0001f, 1000.f); return; }  // as tall as the game's own
-    // Helmets are matched by depth, so horns, plumes and crests don't shrink the part that covers the head.
-    bool head = e.pool.empty() ? e.def.slot == sm::HEAD : e.pool == "Hat" || e.pool == "Hair"; float across = head && size.z > .2f ? size.z : std::max({size.x, size.y, size.z, 1e-6f});
-    e.def.scale = std::clamp(e.fit().size / across, 0.0001f, 1000.f);
-    if (e.pool.empty() && head) e.def.pos[1] = .35f;  // on the head, clear of the face
+    e.def.scale = fittedSize(e, size, e.print.both);
+    if (e.pool.empty() && sitsOnHead(e)) e.def.pos[1] = .35f;  // on the head, clear of the face
 }
 static bool useModel(const std::string& bytes, bool fit) {
     Mesh m; std::string err; if (!loadFbx(bytes, m, err)) { say(err, true); return false; }
@@ -275,7 +281,7 @@ static void importFile(const path& p) {
 }
 
 static Mat itemMatrix() { const Editor& e = *g_edit; return placeAt(e.fit().anchor, e.def.pos, e.def.rot, e.def.scale); }
-struct Drawn { const GpuMesh* mesh; Mat world; float color[3]; ID3D11ShaderResourceView* tex; float shine; int material; bool print = false, glass = false, face = false; const char* bone = nullptr; Soft* soft = nullptr; const std::vector<int>* made = nullptr; };  // made: several pieces, each of a material of its own
+struct Drawn { const GpuMesh* mesh; Mat world; float color[3]; ID3D11ShaderResourceView* tex; float shine; int material; bool print = false, glass = false, face = false; const char* bone = nullptr; Soft* soft = nullptr; const std::vector<int>* made = nullptr; float ghost = 0; bool front = false; };  // made: several pieces, each of a material of its own. ghost: how solid it is, 0 for all of it. front: nothing hides it
 static std::vector<int> madeOf(const Drawn& d) { return d.made ? *d.made : std::vector<int>{d.material}; }
 static void follow(Soft& s) {  // into the pose shown now
     if (s.pose == g_poseNumber) return;
@@ -291,15 +297,16 @@ static void render(Target& t, Vec eye, Vec at, float fov, const std::vector<Draw
     g_ctx->VSSetShader(g_vs, nullptr, 0); g_ctx->PSSetShader(g_ps, nullptr, 0); g_ctx->GSSetShader(nullptr, nullptr, 0);
     g_ctx->VSSetConstantBuffers(0, 1, &g_cb); g_ctx->PSSetConstantBuffers(0, 1, &g_cb); g_ctx->PSSetConstantBuffers(13, 1, &g_madeCb); g_ctx->PSSetSamplers(0, 1, &g_sampler);
     Mat vpMat = mul(lookAt(eye, at), perspective(fov, 1, .05f, 200));
-    std::vector<std::pair<Drawn, Constants>> glowing;
+    std::vector<std::pair<Drawn, Constants>> glowing, ghosts;
     for (const Drawn& it : things) {
         Drawn d = it; if (!g_pose.empty()) {
             if (d.soft && !d.soft->weights.empty()) { follow(*d.soft); d.mesh = &d.soft->now; d.world = moveBy({0, 0, 0}); }
             else if (int b = d.bone ? g_bones.find(d.bone) : -1; b >= 0) d.world = mul(d.world, g_pose[size_t(b)]);
         }
         if (!d.mesh->vb) continue;
-        g_ctx->OMSetBlendState(d.face ? g_over : nullptr, nullptr, ~0u); const bool gear = d.material >= 0 && d.tex; if (gear) { const look::Made k = look::madeFrom(madeOf(d), float(std::fmod(ImGui::GetTime(), 3600)), true); g_ctx->UpdateSubresource(g_madeCb, 0, nullptr, &k, 0, 0); }
-        Constants c{mul(d.world, vpMat), d.world, {d.color[0], d.color[1], d.color[2], d.face ? 0.f : 1.f}, {}, {d.tex ? 1.f : 0.f, gear ? 1.f : 0.f, d.shine, d.print ? 1.f : 0.f}, {eye.x, eye.y, eye.z, d.glass ? 0.f : 1.f}};
+        const bool gear = d.material >= 0 && d.tex; if (gear) { const look::Made k = look::madeFrom(madeOf(d), float(std::fmod(ImGui::GetTime(), 3600)), true); g_ctx->UpdateSubresource(g_madeCb, 0, nullptr, &k, 0, 0); }
+        if (!d.ghost) g_ctx->OMSetBlendState(d.face ? g_over : nullptr, nullptr, ~0u);
+        Constants c{mul(d.world, vpMat), d.world, {d.color[0], d.color[1], d.color[2], d.face ? 0.f : 1.f}, {0, 0, d.ghost}, {d.tex ? 1.f : 0.f, gear ? 1.f : 0.f, d.shine, d.print ? 1.f : 0.f}, {eye.x, eye.y, eye.z, d.glass ? 0.f : 1.f}}; if (d.ghost) { ghosts.push_back({d, c}); continue; }
         g_ctx->UpdateSubresource(g_cb, 0, nullptr, &c, 0, 0); g_ctx->PSSetShaderResources(0, 1, &d.tex);
         UINT stride = sizeof(Vertex), off = 0; g_ctx->IASetVertexBuffers(0, 1, &d.mesh->vb, &stride, &off); g_ctx->Draw(d.mesh->count, 0);
         bool glows = false; if (gear) for (int m : madeOf(d)) glows = glows || sm::glowOf(madeOf(m)) > 0;
@@ -311,6 +318,16 @@ static void render(Target& t, Vec eye, Vec at, float fov, const std::vector<Draw
         const look::Made k = look::madeFrom(madeOf(d), float(std::fmod(ImGui::GetTime(), 3600)), true); g_ctx->UpdateSubresource(g_madeCb, 0, nullptr, &k, 0, 0); g_ctx->PSSetShaderResources(0, 1, &d.tex); UINT stride = sizeof(Vertex), off = 0; g_ctx->IASetVertexBuffers(0, 1, &d.mesh->vb, &stride, &off);
         for (int i = 1; i <= 12; i++) { c.halo[0] = .022f * float(i); c.halo[1] = .085f * (1 - float(i) / 13); g_ctx->UpdateSubresource(g_cb, 0, nullptr, &c, 0, 0); g_ctx->Draw(d.mesh->count, 0); }
     }
+    // See-through models: first only how near they are, then their looks, so just the outside shows and not every layer behind it.
+    if (!ghosts.empty() && ghosts[0].first.front) g_ctx->ClearDepthStencilView(t.dsv, D3D11_CLEAR_DEPTH, 1, 0);
+    for (int look = 0; look < 2 && !ghosts.empty(); look++) {
+        g_ctx->OMSetBlendState(look ? g_over : g_unseen, nullptr, ~0u); g_ctx->OMSetDepthStencilState(look ? g_depthSame : g_depthOn, 0);
+        for (auto& [d, c] : ghosts) {
+            if (d.material >= 0 && d.tex) { const look::Made k = look::madeFrom(madeOf(d), float(std::fmod(ImGui::GetTime(), 3600)), true); g_ctx->UpdateSubresource(g_madeCb, 0, nullptr, &k, 0, 0); }
+            UINT stride = sizeof(Vertex), off = 0; g_ctx->UpdateSubresource(g_cb, 0, nullptr, &c, 0, 0); g_ctx->PSSetShaderResources(0, 1, &d.tex); g_ctx->IASetVertexBuffers(0, 1, &d.mesh->vb, &stride, &off); g_ctx->Draw(d.mesh->count, 0);
+        }
+    }
+    g_ctx->OMSetDepthStencilState(g_depthOn, 0);
     ID3D11ShaderResourceView* none = nullptr; g_ctx->PSSetShaderResources(0, 1, &none); g_ctx->OMSetBlendState(nullptr, nullptr, ~0u);
 }
 static Drawn itemDrawn() {
@@ -341,8 +358,9 @@ template <class F> static Soft* bendingBy(const std::string& key, const Mesh& sh
 }
 static Soft* bending(const Mesh& shape, uint64_t hash, const Mat& place, rig::Use use, bool settled = true) { std::string key((const char*)&place, sizeof place); return bendingBy(key + std::to_string(hash) + char('0' + use), shape, settled, [place, use](const Mesh& m, const World& w) { return bendable(m, place, use, w.rig); }); }
 static Soft* bendingLimb(const Mesh& shape, uint64_t hash, int limb, bool settled = true) { return bendingBy("limb" + std::to_string(limb) + "|" + std::to_string(hash), shape, settled, [limb](const Mesh& m, const World& w) { return bentLimb(m, limb, w.limbs, w.rig.skeleton); }); }
+static const char* boneOfSlot(int slot) { return slot == sm::HEAD ? "Head" : slot == sm::TORSO ? "Spine2" : slot == sm::LEGS ? "Pelvis" : "RightHand"; }
 static void hang(Drawn& d, const sm::ItemDef& def, const Mesh& shape, uint64_t hash, bool settled = true) {
-    d.bone = def.slot == sm::HEAD ? "Head" : def.slot == sm::TORSO ? "Spine2" : def.slot == sm::LEGS ? "Pelvis" : "RightHand";
+    d.bone = boneOfSlot(def.slot);
     if (!g_pose.empty() && def.slot < sm::WEAPON && def.bends) d.soft = bending(shape, hash, d.world, useFor(def.slot), settled);
 }
 // The item being made and everything on it.
@@ -378,8 +396,8 @@ static bool isThere(const path& p) { std::error_code e; return sm::fs::exists(p,
 static path itemsDir() { return g_game / L"SurvivalMode" / L"items"; }
 static path partsDir() { return modDir(g_game) / L"parts"; }
 static path peopleDir() { return modDir(g_game) / L"characters"; }
-static void refreshBiomes();
-static void refreshItems() { refreshBiomes(); g_items.clear(); g_parts.clear(); g_people.clear(); if (g_game.empty()) return; g_items = sm::loadItems(itemsDir()); g_parts = loadParts(g_game); g_people = loadCharacters(g_game); }
+static void refreshBiomes(); static unsigned g_listed = 0;  // goes up whenever the player's own things are read again
+static void refreshItems() { g_listed++; refreshBiomes(); g_items.clear(); g_parts.clear(); g_people.clear(); if (g_game.empty()) return; g_items = sm::loadItems(itemsDir()); g_parts = loadParts(g_game); g_people = loadCharacters(g_game); }
 
 // Reading the game's files and building the new ones takes a while, so it happens beside the window.
 struct Job { std::thread worker; std::atomic<bool> running{false}, finished{false}; std::mutex lock; std::string step, error, done; Report report; bool built = false; } g_job;
@@ -863,6 +881,11 @@ static void wearLimbs(Dressed& to, const content::NewPart& p, const content::Cho
     const Shaped own = ownPart(p, c); const Mesh& m = own.mesh; const tex::Image& im = own.pictures[0];
     const float grey[3] = {.78f, .78f, .78f}; for (auto& x : limbsFrom(p, m, &c, left)) { if (Look* l = addLook(to, x.second, scaleBy(1), im, im.w ? kWhite : c.recolor ? c.color : grey, "Spine2")) { l->drawn.print = true; l->part = x.first; l->hash = hashOf(x.second); l->shape = std::move(x.second); } for (auto& n : piecesOf(x.first)) to.dress[n].hidden = true; }
 }
+static void wearBones(Dressed& to, const std::string& k, const float* color) {
+    auto b = g_world->bones.find(k); if (b == g_world->bones.end()) return;
+    if (Look* l = addLook(to, b->second, scaleBy(1), {}, color, "Spine2")) { l->limb = true; l->def.slot = k.find("Leg") != k.npos || k == "Hips" ? rig::ON_LEGS : k.find("Head") != k.npos ? rig::ON_HEAD : rig::ON_TORSO; l->shape = b->second; l->hash = hashOf(l->shape); }
+    to.dress[k].hidden = true; if (k == "Body Front") to.dress["Body Back"].hidden = true;
+}
 static void wearPart(Dressed& to, const content::Catalog& cat, const content::Choice& c, bool left = false) {
     if (!c.key.compare(0, 5, "lwsm:")) {  // made by the player
         for (auto& p : g_parts) if ("lwsm:" + p.id == c.key) {
@@ -885,7 +908,7 @@ static void wearPart(Dressed& to, const content::Catalog& cat, const content::Ch
     if (pool.body || pool.name == "FaceTex") {
         static const std::map<std::string, const char*> other = {{"Body Front", "Body Back"}, {"Head Front", "Head Back"}, {"Right Arm", "Left Arm"}, {"Right Hand", "Left Hand"}, {"Right Leg", "Left Leg"}}; auto o = other.find(pool.name);
         if (p->main.path.empty() && !p->main.tinted && skeletal(cat, *p)) {  // bones instead of a body
-            for (const std::string& k : {pool.name, o == other.end() || pool.name == "Body Front" ? std::string() : std::string(o->second)}) if (auto b = g_world->bones.find(k); b != g_world->bones.end()) { Look* l = addLook(to, b->second, scaleBy(1), {}, c.recolor ? c.color : kWhite, "Spine2"); if (l) { l->limb = true; l->def.slot = k.find("Leg") != k.npos || k == "Hips" ? rig::ON_LEGS : k.find("Head") != k.npos ? rig::ON_HEAD : rig::ON_TORSO; l->shape = b->second; l->hash = hashOf(l->shape); } to.dress[k].hidden = true; if (k == "Body Front") to.dress["Body Back"].hidden = true; }
+            for (const std::string& k : {pool.name, o == other.end() || pool.name == "Body Front" ? std::string() : std::string(o->second)}) wearBones(to, k, c.recolor ? c.color : kWhite);
             return;
         }
         auto put = [&](const char* spot, const content::Tinted& from, bool first) {
@@ -961,6 +984,7 @@ static void gameModels(bool& changed) {
     }
     ImGui::SetItemTooltip("Use one of the game's own models"); 
 }
+#include "sample.h"
 // Puts an imported model where it was next to the main one in the program they were made in. If they were never made to go together, on its middle.
 static void lineUp(size_t i) {
     Editor& e = *g_edit; sm::Extra& x = e.def.extras[i]; Addition& a = *e.more[i]; std::fill_n(x.pos, 3, 0.f); std::fill_n(x.rot, 3, 0.f); x.scale = 1; if (!x.along()) return;
@@ -1072,6 +1096,7 @@ static void itemsTab() {
     if (!d.game) {
         if (d.slot < sm::WEAPON && g_gear.shape.empty()) { ImGui::PushTextWrapPos(); ImGui::TextUnformatted("Import a model or pick one of the game's. Armor is in the game once it has one."); ImGui::PopTextWrapPos(); }
         gameModels(ch); if (alignment(ch)) d.bends = sm::bendsUsually(d.slot);
+        sampleUi();
         if (d.slot < sm::WEAPON) { ch |= ImGui::Checkbox("Bends with the body", &d.bends); ImGui::SetItemTooltip(d.slot == sm::LEGS ? "Follows the hips, knees and feet.\nWithout it, each half turns with its leg in one piece." : "Follows the character's bones, with extra edges at every joint.\nWithout it, it stays in one piece."); }
         extrasUi(ch); ImGui::SeparatorText("Material");
     }
@@ -1103,7 +1128,7 @@ static void itemsTab() {
         refreshItems(); newItem(); say("Item deleted."); if (installed()) startJob(true, "Item deleted.");
     }
     ImGui::EndDisabled(); ImGui::EndChild(); ImGui::SameLine();
-    ImGui::BeginChild("view"); auto things = g_hero.drawn(); { static std::string was; static double since = 0; std::string now = sm::itemToText(d) + std::to_string(g_gear.shapeHash); if (now != was) { was = now; since = ImGui::GetTime(); } addItem(things, ImGui::GetTime() - since > .25); } view(things); ImGui::EndChild();
+    ImGui::BeginChild("view"); auto things = g_hero.drawn(); { static std::string was; static double since = 0; std::string now = sm::itemToText(d) + std::to_string(g_gear.shapeHash); if (now != was) { was = now; since = ImGui::GetTime(); } addItem(things, ImGui::GetTime() - since > .25); } addSample(things); view(things); ImGui::EndChild();
 }
 
 // ---------------------------------------------------------------- character parts
@@ -1119,7 +1144,7 @@ static void partsTab() {
     ImGui::BeginChild("form", {ImGui::GetContentRegionAvail().x * .5f, 0}); bool ch = false;
     ImGui::PushItemWidth(-110); ch |= nameField(e.def.name);
     if (ImGui::BeginCombo("Kind", kindName(e.pool, e.limb()), ImGuiComboFlags_HeightLargest)) { for (auto& k : kPartKinds) if (ImGui::Selectable(k.name, e.pool == k.pool && e.limb() == k.model)) { const bool was = e.flat(); e.pool = k.pool; e.print.model = k.model; e.print.both = k.model && limbs::paired(e.pool) && looksPaired(e.shape); e.reprint = ch = true; if (e.flat()) { e.fbx.clear(); setShape(e, {}); if (!was) { e.def.scale = 1; for (int i = 0; i < 3; i++) e.def.pos[i] = e.def.rot[i] = 0; } } else if (e.mesh.count) fitModel(); } ImGui::EndCombo(); }
-    ImGui::PopItemWidth(); ImGui::SeparatorText("Look"); alignment(ch); if (!e.flat()) extrasUi(ch);
+    ImGui::PopItemWidth(); ImGui::SeparatorText("Look"); alignment(ch); if (!e.flat()) { sampleUi(); extrasUi(ch); }
     if (e.flat()) {
         ImGui::PushTextWrapPos(); ImGui::TextUnformatted(e.pool == "FaceTex" ? "Use one square face with a transparent background, or a 1024 x 1024 sheet of 4 x 4 expressions." : "Start from one of the game's own pictures so yours lines up exactly: pick one, save it, paint over it, and import it again."); ImGui::PopTextWrapPos();
         if (g_world && !busy()) {
@@ -1160,6 +1185,7 @@ static void partsTab() {
     std::vector<Drawn> things = bodyDrawn(dress); for (auto& l : g_hero.looks) if (!e.limb() || l->part < 0 || e.pool != limbs::kLimbs[l->part].pool) Dressed::add(things, *l);
     if (e.limb()) { if (!e.shape.empty()) for (auto& l : own) { ID3D11ShaderResourceView* t = e.more.empty() ? e.texture : e.made; const float g = t ? 1.f : .78f; Drawn d{&l.mesh, scaleBy(1), {g, g, g}, t, .25f, -1}; d.print = true; d.bone = "Spine2"; if (!g_pose.empty()) d.soft = bendingLimb(l.shape, l.hash, l.part, settled); things.push_back(d); } }
     else if (!e.flat()) addItem(things, true);
+    addSample(things);
     view(things); ImGui::EndChild();
 }
 
@@ -1282,7 +1308,9 @@ static void peopleTab() {
 
     ImGui::BeginChild("form", {ImGui::GetContentRegionAvail().x * .56f, 0}); bool ch = false, look = false; size_t i; bool hero = g_who.id == "survivor"; ImGui::BeginChild("fields", {0, -56 * ImGui::GetFontSize() / 18});
     ImGui::PushItemWidth(-110); ch |= nameField(g_who.name);
-    if (pick("Start from", "Copy a character's outfit", cat.chars.size(), [&](size_t k) { return cat.chars[k].label; }, i)) { copyOutfit(cat, cat.chars[i].id, g_who); look = true; }
+    { std::vector<const content::NewCharacter*> mine; for (auto& c : g_people) if (c.id != g_who.id) mine.push_back(&c);  // the player's own first
+      if (pick("Start from", "Copy a character", mine.size() + cat.chars.size(), [&](size_t k) { return k < mine.size() ? mine[k]->name + " (yours)" : cat.chars[k - mine.size()].label; }, i)) { if (i < mine.size()) copyOutfit(*mine[i], g_who); else copyOutfit(cat, cat.chars[i - mine.size()].id, g_who); look = true; }
+      ImGui::SetItemTooltip("From the game: the outfit, and how they move and sound.\nFrom you: also their armor, weapon, random gear, behaviour, health and damage.\nThe name, biomes and how to unlock them stay as they are here."); }
     ImGui::PopItemWidth(); if (ImGui::Button("Surprise me")) { randomize(); look = true; }
     ImGui::SeparatorText("Outfit"); ImGui::BeginChild("parts", {0, std::max(200.f, ImGui::GetContentRegionAvail().y - (530 + (g_who.id == "survivor" ? 0 : 28 + (g_who.unlock.kind != sm::Unlock::FIND ? 28 : 0) + (g_who.unlock.own() ? 28 : 0))) * ImGui::GetFontSize() / 18)});
     if (ImGui::BeginTable("outfit", 3, ImGuiTableFlags_SizingStretchProp)) {
