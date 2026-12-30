@@ -586,7 +586,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
             if (const std::string why = unlockProblem(c, people, items); !why.empty()) rep.notes.push_back("Unlocking " + c.name + ": " + why);
         }
         sm::writeFile(mod / "unlocks.txt", sm::unlocksToText(locks)); sm::writeFile(mod / "chances.txt", sm::chancesToText(chances));
-        std::string foods; for (auto& i : w.catalog.items.all) if (!i.gear() && !i.block.empty()) if (const int much = std::max(sm::foodValue(i.id), sm::foodValue(i.label))) foods += i.id + " " + std::to_string(much) + "\n";
+        std::string foods; for (auto& i : w.catalog.items.all) if (!i.block.empty() && i.id.compare(0, 12, "FirstPerson_") && !sm::gamesTool(i.id)) if (const int much = std::max(sm::foodValue(i.id), sm::foodValue(i.label))) foods += i.id + " " + std::to_string(much) + "\n";
         sm::writeFile(mod / "foods.txt", foods);
     }
     // "<item>|<material>", as something the player's own characters carry or wear.

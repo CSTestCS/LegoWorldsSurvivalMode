@@ -31,6 +31,14 @@ struct GameItems {
         return can;
     }
 
+    bool says(const GameItem& i, std::initializer_list<const char*> any) const { for (auto* b : basis(i)) for (auto& raw : b->block) { const std::string l = upper(noComment(raw)); for (const char* x : any) if (l.find(x) != l.npos) return true; } return false; }
+    // What the player keeps once they have it: every weapon, tool and piece of armor, and everything else they can hold. Not what they have a
+    // number of, like bombs and food, nor the game's own tools, nor how things look while the player sees through the character's eyes.
+    bool lasting(const GameItem& i) const {
+        if (sm::gamesTool(i.id) || !i.id.compare(0, 12, "FirstPerson_") || says(i, {"CONSUMABLE"}) || sm::foodValue(i.id) || sm::foodValue(i.label)) return false;
+        return i.gear() || (says(i, {"ITEMCANBECOLLECTED", "ITEMDEFAULTCOLLECTED", "GOLDBRICKSUNLOCKITEM"}) && !says(i, {"DONT_SHOW_ITEM_INVENTORY"}));
+    }
+
     // A new item that is used exactly like an existing one: its lines, with what it builds on written out, and its own name, model
     // and picture. Only the mod's own chest loot hands it out.
     std::string variant(const GameItem& like, const std::string& type, const std::string& scene, const std::string& object, const std::string& label, const std::string& icon, int price) const {

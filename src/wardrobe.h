@@ -121,13 +121,14 @@ inline tex::Image drawIcon(const Mesh& m, const tex::Image& im, int size = 96, i
 inline std::vector<sm::ItemDef> gearOf(const content::Catalog& c, const content::ModelFinder& finder, std::map<std::string, content::ModelFile>* models = nullptr, int* without = nullptr) {
     std::vector<sm::ItemDef> v; std::set<std::string> ids; float most = 1; for (auto& i : c.items.all) if (i.kind == content::GameItem::WEAPON) most = std::max(most, float(i.damage));
     for (auto& i : c.items.all) {
-        if (!i.gear()) continue;
+        if (!c.items.lasting(i)) continue;
         content::ModelFile file; try { file = finder.item(i, c.items.folders); } catch (std::exception&) { if (without) ++*without; continue; }
-        sm::ItemDef d; d.id = "game_" + sm::safeId(i.id); while (!ids.insert(d.id).second) d.id += "x"; d.name = i.label; d.source = i.id; d.slot = sm::WEAPON; d.game = true; d.materialTint = 1; bool tool = i.kind == content::GameItem::TOOL;
+        sm::ItemDef d; d.id = "game_" + sm::safeId(i.id); while (!ids.insert(d.id).second) d.id += "x"; d.name = i.label; d.source = i.id; d.slot = sm::WEAPON; d.game = true; d.materialTint = 1; bool tool = i.kind == content::GameItem::TOOL, thing = !i.gear();
         const std::string n = content::upper(i.id + " " + i.object + " " + i.label); auto has = [&](std::initializer_list<const char*> l) { for (const char* k : l) if (n.find(k) != n.npos) return true; return false; };
         bool heavy = i.flags.count("BLUNT") || i.flags.count("HAMMER") || has({"HAMMER", "AXE", "CLUB", "MACE"}), gun = i.flags.count("ACTUALGUN") || i.flags.count("MAX_AMMO") || has({"GUN", "PISTOL", "RIFLE", "BLASTER", "BOW", "CANNON", "BAZOOKA", "LAUNCHER"});
-        d.power = tool ? 15 : int(30 + 120 * std::sqrt(float(i.damage) / most)) + (i.blast ? 40 : 0) + (heavy ? 15 : 0); d.durability = tool ? 110 : gun ? 60 : heavy ? 100 : 80;
+        d.power = thing ? 5 : tool ? 15 : int(30 + 120 * std::sqrt(float(i.damage) / most)) + (i.blast ? 40 : 0) + (heavy ? 15 : 0); d.durability = tool || thing ? 110 : gun ? 60 : heavy ? 100 : 80;
         if (has({"PICKAXE", "PICK_AXE", "PICK AXE", "SHOVEL", "SPADE"})) d.dig = 60; else if (has({"JACKHAMMER", "JACK_HAMMER", "PNEUMATIC", "DRILL"})) d.dig = 100;
+        d.uses = !d.dig && (gun || tool || thing);
         d.price = i.price > 0 ? std::clamp(i.price, 100, 20000) : 300 + 6 * d.power + 5 * d.dig; sm::sanitize(d); if (models) (*models)[d.id] = file; v.push_back(d);
     }
     return v;

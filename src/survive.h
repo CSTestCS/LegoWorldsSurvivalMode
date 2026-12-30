@@ -31,10 +31,11 @@ static void eatOne(uint8_t* who, uint8_t* type) {
     if (entry && stateOf(list, name.c_str(), &entry) >= 2) { lose(list, who, type); }
     static int told; if (told < 5) { told++; logLine("the player eats %s: %d of %d health, now %d", name.c_str(), hp, most(who), health(who)); }
 }
+static bool g_hit;                                                                       // the player has just swung what they hold
 static void food(uint8_t* who) {
     std::string want; { std::lock_guard<std::mutex> l(g_m); want.swap(g_wanted); } if (!want.empty()) if (uint8_t* t = typeOf(want)) eatOne(who, t);
     uint8_t* hand = inHand(who); static uint8_t* seen; static bool eats; if (hand != seen) { seen = hand; const std::string n = nameOf(hand); std::lock_guard<std::mutex> l(g_lock); eats = hand && g_game.foods.count(n); }
-    const bool hit = pressed(who); if (eats && hit && !g_menuOpen) { eatOne(who, hand); seen = nullptr; }
+    if (eats && g_hit && !g_menuOpen) { eatOne(who, hand); seen = nullptr; }
 }
 static void larder() {
     uint8_t* list = global(kOwned); if (!list) return;
@@ -52,6 +53,73 @@ static void pack() {
     }
     std::sort(have.begin(), have.end(), [](auto& a, auto& b) { return a.second < b.second; }); std::lock_guard<std::mutex> l(g_lock); g_game.pack = std::move(have);
 }
+// --- The game's own items -----------------------------------------------------------------------------------------------------------
+// What the game lets the player have, it lets them have for good. In survival mode that is swapped for gear of the same kind, which is
+// made of something and wears out. The rules remember what it was. With survival mode off the player has all of it back.
+static constexpr uint32_t kCounted = 0x1391370, kOwns = 0x13910D0, kAsks = 0x15154D0, kTakes = 0x1391E50, kSets = 0x2AA5B60, kSet = 0x693A50, kByHash = 0x7859B0, kHash = 0x0DE060;
+static std::atomic<bool> g_swaps{false}; static std::map<std::string, double> g_lent;    // those that someone asks for right now, and until when the player has them back. Game thread only
+static bool has(uint8_t* list, uint8_t* type, uint8_t** entry = nullptr) { return stateOf(list, (const char*)type + 0x10, entry) >= 2; }
+static void giveBack(uint8_t* list, uint8_t* type) { alignas(16) uint8_t nobody[0x20] = {}; call(0x138F9B0, list, type, (void*)nobody, uintptr_t(0)); call(0x1392200, list, type); }
+static bool keptBack(const std::string& id) { std::lock_guard<std::mutex> l(g_lock); auto t = g_game.theirs.find(id); return g_game.enabled && t != g_game.theirs.end() && t->second == sm::Survival::TAKEN && g_game.gearFor(id) >= 0; }
+static void swap(uint8_t* who) {
+    uint8_t* list = global(kOwned); if (!list) return;
+    bool on, fresh; std::vector<std::string> all; std::map<std::string, int> theirs; std::map<std::string, bool> back;
+    { std::lock_guard<std::mutex> l(g_lock); on = g_game.enabled; fresh = g_game.fresh; if (fresh) g_lent.clear(); theirs = g_game.theirs; if (on) for (auto& d : g_game.defs) if (d.game && !d.source.empty()) all.push_back(d.source); }
+    if (!on) {
+        int n = 0; for (auto& t : theirs) if (uint8_t* type = t.second == sm::Survival::BACK ? nullptr : typeOf(t.first)) { if (!has(list, type)) giveBack(list, type); n++; std::lock_guard<std::mutex> l(g_lock); if (t.second == sm::Survival::DUE) g_game.theirs.erase(t.first); else g_game.theirs[t.first] = sm::Survival::BACK; g_game.dirty = true; }
+        g_lent.clear(); if (n) logLine("survival mode is off: the player has %d of the game's own things back", n);
+        std::lock_guard<std::mutex> l(g_lock); g_game.fresh = false; return;
+    }
+    const float at_[3] = {look<float>(who, 0x180), look<float>(who, 0x184), look<float>(who, 0x188)}; const std::vector<int> around = terrain::around(at_); uint8_t* hand = inHand(who); int done = 0, made = 0; bool more = false; std::string what;
+    for (auto& id : all) {
+        uint8_t* type = typeOf(id); if (!type) continue;
+        uint8_t* entry = nullptr; const bool have = has(list, type, &entry);
+        if (auto lent = g_lent.find(id); lent != g_lent.end()) {
+            if (!have) { g_lent.erase(lent); logLine("%s was given away", id.c_str()); std::lock_guard<std::mutex> l(g_lock); g_game.traded(id); }
+            else if (seconds() > lent->second) { g_lent.erase(lent); lose(list, who, type); }
+            continue;
+        }
+        auto t = theirs.find(id); const int was = t == theirs.end() ? 0 : t->second;
+        if (!have && was != sm::Survival::DUE) { if (was == sm::Survival::BACK) { std::lock_guard<std::mutex> l(g_lock); g_game.theirs.erase(id); g_game.dirty = true; } continue; }
+        static std::set<std::string> stays; if (stays.count(id)) continue;
+        int how; { std::lock_guard<std::mutex> l(g_lock); how = g_game.swaps(id, entry && at<int>(entry, 0x1C) > 0); } if (!how || call<uint8_t>(kCounted, list, type)) continue;
+        if (++done > 12) { more = true; break; }
+        const bool held = type == hand; if (have) lose(list, who, type); if (has(list, type)) { stays.insert(id); logLine("%s can't be taken from the player", id.c_str()); continue; }
+        std::lock_guard<std::mutex> l(g_lock); g_game.theirs[id] = sm::Survival::TAKEN; g_game.dirty = true; if (how < 2) continue;
+        const int i = g_game.receive(id, around, unsigned(rand()) * 32768u + unsigned(rand())); if (i < 0) continue;
+        made++; what = g_game.label(g_game.bag[size_t(i)]); if (held) { g_game.bring(i); g_request = g_game.bag[size_t(i)].stand; }
+        static int told; if (told < 40) { told++; logLine("the game's %s becomes a %s", id.c_str(), what.c_str()); }
+    }
+    std::lock_guard<std::mutex> l(g_lock); if (!more) g_game.fresh = false; if (made == 1) g_game.messages.push_back("You got a " + what + "!"); else if (made) g_game.messages.push_back(std::to_string(made) + " of your things are survival gear now");
+}
+// Things that count as the same for the game, by its own list of those.
+static std::vector<std::string> sameAs(const char* name) {
+    std::vector<std::string> v{name}; uint8_t *sets = global(kSets), *items = global(kItems); if (!sets || !items) return v;
+    uint32_t hash = call<uint32_t>(kHash, name, 0x811C9DC5u); int left = 200; for (uint8_t* n = call<uint8_t*>(kSet, sets, (void*)&hash); n && left--; n = look(n, 8)) if (uint8_t* type = call<uint8_t*>(kByHash, items, (void*)(n + 0x14))) v.push_back(nameOf(type));
+    return v;
+}
+// Quests ask whether the player has something. What was swapped for gear counts, as long as the player still has the gear.
+typedef uint8_t (*OwnsFn)(uint8_t*, uint8_t*, uintptr_t); static OwnsFn g_owns;
+extern "C" __attribute__((used, noinline)) uint8_t lwsm_owns(uint8_t* list, uint8_t* type, uintptr_t strict) {
+    const uint8_t r = g_owns(list, type, strict); const uint32_t from = uint32_t((uint8_t*)__builtin_return_address(0) - g_base); if (r || !g_on || !g_swaps || !type || from < 0x14E0000 || from >= 0x1560000) return r;
+    bool yes = false; safely("What a quest asks for", [&] { for (auto& id : sameAs((const char*)type + 0x10)) yes = yes || keptBack(id); }, &g_swaps); return yes;
+}
+// Someone who wants something looks at what the player has, to take it. Then it has to be there: the player has it back for that long.
+static void lend(uint8_t* list, const std::string& id, double t) { uint8_t* type = typeOf(id); if (!type) return; if (!has(list, type)) { giveBack(list, type); logLine("someone asks for %s", id.c_str()); } g_lent[id] = seconds() + t; }
+typedef uint8_t (*AsksFn)(uint8_t*, uint8_t*); static AsksFn g_asks;
+static uint8_t hkAsks(uint8_t* wish, uint8_t* who) {
+    if (g_on && g_swaps && who && who == player()) safely("What someone wants", [&] {
+        uint8_t *list = global(kOwned), *group = look(wish, 0xF0), *n = look(look(group, 0x78), 8), *end = look(group, 0x80); int left = 32; if (!list || !group) return;
+        for (; n && n != end && left--; n = look(n, 8)) {
+            const char* name = look<const char*>(n, 0x10); if (!name) continue;
+            std::string kept; bool there = false; for (auto& id : sameAs(name)) { if (uint8_t* type = typeOf(id); type && has(list, type)) { there = true; if (auto l = g_lent.find(id); l != g_lent.end()) l->second = seconds() + 60; } else if (kept.empty() && keptBack(id)) kept = id; }
+            if (!there && !kept.empty()) lend(list, kept, 60);
+        }
+    }, &g_swaps);
+    return g_asks(wish, who);
+}
+typedef uintptr_t (*TakesFn)(uint8_t*, uint8_t*, uintptr_t, uintptr_t); static TakesFn g_takes;
+static uintptr_t hkTakes(uint8_t* list, uint8_t* type, uintptr_t c, uintptr_t d) { if (g_on && g_swaps && type) safely("What a quest takes", [&] { if (const std::string id = nameOf(type); keptBack(id)) lend(list, id, 5); }, &g_swaps); return g_takes(list, type, c, d); }
 // Health comes back bit by bit with some armor, or when an enemy falls.
 static void drip(uint8_t* who) {
     { std::lock_guard<std::mutex> l(g_lock); if (g_game.healing <= 0) return; }
@@ -153,6 +221,7 @@ static void first(uint8_t* who) {
 static void frame(uint8_t* who) {
     static uint8_t* last; static double since; const double now = seconds(); if (who != last) { last = who; since = now; } if (!who || now - since < 3) return;
     bool on; { std::lock_guard<std::mutex> l(g_lock); on = g_game.enabled; }
+    if (g_food && on) safely("What the player does", [&] { g_hit = pressed(who); if (g_hit && !g_menuOpen) { std::lock_guard<std::mutex> l(g_lock); g_game.used(now); } }, &g_food);
     if (g_food && on) safely("Eating", [&] { food(who); }, &g_food);
     static double next, slow; if (now < next) return;
     next = now + .25; if (g_food && on) safely("Healing", [&] { drip(who); }, &g_food);
@@ -161,6 +230,7 @@ static void frame(uint8_t* who) {
     if (g_first) { static double check; static bool asked; { std::lock_guard<std::mutex> l(g_m); asked = !g_find.empty(); } if (asked || now >= check) { check = now + 1; safely("The first world", [&] { first(who); }, &g_first); } }
     if (now < slow) return;
     slow = now + 1; if (g_food) safely("The player's food", [] { larder(); }, &g_food);
+    if (g_swaps) safely("The game's own items", [&] { swap(who); }, &g_swaps);
     static bool packs = true; static std::atomic<bool> works{true}; if (packs && on) { safely("What is in the backpack", [] { pack(); }, &works); packs = works; }
     if (g_locks) safely("The player's characters", [] { people(); }, &g_locks);
 }
@@ -181,6 +251,8 @@ static void install(bool test) {
     g_lava = patch::put(g_base, {{0xBF2D10, {0x48, 0x8B, 0xC4, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x81, 0xEC, 0xC0, 0, 0, 0}, (void*)hkBurn, (void**)&g_burn}}, "lava");
     g_speed = patch::put(g_base, {{kSpeed, {0x48, 0x8B, 0xC4, 0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA1}, (void*)hkPaced, (void**)&g_paced}}, "speed");
     g_jump = patch::put(g_base, {{0xEAFA50, {0x48, 0x8B, 0xC4, 0x57, 0x48, 0x81, 0xEC, 0x80, 0, 0, 0, 0x48, 0xC7, 0x40, 0x98, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkLeap, (void**)&g_leap}}, "jump");
+    g_swaps = fits({{kCounted, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kSet, {0x44, 0x8B, 0x02, 0x8B, 0x91}}, {kByHash, {0x4C, 0x8B, 0x15, 0xC9, 0xAE}}, {kHash, {0x4C, 0x8B, 0xC1, 0x48, 0x85}}}, "the game's own items") && patch::put(g_base, {{kOwns, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x57, 0x41, 0x56}, (void*)lwsm_owns, (void**)&g_owns},
+        {kAsks, {0x40, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x81, 0xF0, 0, 0, 0}, (void*)hkAsks, (void**)&g_asks}, {kTakes, {0x4C, 0x89, 0x44, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56}, (void*)hkTakes, (void**)&g_takes}}, "item swap");
     g_gifts = fits({{0xD8C080, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0xEA9290, {0x48, 0x89, 0x54, 0x24, 0x10}}, {0xD79710, {0x40, 0x57, 0x48, 0x83, 0xEC}}}, "abilities");
     static void* was; patch::put(g_base, {{0xC859C0, {0x4D, 0x85, 0xC0, 0x74, 0x35, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0x49, 0x8B, 0xD8}, (void*)lwsm_aimedStub, &was}}, "Discovery Tool");
     g_first = fits({{kNumber, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kFind, {0x48, 0x8B, 0xC4, 0x4C, 0x89}}, {kSay, {0x40, 0x55, 0x56, 0x57, 0x41}}}, "help with the first world");

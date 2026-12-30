@@ -588,7 +588,7 @@ static std::string checkEverything(const World& w, const Progress& say) {  // wh
     std::ostringstream o; int bad = 0, good = 0; size_t n = 0; std::set<std::string> done; o << "\nParts and items that can't be shown:\n"; const auto& c = w.catalog;
     auto test = [&](const std::string& name, auto&& find) { if (++n % 100 == 0) say("Checking parts (" + std::to_string(n) + ")"); std::string where; try { content::ModelFile f = find(); where = f.file + " " + f.object; if (!done.insert(where).second) return; if (readModel(w.files, f).bits.empty()) throw content::Problem("nothing to show"); good++; } catch (std::exception& e) { if (bad++ < 400) o << "  " << name << ": " << e.what() << "  " << where << "\n"; } };
     for (auto& p : c.parts) { auto& pool = c.pools[size_t(p.pool)]; if (!pool.body && pool.name != "FaceTex" && !p.main.path.empty()) test(pool.name + " " + p.main.path + " " + p.special, [&] { return w.finder->part(p.main.path, p.special); }); }
-    for (auto& i : c.items.all) if (i.gear()) test("item " + i.id, [&] { return w.finder->item(i, c.items.folders); });
+    for (auto& i : c.items.all) if (c.items.lasting(i)) test("item " + i.id, [&] { return w.finder->item(i, c.items.folders); });
     o << good << " fine, " << bad << " not\n"; return o.str();
 }
 // What Windows itself wrote down about the game's crashes: the time, the file that failed, and where in it.
@@ -968,7 +968,7 @@ static const std::vector<GameLook>& gameLooks() {
     static std::vector<GameLook> v; static const void* of; auto w = worldNow(); if (!w || of == w.get()) return v;
     of = w.get(); v.clear(); const auto& c = w->catalog;
     for (auto& p : c.parts) { auto& pool = c.pools[size_t(p.pool)]; if (pool.body || pool.name == "FaceTex" || p.main.path.empty()) continue; std::string b = boneFor(pool.name, p.locator); v.push_back({"part:" + p.key, p.name.empty() ? "Unnamed" : p.name, pool.title.empty() ? pool.name : pool.title, b == "Head" ? sm::HEAD : b == "Spine2" ? sm::TORSO : b == "RightHand" || b == "LeftHand" ? sm::WEAPON : sm::LEGS, pool.name == "Cape" || content::upper(p.main.path + " " + p.name).find("CAPE") != std::string::npos, isCloth(c, "part:" + p.key)}); }
-    for (auto& i : c.items.all) if (i.gear()) v.push_back({"item:" + i.id, i.label, i.kind == content::GameItem::TOOL ? "Tools" : "Weapons", sm::WEAPON});
+    for (auto& i : c.items.all) if (i.gear() || c.items.lasting(i)) v.push_back({"item:" + i.id, i.label, i.kind == content::GameItem::TOOL ? "Tools" : i.gear() ? "Weapons" : "Other things", sm::WEAPON});
     return v;
 }
 static void gameModels(bool& changed) {

@@ -28,7 +28,7 @@ run unknown-version > "$T/2" 2>&1 & B=$!
 run chests > "$T/10" 2>&1 & G=$!
 run tools > "$T/11" 2>&1 & U=$!
 run drops > "$T/12" 2>&1 & V=$!
-(until [ -e /tmp/.X11-unix/X98 ]; do sleep .2; done; WINE="${WINE/HOME=$T/HOME=$T/own}"; WINE="${WINE/:97/:98}"; run life) > "$T/14" 2>&1 & L=$!
+(until [ -e /tmp/.X11-unix/X98 ]; do sleep .2; done; WINE="${WINE/HOME=$T/HOME=$T/own}"; WINE="${WINE/:97/:98}"; run life && run quests) > "$T/14" 2>&1 & L=$!
 loader() {  # the small file that brings the mod in, in the DirectX 11 game and in the DirectX 9 one
     local d="$T/loader"; mkdir -p "$d"; cp build/d3d11.dll build/dinput8.dll "$d/"; cp build/loader_test.exe "$d/LEGO_Worlds_DX11.exe"; cp build/loader_test.exe "$d/LEGO_Worlds.exe"
     (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe) && grep -q 'mod file opened' "$d/SurvivalMode/log.txt" || return 1

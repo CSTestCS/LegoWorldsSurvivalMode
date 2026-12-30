@@ -47,7 +47,7 @@ static int failed;
 static int deeper(int n); static int (*volatile again)(int) = deeper;
 [[gnu::noinline]] static int deeper(int n) { volatile char here[8]; volatile char* below = (volatile char*)(uintptr_t(here) - 0x3000); *below = char(n); const int r = again(n + 1); return r + here[1]; }
 int main(int argc, char** argv) {
-    bool unknownVersion = argc > 1 && !strcmp(argv[1], "unknown-version"), interactive = argc > 1 && !strcmp(argv[1], "show"), stress = argc > 1 && !strcmp(argv[1], "loading"), crashes = argc > 1 && !strcmp(argv[1], "crash"), overlaid = argc > 1 && !strncmp(argv[1], "overlay", 7), tools = argc > 1 && !strcmp(argv[1], "tools"), endless = argc > 1 && !strcmp(argv[1], "endless"), drops = argc > 1 && !strcmp(argv[1], "drops"), life = argc > 1 && !strcmp(argv[1], "life"), folk = life || interactive;
+    bool unknownVersion = argc > 1 && !strcmp(argv[1], "unknown-version"), interactive = argc > 1 && !strcmp(argv[1], "show"), stress = argc > 1 && !strcmp(argv[1], "loading"), crashes = argc > 1 && !strcmp(argv[1], "crash"), overlaid = argc > 1 && !strncmp(argv[1], "overlay", 7), tools = argc > 1 && !strcmp(argv[1], "tools"), endless = argc > 1 && !strcmp(argv[1], "endless"), drops = argc > 1 && !strcmp(argv[1], "drops"), quests = argc > 1 && !strcmp(argv[1], "quests"), life = quests || (argc > 1 && !strcmp(argv[1], "life")), folk = life || interactive;
     const bool ownWay = !unknownVersion && !(argc > 1 && !strcmp(argv[1], "overlay-unknown"));  // the place where the game shows pictures is known
     char* base = (char*)GetModuleHandleW(nullptr);
     if (!(bigData < base + 0x2AB3750 && base + 0x2B04978 < bigData + sizeof bigData)) { printf("layout\n"); return 2; }
@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x3B\xDF", 2)) memcpy(p + i, "\x39\xFB", 2);
         for (int i = 0; i < 80; i++) if (!memcmp(p + i, "\x48\x89\x7B\x30\x48\x89\x7B\x28", 8)) memcpy(p + i, "\x48\x89\x7B\x28\x48\x89\x7B\x30", 8);
     }
-    fake::build(); fake::buildItems(); fake::buildPickups(); fake::buildTrades(); fake::buildTools(); fake::buildLife([] { return *(int*)(fake::who + 0xAD0 + 0x48); }, [](int v) { ((Health*)(fake::who + 0xAD0))->set(v); }); if (unknownVersion) { fake::image[0x1161D10 + 5] ^= 1; fake::image[0x1390840 + 12] ^= 1; }
+    fake::build(); fake::moreItems = quests; fake::buildItems(); fake::buildPickups(); fake::buildTrades(); fake::buildTools(); fake::buildLife([] { return *(int*)(fake::who + 0xAD0 + 0x48); }, [](int v) { ((Health*)(fake::who + 0xAD0))->set(v); }); if (unknownVersion) { fake::image[0x1161D10 + 5] ^= 1; fake::image[0x1390840 + 12] ^= 1; }
     if (!ownWay) fake::image[0xA9670 + 10] ^= 1;
     uint8_t* before = (uint8_t*)malloc(0x1200000); memcpy(before, fake::image, 0x1200000);
     // What Forge leaves in the SurvivalMode folder: a new shape for the helmet.
@@ -71,6 +71,10 @@ int main(int argc, char** argv) {
       for (auto& m : made) { sm::ItemDef d; d.name = m.name; d.slot = m.slot; d.power = m.power; d.durability = m.lasts; if (folk && m.slot == sm::HEAD) d.perks = {{sm::SWIFT, 50}, {sm::LEAP, 50}, {sm::DOUBLE_JUMP, 1}, {sm::LAVA, 1}}; if (m.slot == sm::HEAD) { sm::Extra e; e.number = 2; d.extras = {e, e, e}; d.extras[1].look = sm::Extra::MATERIAL; d.extras[1].material = "Lava"; }  // a quarter of the helmet is always lava
         sm::writeFile(std::string("SurvivalMode/items/") + m.id + ".txt", sm::itemToText(d)); } }
     { std::string t = "look 7 VariedColWood custom_helmet 0\nbody 9 claw\nicon 1 LWSM_part.cap\nicon 0 LWSM_kai\npattern LWSM_like_001\n"; int m = 100; for (int i = 1; i <= 60; i++) { char n[40]; snprintf(n, sizeof n, "slot %d LWSM_place_%03d\n", i, i); t += n; } for (const char* d : {"custom_helmet", "custom_chest", "custom_legs", "custom_sword", "custom_secret"}) { t += std::string("like ") + d + (strstr(d, "helmet") ? " Hat\n" : " Sword\n"); m++; const std::string n = std::to_string(m); t += "model " + n + " LWSM\\M" + n + " " + d + "\nbytes " + n + " id 333\nbytes " + n + " texture 21\nbytes " + n + " mark 400 33168 41360\n"; } if (drops || life) t += "model 120 LWSM\\M120 material_brick\nbytes 120 id 333\nbytes 120 texture 21\nbytes 120 mark 400 33168 41360\n"; if (life) t += "object LWSM_worn\nrow 200\nbase 130 Survival\\LWSM\\M130 custom_helmet 0\nbytes 130 id 333\nbytes 130 texture 21\nbytes 130 mark 400 33168 41360\nbase 131 Survival\\LWSM\\M131 custom_chest 1\n"; sm::writeFile("SurvivalMode/standins.txt", t); }
+    if (quests) {  // things of the game's own that become gear
+        std::vector<sm::ItemDef> v; std::string more = sm::readFile("SurvivalMode/standins.txt"); int m = 110; for (const char* n : {"Torch", "Lamp", "Grenade"}) { sm::ItemDef d; d.id = "game_" + sm::safeId(n); d.name = d.source = n; d.slot = sm::WEAPON; d.game = true; d.power = 5; d.durability = 60; d.uses = true; d.hidden = false; v.push_back(d); m++; const std::string k = std::to_string(m); more += "like " + d.id + " " + n + "\nmodel " + k + " LWSM\\M" + k + " " + d.id + "\nbytes " + k + " id 333\nbytes " + k + " texture 21\nbytes " + k + " mark 400 33168 41360\n"; }
+        sm::writeFile("SurvivalMode/standins.txt", more); sm::writeFile("SurvivalMode/gear.txt", sm::gearToText(v));
+    }
     if (folk) { sm::writeFile("SurvivalMode/foods.txt", "Apple 25\n"); sm::writeFile("SurvivalMode/chances.txt", "LWSM_zed head custom_helmet\nLWSM_zed weapon custom_sword\nLWSM_zed weapon_usual Lava\n"); sm::writeFile("SurvivalMode/unlocks.txt", "LWSM_kai|enemies|3|||1|Kai\nLWSM_zed|enemies|5|||0|Zed\nLWSM_rex|find|1|||1|Rex\n"); }
     sm::writeFile("SurvivalMode/owners.txt", "custom_secret LWSM_kai\n");
     { capes::List l; l.tagged = true; capes::Cape c; c.owner = "item:custom_chest"; c.file = "LWSM_CAPE_TEST"; c.same = true; c.offset[13] = -.25f; l.all.push_back(c); c.owner = "part:pack"; c.file = "LWSM_CAPE_PACK"; c.same = false; l.all.push_back(c); sm::writeFile("SurvivalMode/capes.txt", capes::toText(l)); }
@@ -280,7 +284,7 @@ int main(int argc, char** argv) {
     }
     // The game's own backpack, chests and characters. Nothing happens until the player has been there for a while.
     auto log = [] { return sm::readFile("SurvivalMode/log.txt"); }; auto wait = [&](int most, auto&& until) { for (int i = 0; i < most; i++) { CHECK(fake::step()); frame(1); if (until()) return true; } return false; };
-    fake::loadItems(9999); CHECK(fake::records == 65 && fake::savedOnes == 4); CHECK(log().find("the game has loaded its items: 4, and 61 of the mod's, 61 of them kept out of saved games") != std::string::npos);
+    fake::loadItems(9999); const int kinds = quests ? 8 : 4; CHECK(fake::records == 61 + kinds && fake::savedOnes == kinds); CHECK(log().find("the game has loaded its items: " + std::to_string(kinds) + ", and 61 of the mod's, 61 of them kept out of saved games") != std::string::npos);
     CHECK(!fake::visible("LWSM_place_001") && !fake::visible("LWSM_place_050") && !fake::visible("LWSM_like_001") && fake::visible("Apple"));  // empty places never show
     { void* none = nullptr; memcpy(fake::controls + 0x20, &none, 8); wait(30, [] { return false; }); CHECK(!fake::have("LWSM_place_001") && log().find("character is found") == std::string::npos); void* stranger = (void*)0x123450; memcpy(fake::controls + 0x20, &stranger, 8); wait(5, [] { return false; }); CHECK(log().find("character is found") == std::string::npos); void* w = fake::who; memcpy(fake::controls + 0x20, &w, 8); }  // nobody to give things to, or someone the game doesn't know
     CHECK(wait(20, [] { return true; }) && fake::label("LWSM_place_001").empty()); CHECK(wait(900, [] { return fake::have("LWSM_place_001") == 2; }));
@@ -385,7 +389,27 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 30; i++) pickUp(things);
         frame(130); CHECK(pickUps == 70 && sm::readFile("SurvivalMode/saves/slot2.txt") == kept); CHECK(log().find("tool 0 (0) is used for 0: it works, survival mode is off") != std::string::npos && log().find("tool 10 (0) is used for 0: nothing happens, survival mode is on") == std::string::npos); out(-1);
     }
-    if (life) {
+    if (quests) {
+        using namespace fake; auto pass = [&](double s) { const DWORD end = GetTickCount() + DWORD(s * 1000); while (GetTickCount() < end) { CHECK(step()); frame(1); } };
+        {   // What the game gives for good becomes gear, but not what there is a number of. Quests still count it, and get it.
+            auto text = [&] { return sm::readFile("SurvivalMode/saves/slot2.txt"); }; auto gear = [&](const char* n) { const std::string t = text(), k = std::string("\nitem game_") + n + " "; int c = 0; for (size_t p = 0; (p = t.find(k, p)) != t.npos; p++) c++; return c; };
+            auto place = [&](const std::string& n) { for (auto& t : types) if (!strncmp(t.b + 0x10, "LWSM_place", 10) && have(t.b + 0x10) >= 2) { const std::string l = label(t.b + 0x10); if (l.size() > n.size() && l.compare(l.size() - n.size(), n.size(), n) == 0) return std::string(t.b + 0x10); } return std::string(); };
+            slot(0, 3); pass(1.5); for (const char* n : {"Torch", "Lamp", "Grenade"}) owned[n] = {n, 2}; sm::writeFile("SurvivalMode/saves/slot2.txt", "enabled 1\nversion 2\ntools 1\ncells Stone 1200\nsaved 1\n"); slot(1, 3); pass(5.5);
+            printf("a torch is a %s now\n", place("Torch").empty() ? "thing nobody has" : label(place("Torch").c_str()).c_str()); CHECK(have("Torch") < 2 && have("Lamp") < 2 && have("Grenade") == 2 && !place("Torch").empty() && !place("Lamp").empty() && place("Grenade").empty() && gear("torch") == 1 && gear("lamp") == 1 && text().find("\ntheirs 1 Torch") != std::string::npos);
+            auto owns = [&](uint32_t who_, const char* n) { return ((uint8_t (*)(List*, ItemType*, uintptr_t))from(who_, 0x13910D0))(&owned, typeNamed(n), 0); }; CHECK(owns(0x1510000, "Torch") && owns(0x1510000, "Candle") && !owns(0xB00000, "Torch"));
+            struct { void *back, *next; const char* name; } n[3] = {{nullptr, &n[1], nullptr}, {&n[0], &n[2], "Candle"}, {&n[1], nullptr, nullptr}}; uint8_t wish[0x200] = {}, group[0x100] = {}; void *g = group, *first_ = &n[0], *last_ = &n[2]; memcpy(wish + 0xF0, &g, 8); memcpy(group + 0x78, &first_, 8); memcpy(group + 0x80, &last_, 8);
+            CHECK(at<uint8_t (*)(uint8_t*, uint8_t*)>(0x15154D0)(wish, who) == 1 && have("Torch") >= 2); pass(1.3); CHECK(have("Torch") >= 2 && gear("torch") == 1); owned.erase("Torch"); pass(2.6); CHECK(!gear("torch") && place("Torch").empty() && log().find("Torch was given away") != std::string::npos && !owns(0x1510000, "Torch"));
+            CHECK(at<uintptr_t (*)(List*, ItemType*, uintptr_t, uintptr_t)>(0x1391E50)(&owned, typeNamed("Lamp"), 0, 0) == 1); pass(2.6); CHECK(!gear("lamp") && place("Lamp").empty());
+            // It wears with every use.
+            owned["Torch"] = {"Torch", 2}; pass(3.6); CHECK(gear("torch") == 1 && have("Torch") < 2); auto left = [&] { const std::string t = text(); const size_t p = t.find("item game_torch "); int d = 0; if (p != t.npos) sscanf(t.c_str() + p, "item game_torch %*s %d", &d); return d; }; const int had = left(); at<uintptr_t (*)(uint8_t*, ItemType*, uintptr_t)>(0xB7EF49)(who, typeNamed(place("Torch").c_str()), 1); pass(.6);
+            for (int i = 0; i < 3; i++) { clicking = true; pass(.5); clicking = false; pass(.3); } pass(2.6); printf("the torch had %d, now %d\n", had, left()); CHECK(had > 3 && left() == had - 3);
+            // With survival mode off, the player has the game's own again, and with it on the gear.
+            auto key = [&] { keybd_event(VK_F8, 0, 0, 0); frame(2); keybd_event(VK_F8, 0, KEYEVENTF_KEYUP, 0); pass(.3); }; auto press = [&](int x, int y) { SetCursorPos(x, y); pass(.2); mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0); pass(.15); mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0); pass(.6); };
+            SetForegroundWindow(w); key(); press(258, 116); pass(2.6); CHECK(text().find("enabled 0") != std::string::npos && have("Torch") >= 2 && place("Torch").empty() && text().find("theirs 2 Torch") != std::string::npos); press(258, 116); key(); pass(2.6); CHECK(have("Torch") < 2 && gear("torch") == 1 && !place("Torch").empty());
+        }
+        CHECK(log().find("failed") == std::string::npos); CHECK(!badCalls);
+    }
+    if (life && !quests) {
         using namespace fake; auto pass = [&](double s) { const DWORD end = GetTickCount() + DWORD(s * 1000); while (GetTickCount() < end) { CHECK(step()); frame(1); } }; auto has = [&](const char* what) { return sm::readFile("SurvivalMode/saves/slot1.txt").find(what) != std::string::npos; };
         // What there was for all saved games together belongs to the first one that is played.
         CHECK(sm::readFile("SurvivalMode/save.txt").empty() && !sm::readFile("SurvivalMode/save.old.txt").empty() && has("enabled 1") && has("saved 1") && has("had custom_helmet Lava") && !has("had custom_chest Lava"));
