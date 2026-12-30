@@ -8,7 +8,8 @@ Worlds mods, so expect rough edges in the real one. Back up your saves before tr
 
 1. Close LEGO Worlds.
 2. Download `dist/SurvivalForge.exe` and open it. Windows may warn that it's from an unknown publisher.
-3. Press **Install**. The app reads your own game files and builds the new content from them.
+3. Press **Install**. The app reads your own game files and builds the new content from them. After that, saving
+   something only fits and draws what you changed. Install does everything again.
 4. Start LEGO Worlds from Steam (pick DirectX 11 if Steam asks), press **F8** or **Insert**, and switch Survival Mode on.
    On many laptops F8 is Fn + F8. The app sets the game to DirectX 11 when you install, because the mod can't show in the
    game's DirectX 9 mode. While the game runs, the app's first page says whether the mod is working in it.
@@ -149,7 +150,7 @@ with the app, switch to another one first.
 - `src/terrain.cpp`: counts the bricks taken from and put into the world.
 - `src/native.cpp`: the backpack, chests, building tools, characters and what they wear. `src/look.h`: how materials are drawn.
 - `src/materials.h`: the materials. `src/loader.cpp`: makes sure the game loads the mod.
-- `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`, `rig.h`, `shape.h`, `gameitems.h`: the game's file formats. `src/content.h`, `studio.h`, `wardrobe.h`, `pile.h`, `limbmake.h`: what gets built from them.
+- `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`, `rig.h`, `shape.h`, `gameitems.h`: the game's file formats. `src/content.h`, `studio.h`, `wardrobe.h`, `pile.h`, `limbmake.h`: what gets built from them. `src/finished.h`: what was fitted and drawn before, so only changes are done again.
 - `src/biome.h`, `land.h`, `biometab.h`: biomes and the sample world. `src/trades.h`: the trader and characters who trade. `src/limbs.h`: own bodies and limbs in the game.
 - `src/perks.h`: abilities, unlocking, random gear and food. `src/survive.h`, `surprise.h`, `customizer.h`, `outfits.h`: the same in the game, and its character editor.
 - `src/forge.cpp`: the app.

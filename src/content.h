@@ -345,7 +345,7 @@ inline Bytes iconSheet(const IconSheet& s) {
 }
 // One of the game's capes on an item or part. It becomes a copy of the game's own, which hangs and moves like the original.
 struct Cloth { std::string key; bool tinted = false, same = false, material = false; std::array<float, 3> tint{{1, 1, 1}}; float offset[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; };
-struct Built { std::vector<Cloth> capes; gsc::Mesh whole; NewPart part; gsc::Mesh mesh; tex::Image picture, back, icon; int mark = 0; std::vector<std::string> wornBy, changedBy; std::vector<std::pair<int, gsc::Mesh>> limbs; };  // whole: the mesh with its cape, for icons. back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. changedBy: characters that have a recolored or moved copy of it. limbs: the shape of a body, arms and so on, measured from the feet
+struct Built { std::vector<Cloth> capes; gsc::Mesh whole; NewPart part; gsc::Mesh mesh; tex::Image picture, back, icon; Bytes skin; int mark = 0; std::vector<std::string> wornBy, changedBy; std::vector<std::pair<int, gsc::Mesh>> limbs; };  // whole: the mesh with its cape, for icons. skin: the picture as the game has it, if that was done before. back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. changedBy: characters that have a recolored or moved copy of it. limbs: the shape of a body, arms and so on, measured from the feet
 // The game makes a record for everything the player can have, and crashes when there is no room for one. How many it has room for is in
 // one of its settings files, and this raises it. (How many go into a saved game is in there too. That stays as it is: it decides how
 // big those files are, the game takes files of another size for damaged, and the mod keeps its items out of them.)
@@ -363,7 +363,7 @@ inline void makeRoom(std::string& t, int more) {
 // them their shape, and the in-game mod draws those in the right material. Patterns are for what the game's own item isn't fit for.
 // Weapons are the ones the player's own characters carry: complete items with a model in its material, which the game hands to them.
 struct NewItems {
-    struct Place { std::string type; int mark; }; struct Model { std::string file; int mark; gsc::Mesh mesh; }; struct Base { std::string file, def, name; int mark, piece; gsc::Mesh mesh; }; struct Pattern { std::string type; const GameItem* like; }; struct Weapon { std::string type, id, name; const GameItem* like; int mark; gsc::Mesh mesh; tex::Image picture; };
+    struct Place { std::string type; int mark; }; struct Model { std::string file; int mark; gsc::Mesh mesh; }; struct Base { std::string file, def, name; int mark, piece; gsc::Mesh mesh; }; struct Pattern { std::string type; const GameItem* like; }; struct Weapon { std::string type, id, name; const GameItem* like; int mark; gsc::Mesh mesh; tex::Image picture; Bytes skin; };
     const GameItem* usual = nullptr; std::vector<Place> places; std::vector<Model> models; std::vector<Pattern> patterns; std::vector<Weapon> weapons;
     std::vector<Base> bases; std::vector<std::string> materials;  // armor as it is worn, and what it can be made of
 };
@@ -488,6 +488,9 @@ inline Template findTemplate(const Files& f) {
     } catch (std::exception&) {}
     throw Problem("None of the game's item models could be used as a starting point for new models.");
 }
+
+// The picture of a model, the way the game has it.
+inline Bytes skinOf(tex::Image im) { if (im.w < 1) { im.w = im.h = 8; im.px.assign(256, 200); } int side = 64; while (side < 1024 && side < std::max(im.w, im.h)) side *= 2; return tex::encodeDds(tex::resize(im, side, side), false); }
 
 class Builder {
     const Files& f_; const Catalog& c_; Result r_; std::map<std::string, std::string> text_; std::vector<Built> built_; NewItems items_;
@@ -678,12 +681,12 @@ class Builder {
     static bool torso(const Built& b) { return b.part.pool == "Body Front"; }
     std::string pathOf(const Built& b) const { const Spot* s = spotFor(b.part.pool); return s ? std::string(s->dir) + "\\LWSM_" + b.part.id : b.part.pool == "FaceTex" ? "FaceTex_LWSM_" + b.part.id : std::string(pictureDir(b.part.pool)) + "\\LWSM_" + b.part.id; }
 
-    static Bytes picture(tex::Image im, const uint8_t* mark) { if (im.w < 1) { im.w = im.h = 8; im.px.assign(256, 200); } int side = 64; while (side < 1024 && side < std::max(im.w, im.h)) side *= 2; return tex::encodeDds(tex::resize(im, side, side), false, mark); }
+    static Bytes picture(const Bytes& skin, const tex::Image& im, const uint8_t* mark) { Bytes o = skin.empty() ? skinOf(im) : skin; if (mark) tex::stamp(o, mark); return o; }
     void addPart(const Built& b, const std::vector<int>& owners) {  // nobody has it: the models and pictures are there, but nothing in the character editor
         const std::string up = "LWSM_" + b.part.id, icon = owners.empty() || !b.part.pool.compare(0, 5, "Worn ") ? "" : iconName("LWSM_part." + b.part.id, b.icon); const bool open = false;
         if (spotFor(b.part.pool)) {
             uint8_t id[16]; if (b.mark) models::mark(b.mark, id);
-            addModel(kSuper + pathOf(b), b.mesh, picture(b.picture, b.mark ? id : nullptr));
+            addModel(kSuper + pathOf(b), b.mesh, picture(b.skin, b.picture, b.mark ? id : nullptr));
             // Armor is among the hats and back items. Weapons and leggings have no list of their own in the game's character editor.
             const std::string pool = b.part.pool == "Worn Head" ? "Hat" : b.part.pool == "Worn Torso" ? "Torso_Attachment" : b.part.pool; if (pool == "Hand" || !pool.compare(0, 5, "Worn ") || owners.empty()) return;
             if (pool != b.part.pool) { rows_.insert(b.part.id); fresh_[pool] += resource(pathOf(b), spotFor(b.part.pool), object_, nullptr, "LWSM_row." + b.part.id, {}, owners, open); return; }
@@ -691,7 +694,7 @@ class Builder {
         }
         if (b.part.model) {  // the in-game mod shows its shape, and knows it by the mark on the picture
             if (!b.mark) throw Problem(b.part.name + " has no shape.");
-            uint8_t id[16]; models::mark(b.mark, id); const std::string p = pathOf(b); r_.files.add(kTex + p + "_DX11.TEX", picture(b.picture, id));
+            uint8_t id[16]; models::mark(b.mark, id); const std::string p = pathOf(b); r_.files.add(kTex + p + "_DX11.TEX", picture(b.skin, b.picture, id));
             const Lines l = linesOf(b); if (!owners.empty()) fresh_[b.part.pool] += resource(p, nullptr, "", nullptr, icon, l.links, owners, open); return;
         }
         const char* d = pictureDir(b.part.pool); if (!d || b.picture.w < 1) throw Problem(b.part.name + " needs a picture.");
@@ -735,7 +738,7 @@ class Builder {
         const Bytes empty = emptySkin();  // the in-game mod puts the item's own picture here while the game reads it (copies.h)
         for (auto& m : items_.models) addCopied(dir + upper(m.file), m.mark, m.mesh, empty);
         for (auto& p : items_.patterns) add += c_.items.variant(*p.like, p.type, items_.models[0].file, object_, "Survival Mode", "", 0);
-        for (auto& w : items_.weapons) { const std::string file = "LWSM\\M" + std::to_string(w.mark); models::mark(w.mark, id); addModel(dir + upper(file), w.mesh, picture(w.picture, id)); add += c_.items.variant(*w.like, w.type, file, object_, clean(w.name), "", 0); }
+        for (auto& w : items_.weapons) { const std::string file = "LWSM\\M" + std::to_string(w.mark); models::mark(w.mark, id); addModel(dir + upper(file), w.mesh, picture(w.skin, w.picture, id)); add += c_.items.variant(*w.like, w.type, file, object_, clean(w.name), "", 0); }
         // The places share one empty picture. The in-game mod puts that of the item in while the game reads it (copies.h).
         if (!items_.places.empty()) r_.files.add("ICONS\\LWSM\\I_DX11.TEX", tex::encodeDds(clear, true));
         for (auto& p : items_.places) add += c_.items.variant(*items_.usual, p.type, items_.models[0].file, object_, "Survival Mode", "LWSM\\I", 0);

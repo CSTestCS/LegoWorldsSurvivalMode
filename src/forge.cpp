@@ -383,17 +383,20 @@ static void refreshItems() { refreshBiomes(); g_items.clear(); g_parts.clear(); 
 
 // Reading the game's files and building the new ones takes a while, so it happens beside the window.
 struct Job { std::thread worker; std::atomic<bool> running{false}, finished{false}; std::mutex lock; std::string step, error, done; Report report; bool built = false; } g_job;
-static std::shared_ptr<World> g_world; static std::string g_worldError; static std::vector<std::string> g_notes; static bool g_noFlying = true, g_lookChanged = true, g_again = false;
+static std::shared_ptr<World> g_world; static std::string g_worldError; static std::vector<std::string> g_notes; static bool g_noFlying = true, g_lookChanged = true, g_again = false, g_againAll = false;
 static bool busy() { return g_job.running; }
 static std::shared_ptr<World> worldNow() { return busy() ? nullptr : g_world; }
 static std::string checkEverything(const World& w, const Progress& say);
-static void startJob(bool build, const std::string& done, const path& reportTo = {}, const std::string& report = "") {
-    if (busy()) { g_again = g_again || build; return; }
+// Which version of this app it is. Another one may fit and draw things differently, so nothing from before is used then.
+static const std::string& appPrint() { static const std::string t = [] { std::wstring p(32768, 0); p.resize(GetModuleFileNameW(nullptr, &p[0], DWORD(p.size()))); return finished::Print().add(finished::load(path(p))).text(); }(); return t; }
+// everything: fit and draw all of it again, and not only what changed.
+static void startJob(bool build, const std::string& done, const path& reportTo = {}, const std::string& report = "", bool everything = false) {
+    if (busy()) { g_again = g_again || build; g_againAll = g_againAll || everything; return; }
     if (g_job.worker.joinable()) g_job.worker.join();
     g_job.running = true; g_job.finished = false; g_job.error.clear(); g_job.done = done; g_job.built = build; g_job.step = "Starting";
-    g_job.worker = std::thread([build, reportTo, report, game = g_game] {
+    g_job.worker = std::thread([build, reportTo, report, everything, game = g_game] {
         auto step = [](const std::string& s) { std::lock_guard<std::mutex> l(g_job.lock); g_job.step = s; };
-        try { if (!g_world) g_world = openWorld(game, step); if (build) g_job.report = rebuild(game, *g_world, step); if (!reportTo.empty() && !sm::writeFile(reportTo, report + checkEverything(*g_world, step))) g_job.error = "Couldn't save the report there."; } catch (std::exception& e) { g_job.error = e.what(); }
+        try { if (!g_world) g_world = openWorld(game, step); if (build) g_job.report = rebuild(game, *g_world, step, everything, appPrint()); if (!reportTo.empty() && !sm::writeFile(reportTo, report + checkEverything(*g_world, step))) g_job.error = "Couldn't save the report there."; } catch (std::exception& e) { g_job.error = e.what(); }
         g_job.finished = true;
     });
 }
@@ -502,7 +505,7 @@ static void install() {
     if (ec || !sm::writeFile(g_game / L"d3d11.dll", embeddedMod()) || !writeLoader()) say("Windows wouldn't let me write to the game folder. Close LEGO Worlds and try again.", true);
     else {
         int was = settings::directX(); if (was && was != 11) sm::writeFile(modDir(g_game) / L"directx.txt", std::to_string(was)); settings::setDirectX(11); g_seen.at = -99;
-        startJob(true, "Installed. Start LEGO Worlds from Steam and press F8 or Insert in the game.");
+        startJob(true, "Installed. Start LEGO Worlds from Steam and press F8 or Insert in the game.", {}, "", true);
     }
     g_state = modState();
 }
@@ -1402,7 +1405,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             if (g_world) { dressHero(); if (!g_job.built) g_notes = g_world->notes; }
             if (!g_job.error.empty()) { say(g_job.error, true); if (!g_world) g_worldError = g_job.error; }
             else { g_worldError.clear(); if (g_job.built) g_notes = g_job.report.notes; if (!g_job.done.empty()) say(g_notes.empty() || !g_job.built ? g_job.done : g_job.done + " See the notes on the Install tab."); }
-            if (g_again) { g_again = false; startJob(true, "Everything is in the game. Restart LEGO Worlds if it is running."); }
+            if (g_again) { const bool all = g_againAll; g_again = g_againAll = false; startJob(true, "Everything is in the game. Restart LEGO Worlds if it is running.", {}, "", all); }
         }
         ImGui::BeginChild("content", {0, -ImGui::GetFrameHeightWithSpacing()});
         if (ImGui::BeginTabBar("tabs")) {
