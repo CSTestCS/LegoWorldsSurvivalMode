@@ -50,7 +50,7 @@ struct Bent {
 };
 struct Shape { ID3D11Buffer *vb[2] = {}, *ib = nullptr; ID3D11InputLayout *whole = nullptr, *spots = nullptr; UINT stride[2] = {}, count = 0; bool tried = false; std::unique_ptr<Bent> bent; };
 // Once made these stay as they are, so the game's threads can use them at any time.
-struct Shown { std::string def; int material = 0, piece = 0; ID3D11ShaderResourceView* skin = nullptr; const Shape* shape = nullptr; };
+struct Shown { std::string def; int material = 0, piece = 0; std::vector<int> made; ID3D11ShaderResourceView* skin = nullptr; const Shape* shape = nullptr; };
 static std::atomic<const Shown*> g_show[1 << 16]; static std::atomic<uint8_t> g_want[1 << 16];  // by number. want: the game has drawn it lately
 static std::atomic<const Shown*> g_worn[models::PIECES];                                       // armor on the player
 static std::map<std::string, Shape> g_shapes; static std::map<std::string, ID3D11ShaderResourceView*> g_skins; static std::map<std::string, std::unique_ptr<Shown>> g_made;
@@ -98,13 +98,15 @@ static ID3D11ShaderResourceView* viewOf(ID3D11Device* dev, const tex::Image& im)
 }
 static tex::Image modelPicture(const std::string& file) { tex::Image im; std::string dds = sm::readFile(g_dir / L"models" / file); if (!dds.empty()) tex::decode(tex::Bytes(dds.begin(), dds.end()), im); return im; }
 static tex::Image skinOf(const sm::ItemDef& d, int material) {  // any thread
-    static std::mutex m; std::lock_guard<std::mutex> l(m); static std::map<std::string, tex::Image> bases; auto b = bases.find(d.id);
+    static std::mutex m; std::lock_guard<std::mutex> l(m); static std::map<std::string, std::vector<tex::Image>> bases; auto b = bases.find(d.id);
     if (b == bases.end()) {
-        b = bases.emplace(d.id, d.game || !d.model.empty() ? modelPicture(d.id + ".dds") : tex::Image()).first;
-        std::string png = d.custom ? sm::readFile(g_dir / L"items" / (d.id.substr(7) + ".png")) : ""; int w, h, n;
-        if (uint8_t* p = png.empty() ? nullptr : stbi_load_from_memory((const uint8_t*)png.data(), int(png.size()), &w, &h, &n, 4)) { b->second.w = w; b->second.h = h; b->second.px.assign(p, p + size_t(w) * h * 4); stbi_image_free(p); }
+        std::vector<tex::Image> v{d.game || !d.model.empty() || !d.extras.empty() ? modelPicture(d.id + ".dds") : tex::Image()};
+        std::string png = d.custom && d.extras.empty() ? sm::readFile(g_dir / L"items" / (d.id.substr(7) + ".png")) : ""; int w, h, n;
+        if (uint8_t* p = png.empty() ? nullptr : stbi_load_from_memory((const uint8_t*)png.data(), int(png.size()), &w, &h, &n, 4)) { v[0].w = w; v[0].h = h; v[0].px.assign(p, p + size_t(w) * h * 4); stbi_image_free(p); }
+        for (size_t i = 0; i < d.extras.size(); i++) v.push_back(modelPicture(d.id + "." + std::to_string(i + 1) + ".dds"));
+        b = bases.emplace(d.id, std::move(v)).first;
     }
-    return models::skin(b->second.w ? &b->second : nullptr, sm::gMaterials[size_t(material)], d.materialTint);
+    return models::dressed(d, b->second, sm::gMaterials, material);
 }
 static ID3D11ShaderResourceView* skinFor(ID3D11Device* dev, const sm::ItemDef& d, int material) {
     const std::string key = d.id + "|" + std::to_string(material); auto it = g_skins.find(key); return it != g_skins.end() ? it->second : g_skins[key] = viewOf(dev, skinOf(d, material));
@@ -112,9 +114,8 @@ static ID3D11ShaderResourceView* skinFor(ID3D11Device* dev, const sm::ItemDef& d
 tex::Bytes skinFile(const sm::ItemDef& d, int material, int number) { uint8_t id[16]; models::mark(number, id); return tex::encodeDds(tex::resize(skinOf(d, material), models::kSkin, models::kSkin), false, id); }
 // The item's picture in the backpack, in its material.
 static tex::Image pictureOf(const sm::ItemDef& d, int material) {
-    tex::Image grey = modelPicture(d.id + ".icon.dds"); if (!grey.w) return grey;
-    tex::Image im = models::skin(&grey, sm::gMaterials[size_t(material)], d.materialTint); grey = tex::resize(grey, im.w, im.h); const float up = 1 + .25f * std::min(1.f, sm::glowOf(sm::gMaterials[size_t(material)]));
-    for (size_t i = 0; i + 3 < im.px.size(); i += 4) { for (size_t k = 0; k < 3; k++) im.px[i + k] = uint8_t(std::min(255.f, im.px[i + k] * up)); im.px[i + 3] = grey.px[i + 3]; } return im;
+    const tex::Image grey = modelPicture(d.id + ".icon.dds"); if (!grey.w) return grey;
+    return models::dressedIcon(d, grey, d.extras.empty() ? "" : sm::readFile(g_dir / L"models" / (d.id + ".icon.map")), sm::gMaterials, material);
 }
 tex::Bytes pictureFile(const sm::ItemDef& d, int material) { tex::Image im = pictureOf(d, material); return im.w ? tex::encodeDds(tex::resize(im, models::kPicture, models::kPicture), true) : tex::Bytes(); }
 static ID3D11ShaderResourceView* iconFor(ID3D11Device* dev, const sm::ItemDef& d, int material) {
@@ -305,7 +306,7 @@ static bool drawMine(Ctx* c, const Shape& m, ID3D11Buffer** vb, const Shown& w, 
     ID3D11Buffer* mine[4] = {slot(vcb, v.camera), place ? s.place : slot(vcb, v.place), slot(vcb, v.lights), slot(vcb, v.misc)}; c->VSSetConstantBuffers(0, 4, mine);
     const UINT zero[2] = {0, 0}; c->IASetVertexBuffers(0, m.vb[1] ? 2 : 1, vb, m.stride, zero); c->IASetIndexBuffer(m.ib, DXGI_FORMAT_R16_UINT, 0); c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     if (ps) {
-        const look::Made k = look::madeFrom(sm::gMaterials[size_t(w.material)], g_time, !p.material || place); g_orig.UpdateSubresource(c, s.made, 0, nullptr, &k, 0, 0);
+        const look::Made k = look::madeFrom(w.made, g_time, !p.material || place); g_orig.UpdateSubresource(c, s.made, 0, nullptr, &k, 0, 0);
         ID3D11Buffer* light[3] = {slot(pcb, p.material), slot(pcb, p.lights), slot(pcb, p.misc)}; c->PSSetConstantBuffers(4, 3, light); c->PSSetConstantBuffers(13, 1, &s.made);
         ID3D11ShaderResourceView* see[2] = {p.sky ? srv[p.sky - 1] : nullptr, w.skin}; g_orig.PSSetShaderResources(c, 0, 2, see); c->PSSetSamplers(0, 1, &g_mine.clean);
         c->IASetInputLayout(m.whole); c->VSSetShader(g_mine.whole, nullptr, 0); c->PSSetShader(p.kind == shader::PLAIN ? g_mine.plain : p.sky ? g_mine.solid : g_mine.dark, nullptr, 0);
@@ -484,7 +485,7 @@ void beforeOverlay(ID3D11Device* dev, ID3D11DeviceContext*) {
     auto make = [&](const std::string& id, int material, int piece) -> const Shown* {
         const std::string key = id + "|" + std::to_string(material) + "|" + std::to_string(piece); auto it = g_made.find(key); if (it != g_made.end()) return it->second.get();
         const sm::ItemDef* d = g_game.def(id); if (!d || left-- <= 0) return nullptr;
-        auto w = std::make_unique<Shown>(); w->def = id; w->material = material; w->piece = piece; w->skin = skinFor(dev, *d, material); w->shape = shapeFor(dev, id, piece); return (g_made[key] = std::move(w)).get();
+        auto w = std::make_unique<Shown>(); w->def = id; w->material = material; w->piece = piece; w->made = models::materialsOf(d->extras, material); w->skin = skinFor(dev, *d, material); w->shape = shapeFor(dev, id, piece); return (g_made[key] = std::move(w)).get();
     };
     if (g_armorSeen) {
         auto show = [&](int number, const std::string& id, int material, int piece) {

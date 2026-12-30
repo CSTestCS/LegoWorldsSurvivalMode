@@ -24,6 +24,10 @@ with the app, switch to another one first.
 - **Gear is real items.** What you make in the workshop or find is in the game's own backpack. Take a weapon out there and it is in your
   hand; pick a piece of armor to put it on, and again to take it off. When it breaks, it is gone from the backpack.
 - **Chests** can hold gear, made of any material, like the other things in them.
+- **The trader** sells finished gear for studs, in the game's own shop. **Friendly characters** who ask for an item may give gear
+  for it instead of one of the game's things. In the F8 workshop gear is only made, from bricks, and repaired.
+- **Loot** in the F8 menu sets how often gear and bricks turn up: from enemies, digging, studs, chests, the trader and characters who
+  trade, how many bricks terrain gives and what studs are worth.
 - **What you made for a character** is locked until you have unlocked that character: its parts in the character editor, and its
   weapons and armor in the workshop and in chests. Things no character uses are open from the start.
 - **Weapons and tools** are the game's own: every one the app can read from your game files can be made in the workshop from every
@@ -55,18 +59,33 @@ with the app, switch to another one first.
   model and a `.png` texture. Line it up on the character, set the stats, and add the item to the game. Armor is only in the game once you gave it a model. The game's
   own weapons and tools are listed too; change their numbers there.
 - **DLCs:** characters, parts, weapons and names of every DLC you have installed are read too, such as Classic Space.
+- **More models on one item:** "Add another .fbx" puts up to 15 more on it. Each is made of the item's material, one of its own, a plain
+  color or its own picture. "Line up with the main model" puts it where it belongs if both came from the same scene.
+- **Capes:** chest armor, and your own neck and back parts, can have one of the game's own capes, in its own colors, any color or any material.
 - **Armor that bends:** with "Bends with the body" on, the app cuts extra edges into the model at every joint it crosses, gives it
   the character's own bone weights, and the mod moves it with the bones in the game. **Pose** under the preview shows how it bends.
 - **Character parts:** add hats, hair, back items, capes, beards, faces, and torso, arm, hip and leg prints to the
   game's character editor. Set a print's position, size and the color behind it here, and it looks the same everywhere it is used.
   Each has its own icon there, and so does every character.
   A torso print only shows on the front, unless you give the back its own picture or the same one.
+- **Bodies, arms, hands, hips and legs** can be models of your own. The app gives them the character's own bones, like armor that bends,
+  and the mod draws them in place of the game's. Model one arm, hand or leg and
+  the app mirrors it for the other side, or turn on "The model has both sides".
+- **Left and right** arms, hands and legs of a character can be different ones.
 - **Characters:** combine any part in the game with your own. Give each part one of the game's own colors or any other,
   and type or drag its position, rotation and size. Choose how the character moves, which of the game's weapons, tools and
   items it carries (as it is, or made of any material), which of your armor it wears and what that is made of, whether it is friendly or attacks you, where it lives and what it costs. Buying it in the game unlocks its
   parts, including the new colors.
 
+- **Biomes:** start from one of the game's or from plain hills. Set the shapes of the land, the bricks in every layer and height, water,
+  sky, sounds, characters, plants, chests and buildings, and where it is found: as a small world, in bigger worlds, or as a choice when
+  you make a world. A sample world grows next to it from a random seed, with the same steps as the game's. It shows the
+  land, its bricks and water, but no trees, buildings or characters.
+
 ## Good to know
+
+- **New biomes** only appear in worlds you haven't visited yet. Worlds that have one can't be opened without it, so keep the mod installed
+  for them.
 
 - **Tools:** the mod asks the game itself which building tool is out and decides there what it may do. Every click still
   reaches the game. The **Tools** page in the F8 menu shows what you have and how much use is left in it.
@@ -115,7 +134,8 @@ with the app, switch to another one first.
 - `src/terrain.cpp`: counts the bricks taken from and put into the world.
 - `src/native.cpp`: the backpack, chests, building tools, characters and what they wear. `src/look.h`: how materials are drawn.
 - `src/materials.h`: the materials. `src/loader.cpp`: makes sure the game loads the mod.
-- `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`, `rig.h`, `shape.h`, `gameitems.h`: the game's file formats. `src/content.h`, `studio.h`, `wardrobe.h`: what gets built from them.
+- `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`, `rig.h`, `shape.h`, `gameitems.h`: the game's file formats. `src/content.h`, `studio.h`, `wardrobe.h`, `pile.h`, `limbmake.h`: what gets built from them.
+- `src/biome.h`, `land.h`, `biometab.h`: biomes and the sample world. `src/trades.h`: the trader and characters who trade. `src/limbs.h`: own bodies and limbs in the game.
 - `src/forge.cpp`: the app.
 
 The byte patterns for the health and stud code come from Cheat Engine tables published on fearlessrevolution.com; see `src/mod.cpp`. Everything else the

@@ -1,16 +1,31 @@
 // How materials look on gear: the colors, glow, metal and movement the game gives them on the ground and on painted bricks.
 // The in-game mod draws gear with these shaders in place of the game's, and the app uses the same material code for its preview.
 #pragma once
-#include "materials.h"
+#include "rules.h"
 
 namespace look {
 // What a material needs, as the shaders read it.
-struct Made { float a[3], glow, b[3], metal, flows, time, shine, own; };  // own: 1 when the gloss of the game's own model isn't known
-inline Made madeFrom(const sm::Material& m, float time, bool own) { Made k{}; for (int i = 0; i < 3; i++) { k.a[i] = m.rgb[i]; k.b[i] = m.rgb2[i]; } k.glow = sm::glowOf(m); k.metal = sm::metalOf(m); k.flows = m.flows; k.time = time; k.shine = sm::shineOf(m); k.own = own; return k; }
+inline constexpr int kPieces = int(sm::kExtras) + 1;
+struct Piece { float a[3], glow, b[3], metal, flows, shine, spare[2]; };
+struct Made { Piece of[kPieces]; float side, time, own, spare; };  // side: how many pieces share one side of the picture. own: 1 when the gloss of the game's own model isn't known
+inline Made madeFrom(const std::vector<int>& materials, float time, bool own) {
+    Made k{}; k.side = float(sm::sideOf(materials.size())); k.time = time; k.own = own;
+    for (size_t n = 0; n < size_t(kPieces); n++) { const sm::Material& m = sm::gMaterials[size_t(std::clamp(materials[n < materials.size() ? n : 0], 0, sm::materialCount() - 1))]; Piece& p = k.of[n]; for (int i = 0; i < 3; i++) { p.a[i] = m.rgb[i]; p.b[i] = m.rgb2[i]; } p.glow = sm::glowOf(m); p.metal = sm::metalOf(m); p.flows = m.flows; p.shine = sm::shineOf(m); }
+    return k;
+}
 
 // The picture of gear says in its see-through channel how much of a spot is the material (models::skin writes it).
 inline const char* const kMaterial = R"(
-cbuffer Made : register(b13) { float3 madeA; float madeGlow; float3 madeB; float madeMetal; float madeFlows, madeTime, madeShine, madeOwn; };
+cbuffer Made : register(b13) { float4 madeOf[48]; float madeSide, madeTime, madeOwn, madeSpare; };
+static float3 madeA, madeB; static float madeGlow, madeMetal, madeFlows, madeShine;
+// What an item is made of at this spot of its picture: every piece of it has its own part of the picture. Comes before everything else.
+void madeAt(float2 uv) { float2 q = floor(frac(uv) * madeSide); int i = int(q.y * madeSide + q.x + .5) * 3; madeA = madeOf[i].rgb; madeGlow = madeOf[i].a; madeB = madeOf[i + 1].rgb; madeMetal = madeOf[i + 1].a; madeFlows = madeOf[i + 2].x; madeShine = madeOf[i + 2].y; }
+// The picture at a spot, without anything of the pieces next to it, however small it is on the screen.
+float4 madeSample(Texture2D t, SamplerState s, float2 uv) {
+    if (madeSide < 1.5) return t.Sample(s, uv);
+    float w, h; t.GetDimensions(w, h); float2 dx = ddx(uv), dy = ddy(uv); float level = max(0, ceil(.5 * log2(max(max(dot(dx, dx), dot(dy, dy)) * w * w, 1e-6)))), rim = min(.5 / madeSide, .5 * exp2(level) / w); float2 at = floor(uv * madeSide) / madeSide;
+    return t.SampleGrad(s, clamp(uv, at + rim, at + 1 / madeSide - rim), dx, dy);
+}
 float dots(float2 p) { p = frac(p * float2(.1031, .11369)); p += dot(p, p.yx + 19.19); return frac((p.x + p.y) * p.x); }
 float waves(float2 p) { float2 i = floor(p), f = frac(p); f = f * f * (3 - 2 * f); return lerp(lerp(dots(i), dots(i + float2(1, 0)), f.x), lerp(dots(i + float2(0, 1)), dots(i + 1), f.x), f.y); }
 // at: the place on the model, in the units of the preview. Many models have their picture in one single point, so its coordinates say nothing.
@@ -42,7 +57,7 @@ cbuffer Material : register(b4) { float4 mat[29]; }; cbuffer Lights : register(b
 TextureCube sky : register(t0); Texture2D sheet : register(t1); SamplerState clean : register(s0);
 struct Lit { float3 color, albedo, n; float s, rough; float glows, metal; };
 Lit shade(Pix i, bool hasSky) {
-    Lit o; float amount; float3 light, c = made(sheet.Sample(clean, i.uv), i.at, amount, light) * i.c;
+    madeAt(i.uv); Lit o; float amount; float3 light, c = made(madeSample(sheet, clean, i.uv), i.at, amount, light) * i.c;
     float specular = .8, power = 40, rough = .35, strength = 1, base = .04, keep = 0; if (madeOwn < .5) { specular = mat[4].x; power = mat[6].x; rough = mat[6].z; strength = mat[6].w; base = mat[11].y; keep = mat[20].y; }
     const float metal = madeMetal * amount; rough = lerp(rough, 1 - madeShine, amount * .6); base = max(base, metal * .75); specular = max(specular, metal);
     float3 n = normalize(i.n), v = normalize(-i.view), r = v - n * 2 * dot(n, v); float facing = saturate(dot(n, v));

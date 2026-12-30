@@ -26,6 +26,18 @@ inline constexpr float kToolSeconds[TOOL_COUNT] = {0.25f, 0.25f, 0.3f, 0.8f, 2.0
 
 enum Cause { BY_TOOL, BY_HAND, BY_FORCE, BY_UNDO };  // what changed the ground: a building tool, a spade or pickaxe, a blast or vehicle, or taking a change back
 
+// Something added to an item or part: another imported model, or a cape and the like from the game. Each has a look of its own.
+struct Extra {
+    enum Look { SAME, OWN, MATERIAL, COLOR };  // the item's material, as it is, a material that never changes, or a color
+    int number = 0;                            // imported ones are <item>.<number>.fbx and .png
+    std::string model;                         // from the game: "part:<key>"
+    float pos[3] = {0, 0, 0}, rot[3] = {0, 0, 0}, scale = 1; int look = SAME; std::string material; float color[3] = {1, 1, 1};
+    bool along() const { return model.empty(); }  // it moves with the main model. What comes from the game stays where the game has it
+};
+inline constexpr size_t kExtras = 15;  // with the item itself, as many as fit next to each other on one picture
+
+inline int sideOf(size_t pieces) { int n = 1; while (size_t(n * n) < pieces) n *= 2; return n; }  // how many of them are next to each other
+
 struct ItemDef {
     std::string id, name;
     int slot = HEAD;
@@ -42,6 +54,7 @@ struct ItemDef {
     std::string model;     // custom items that look like something from the game: "part:<key>" or "item:<name>"
     bool bends = false;    // armor that bends with the body instead of hanging on it in one piece
     std::string like;      // custom weapons: the game's item it is used like (how it is swung, thrown or fired). Empty: a sword
+    std::vector<Extra> extras;
     std::vector<std::string> owners;  // the player's own characters that come with it: it is locked until one of them is
 };
 
@@ -85,7 +98,25 @@ inline float finite(float v, float lo, float hi, float fallback) {
     return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
 }
 
+inline const char* const kLookIds[] = {"same", "own", "material", "color"};
+inline void sanitize(std::vector<Extra>& all) {
+    if (all.size() > kExtras) all.resize(kExtras);
+    for (auto& e : all) { e.scale = finite(e.scale, .0001f, 1000, 1); e.look = std::clamp(e.look, 0, 3); for (int i = 0; i < 3; i++) { e.pos[i] = finite(e.pos[i], -20, 20, 0); e.rot[i] = finite(e.rot[i], -360, 360, 0); e.color[i] = finite(e.color[i], 0, 1, 1); } }
+}
+inline std::string extrasToText(const std::vector<Extra>& all) {
+    std::ostringstream o; auto three = [&](const char* k, const float* v) { o << k << v[0] << ' ' << v[1] << ' ' << v[2] << "\n"; };
+    for (auto& e : all) { o << "extra=" << e.number << (e.model.empty() ? "" : " ") << e.model << "\n"; three("extra_position=", e.pos); three("extra_rotation=", e.rot); o << "extra_scale=" << e.scale << "\nextra_look=" << kLookIds[e.look] << "\n"; if (!e.material.empty()) o << "extra_material=" << e.material << "\n"; three("extra_color=", e.color); }
+    return o.str();
+}
+inline bool extraLine(std::vector<Extra>& all, const std::string& k, const std::string& v) {  // false: this line is about something else
+    if (k.compare(0, 5, "extra")) return false;
+    std::istringstream s(v); if (k == "extra") { Extra e; s >> e.number; e.number = std::clamp(e.number, 0, 999); const size_t at = v.find(' '); if (at != v.npos) e.model = v.substr(at + 1); if (e.number || !e.model.empty()) all.push_back(e); return true; }
+    if (all.empty()) return true;
+    Extra& e = all.back(); if (k == "extra_position") s >> e.pos[0] >> e.pos[1] >> e.pos[2]; else if (k == "extra_rotation") s >> e.rot[0] >> e.rot[1] >> e.rot[2]; else if (k == "extra_scale") s >> e.scale; else if (k == "extra_color") s >> e.color[0] >> e.color[1] >> e.color[2]; else if (k == "extra_material") e.material = v; else if (k == "extra_look") for (int i = 0; i < 4; i++) if (v == kLookIds[i]) e.look = i;
+    return true;
+}
 inline void sanitize(ItemDef& d) {
+    sanitize(d.extras);
     for (char& c : d.name) if ((unsigned char)c < 32) c = ' ';
     if (d.name.size() > 60) d.name.resize(60);
     d.slot = std::clamp(d.slot, 0, SLOT_COUNT - 1);
@@ -130,7 +161,7 @@ inline std::string itemToText(const ItemDef& d) {
     if (d.slot < WEAPON) o << "bends=" << d.bends << "\n";
     if (!d.like.empty()) o << "like=" << d.like << "\n";
     if (d.game && !d.source.empty()) o << "source=" << d.source << "\n";
-    return o.str();
+    return o.str() + extrasToText(d.extras);
 }
 
 inline ItemDef itemFromText(const std::string& id, const std::string& text) {
@@ -156,6 +187,7 @@ inline ItemDef itemFromText(const std::string& id, const std::string& text) {
         else if (k == "like") d.like = v;
         else if (k == "source") d.source = v;
         else if (k == "bends") bends = v == "1";
+        else extraLine(d.extras, k, v);
     }
     d.bends = d.slot < WEAPON && (bends < 0 ? bendsUsually(d.slot) : bends == 1); sanitize(d);
     return d;

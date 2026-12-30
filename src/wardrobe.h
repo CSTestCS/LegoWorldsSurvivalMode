@@ -85,7 +85,7 @@ inline void merge(const GameModel& m, Mesh& mesh, tex::Image& sheet) {
 }
 // Something from the game as the look of an item: "part:<key>" for anything characters wear, "item:<name>" for what they carry.
 // It is measured from where that kind of item sits, so left alone it looks exactly like in the game.
-inline void gameShape(const content::Files& f, const content::Catalog& c, const content::ModelFinder& finder, const std::string& from, int slot, Mesh& mesh, tex::Image& sheet) {
+inline void gameShape(const content::Files& f, const content::Catalog& c, const content::ModelFinder& finder, const std::string& from, Vec anchor, Mesh& mesh, tex::Image& sheet) {
     GameModel m; Vec at; const float* color = nullptr; float own[3];
     if (!from.compare(0, 5, "part:")) {
         const content::Part* p = c.part(from.substr(5)); if (!p) throw content::Problem("the game no longer has the model this item uses"); const std::string& pool = c.pools[size_t(p->pool)].name;
@@ -94,11 +94,12 @@ inline void gameShape(const content::Files& f, const content::Catalog& c, const 
         const content::GameItem* i = from.compare(0, 5, "item:") ? nullptr : c.items.find(from.substr(5)); if (!i) throw content::Problem("the game no longer has the model this item uses"); m = readModel(f, finder.item(*i, c.items.folders)); at = handSpot();
     }
     if (color) for (auto& b : m.bits) for (auto& v : b.mesh) for (int k = 0; k < 3; k++) v.c[k] = uint8_t(std::clamp(float(v.c[k]) * color[k], 0.f, 255.f) + .5f);
-    merge(m, mesh, sheet); at = at - fitFor(slot).anchor; for (auto& v : mesh) v.p = v.p + at; if (mesh.empty()) throw content::Problem("this model is empty");
+    merge(m, mesh, sheet); at = at - anchor; for (auto& v : mesh) v.p = v.p + at; if (mesh.empty()) throw content::Problem("this model is empty");
 }
 // A small picture of a model for the menus, drawn slanted, the way the game shows items.
-inline tex::Image drawIcon(const Mesh& m, const tex::Image& im, int size = 96) {
-    const int S = size * 2; tex::Image big; big.w = big.h = S; big.px.assign(size_t(S) * size_t(S) * 4, 0); if (m.empty()) return tex::half(big);
+// where: which square of its picture each spot is from, when that has several to a side.
+inline tex::Image drawIcon(const Mesh& m, const tex::Image& im, int size = 96, int side = 1, std::string* where = nullptr) {
+    const int S = size * 2; std::vector<uint8_t> from(where ? size_t(S) * size_t(S) : 0); if (where) where->assign(size_t(size) * size_t(size), 0); tex::Image big; big.w = big.h = S; big.px.assign(size_t(S) * size_t(S) * 4, 0); if (m.empty()) return tex::half(big);
     Mat turnTo = mul(mul(rotate(1, 35), rotate(0, 15)), rotate(2, -40)); Mesh t = m; for (auto& v : t) { v.p = apply(turnTo, v.p); v.n = turn(turnTo, v.n); }
     Vec lo, hi; bounds(t, lo, hi); float k = float(S) * .92f / std::max({hi.x - lo.x, hi.y - lo.y, 1e-6f}); Vec mid = (lo + hi) * .5f, sun = norm({.4f, .8f, .6f}); std::vector<float> depth(size_t(S) * size_t(S), -1e30f);
     for (size_t i = 0; i + 2 < t.size(); i += 3) {
@@ -108,10 +109,11 @@ inline tex::Image drawIcon(const Mesh& m, const tex::Image& im, int size = 96) {
             float fx = float(px) + .5f, fy = float(py) + .5f, b1 = ((fx - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (fy - y[0])) / area, b2 = ((x[1] - x[0]) * (fy - y[0]) - (fx - x[0]) * (y[1] - y[0])) / area, b0 = 1 - b1 - b2; if (b0 < 0 || b1 < 0 || b2 < 0) continue;
             const Vertex &a = t[i], &b = t[i + 1], &c = t[i + 2]; float z = a.p.z * b0 + b.p.z * b1 + c.p.z * b2; size_t at = size_t(py) * size_t(S) + size_t(px); if (z <= depth[at]) continue;
             depth[at] = z; Vec n = norm(a.n * b0 + b.n * b1 + c.n * b2); if (n.z < 0) n = n * -1;
-            float light = .45f + .6f * std::max(0.f, dot(n, sun)), rgb[3] = {200, 200, 200}; if (im.w) { float u = a.u * b0 + b.u * b1 + c.u * b2, v = a.v * b0 + b.v * b1 + c.v * b2; const uint8_t* q = &im.px[(size_t(std::min(im.h - 1, int((v - std::floor(v)) * float(im.h)))) * size_t(im.w) + size_t(std::min(im.w - 1, int((u - std::floor(u)) * float(im.w))))) * 4]; for (int e = 0; e < 3; e++) rgb[e] = q[e]; }
+            float light = .45f + .6f * std::max(0.f, dot(n, sun)), rgb[3] = {200, 200, 200}; if (im.w) { float u = a.u * b0 + b.u * b1 + c.u * b2, v = a.v * b0 + b.v * b1 + c.v * b2; if (where) from[at] = uint8_t(std::clamp(int(v * float(side)), 0, side - 1) * side + std::clamp(int(u * float(side)), 0, side - 1)); const uint8_t* q = &im.px[(size_t(std::min(im.h - 1, int((v - std::floor(v)) * float(im.h)))) * size_t(im.w) + size_t(std::min(im.w - 1, int((u - std::floor(u)) * float(im.w))))) * 4]; for (int e = 0; e < 3; e++) rgb[e] = q[e]; }
             uint8_t* o = &big.px[at * 4]; for (int e = 0; e < 3; e++) o[e] = uint8_t(std::min(255.f, rgb[e] * light)); o[3] = 255;
         }
     }
+    if (where) for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) for (int k = 0; k < 4; k++) if (const size_t at = size_t(y * 2 + k / 2) * size_t(S) + size_t(x * 2 + k % 2); big.px[at * 4 + 3]) { (*where)[size_t(y) * size_t(size) + size_t(x)] = char(from[at]); break; }
     return tex::half(big);
 }
 // How the game's items work as survival gear. The numbers follow the game's own damage and price.

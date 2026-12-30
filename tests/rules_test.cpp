@@ -68,6 +68,8 @@ int main() {
       ItemDef r = itemFromText("x", itemToText(d)); CHECK(itemToText(r) == itemToText(d));
       ItemDef h = itemFromText("x", "power=99999\ndurability=-5\nscale=nan\nposition=1e30 a\nslot=zzz\r\n");
       CHECK(h.power == 40 && h.durability == 1 && h.scale > 0 && std::isfinite(h.pos[0])); }
+    { ItemDef d; d.name = "Kit"; d.slot = TORSO; Extra e; e.number = 3; e.look = Extra::MATERIAL; e.material = "Lava"; e.pos[2] = -.5f; Extra c; c.model = "part:Cape|a b=c"; c.look = Extra::COLOR; c.color[1] = .25f; d.extras = {e, c}; const ItemDef r = itemFromText("x", itemToText(d)); CHECK(r.extras.size() == 2 && r.extras[1].model == c.model && !r.extras[1].along() && r.extras[0].along() && r.extras[0].material == "Lava" && itemToText(r) == itemToText(d));
+      CHECK(itemFromText("x", "extra_look=color\nextra=\nextra=0\n").extras.empty()); std::string many; for (int i = 0; i < 40; i++) many += "extra=" + std::to_string(i + 2) + "\nextra_scale=nan\n"; const ItemDef m = itemFromText("x", many); CHECK(m.extras.size() == kExtras && m.extras[3].scale > 0); CHECK(sideOf(1) == 1 && sideOf(2) == 2 && sideOf(4) == 2 && sideOf(5) == 4 && sideOf(16) == 4); }
     // Tools: they wear out and work at the speed of their material, and the Discovery Tool only places what it picked up.
     { Player t; std::string why; CHECK(t.hasTool(BUILD, why) && t.canPlace(why) && t.canPickUp(why)); t.setEnabled(true); auto left = [&](int s) { return t.bag[size_t(t.equipped[s])].durability; }; int d0 = left(BUILD);
       CHECK(t.hasTool(BUILD, why)); t.wearTool(BUILD, 10, 50); t.wearTool(BUILD, 10.1, 50); CHECK(left(BUILD) == d0 - 1); t.wearTool(BUILD, 11, 50); CHECK(left(BUILD) == d0 - 2);  // not more than a few times a second

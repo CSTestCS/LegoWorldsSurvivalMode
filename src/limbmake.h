@@ -42,14 +42,6 @@ inline std::vector<std::pair<int, Mesh>> limbsFrom(const content::NewPart& p, co
 // Which pieces of the game's body each of them takes the place of.
 inline std::vector<std::string> piecesOf(int limb) { static const char* const n[] = {"Body Front", "Left Arm", "Right Arm", "Left Hand", "Right Hand", "Hips", "Left Leg", "Right Leg"}; std::vector<std::string> v{n[limb]}; if (limb == limbs::TORSO) v.push_back("Body Back"); return v; }
 
-// Pictures that repeat across a model are written out as often as they do: whether the game would repeat them isn't certain.
-inline void tidyPicture(Mesh& m, tex::Image& im) {
-    float most = 1; for (size_t i = 0; i + 2 < m.size(); i += 3) for (float Vertex::*c : {&Vertex::u, &Vertex::v}) { float lo = std::min({m[i].*c, m[i + 1].*c, m[i + 2].*c}); lo = std::floor(lo + 1e-4f); for (size_t k = 0; k < 3; k++) { float& x = m[i + k].*c; x = std::isfinite(x) ? std::clamp(x - lo, 0.f, 16.f) : 0; most = std::max(most, x); } }
-    const int n = std::clamp(int(std::ceil(most - 1e-3f)), 1, 8); if (n == 1) { for (auto& v : m) { v.u = std::min(v.u, 1.f); v.v = std::min(v.v, 1.f); } return; }
-    for (auto& v : m) { v.u = std::min(v.u / float(n), 1.f); v.v = std::min(v.v / float(n), 1.f); } if (im.w < 1) return;
-    const int side = std::min(1024, std::max(im.w, im.h) * n) / n; const tex::Image one = tex::resize(im, side, side); im.w = im.h = side * n; im.px.resize(size_t(im.w) * size_t(im.h) * 4); for (int y = 0; y < im.h; y++) for (int x = 0; x < n; x++) memcpy(&im.px[(size_t(y) * size_t(im.w) + size_t(x * side)) * 4], &one.px[size_t(y % side) * size_t(side) * 4], size_t(side) * 4);
-}
-
 // The surface of one of the game's own draws, with the weights by the numbers the draw gives its bones, or by the skeleton's.
 inline rig::Skin surfaceOf(const body::Limb& l, const rig::Skeleton& s, bool slots) {
     // The fingers of a model from outside keep still in the hand, wherever the game would have its own.

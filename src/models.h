@@ -62,4 +62,46 @@ inline tex::Image skin(const tex::Image* base, const sm::Material& mat, float am
     }
     return o;
 }
+
+// --- Items of several pieces ---------------------------------------------------------------------------------------------------
+// The pieces share one picture, each with a square of its own and a rim around it, so every one can have its own material.
+inline constexpr float kRim = 1 / 32.f;
+inline void intoSquare(float& u, float& v, size_t piece, int side) { const auto in = [&](float x, size_t at) { return (float(at) + kRim + std::clamp(x, 0.f, 1.f) * (1 - 2 * kRim)) / float(side); }; u = in(u, piece % size_t(side)); v = in(v, piece / size_t(side)); }
+inline tex::Image joined(const std::vector<tex::Image>& all) {  // light grey where a piece has no picture
+    if (all.size() == 1) return all[0];
+    const int n = sm::sideOf(all.size()); int side = 64; for (auto& p : all) while (side < (n > 2 ? 256 : 512) && side < std::max(p.w, p.h)) side *= 2;
+    tex::Image o; o.w = o.h = side * n; o.px.assign(size_t(o.w) * size_t(o.h) * 4, 200); for (size_t i = 3; i < o.px.size(); i += 4) o.px[i] = 255;
+    const int rim = int(float(side) * kRim), in = side - 2 * rim;
+    for (size_t k = 0; k < all.size(); k++) if (all[k].w > 0) { const tex::Image p = tex::resize(all[k], in, in); const int x0 = int(k) % n * side, y0 = int(k) / n * side; for (int y = 0; y < side; y++) for (int x = 0; x < side; x++) memcpy(&o.px[(size_t(y0 + y) * size_t(o.w) + size_t(x0 + x)) * 4], &p.px[(size_t(std::clamp(y - rim, 0, in - 1)) * size_t(in) + size_t(std::clamp(x - rim, 0, in - 1))) * 4], 4); }
+    return o;
+}
+inline sm::Material plainColor(const float* c) { sm::Material m; for (int i = 0; i < 3; i++) m.rgb[i] = m.rgb2[i] = c[i]; m.glows = m.metal = m.flows = false; return m; }
+// What each piece is made of when the item is of this material.
+inline std::vector<int> materialsOf(const std::vector<sm::Extra>& extras, int material) { std::vector<int> v{material}; for (auto& e : extras) { const int own = e.look == sm::Extra::MATERIAL ? sm::findMaterial(e.material) : -1; v.push_back(own >= 0 ? own : material); } return v; }
+// One of the extras with its look. picture may be null. gear: false for parts of a character, where nothing but the picture says what they are made of.
+inline tex::Image skin(const tex::Image* picture, const sm::Extra& e, const std::vector<sm::Material>& all, int material, float amount, bool gear) {
+    tex::Image o; const int own = e.look == sm::Extra::MATERIAL ? sm::findMaterial(all, e.material) : -1;
+    if (e.look == sm::Extra::COLOR) o = skin(picture, plainColor(e.color), 1); else if (own >= 0) o = skin(picture, all[size_t(own)], 1); else if (e.look == sm::Extra::SAME && gear) o = skin(picture, all[size_t(material)], amount); else o = skin(picture, all[size_t(material)], 0);
+    if (!gear || (own < 0 && e.look != sm::Extra::SAME)) for (size_t i = 3; i < o.px.size(); i += 4) o.px[i] = 255;
+    return o;
+}
+// The picture of a whole item in a material. pictures: the item's own, then those of its extras; none is as good as an empty one.
+inline tex::Image dressed(const sm::ItemDef& d, const std::vector<tex::Image>& pictures, const std::vector<sm::Material>& all, int material) {
+    auto at = [&](size_t i) { return i < pictures.size() && pictures[i].w > 0 ? &pictures[i] : nullptr; }; std::vector<tex::Image> v{skin(at(0), all[size_t(material)], d.materialTint)};
+    for (size_t i = 0; i < d.extras.size(); i++) v.push_back(skin(at(i + 1), d.extras[i], all, material, d.materialTint, true));
+    return joined(v);
+}
+// The same for its picture in the backpack: which spot belongs to which piece is in where, one number for each.
+inline tex::Image dressedIcon(const sm::ItemDef& d, const tex::Image& grey, const std::string& where, const std::vector<sm::Material>& all, int material) {
+    std::vector<tex::Image> v; const size_t n = size_t(grey.w) * size_t(grey.h); const bool known = where.size() == n;
+    for (size_t k = 0; k <= (known ? d.extras.size() : 0); k++) {
+        tex::Image own = grey; if (known) for (size_t i = 0; i < n; i++) if (size_t(uint8_t(where[i])) != k) own.px[i * 4 + 3] = 0;
+        tex::Image im = k ? skin(&own, d.extras[k - 1], all, material, d.materialTint, true) : skin(&own, all[size_t(material)], d.materialTint);
+        const int m = k ? materialsOf(d.extras, material)[k] : material; const float up = 1 + .25f * std::min(1.f, sm::glowOf(all[size_t(m)])); if (!k || d.extras[k - 1].look == sm::Extra::MATERIAL || d.extras[k - 1].look == sm::Extra::SAME) for (size_t i = 0; i < im.px.size(); i++) if (i % 4 < 3) im.px[i] = uint8_t(std::min(255.f, float(im.px[i]) * up));
+        v.push_back(std::move(im));
+    }
+    tex::Image o = v[0]; const tex::Image big = tex::resize(grey, o.w, o.h);
+    for (int y = 0; y < o.h; y++) for (int x = 0; x < o.w; x++) { const size_t i = (size_t(y) * size_t(o.w) + size_t(x)) * 4, from = size_t(y * grey.h / o.h) * size_t(grey.w) + size_t(x * grey.w / o.w), k = known ? std::min(size_t(uint8_t(where[from])), v.size() - 1) : 0; if (k) memcpy(&o.px[i], &v[k].px[i], 3); o.px[i + 3] = big.px[i + 3]; }
+    return o;
+}
 }  // namespace models

@@ -40,7 +40,7 @@ class Files {
 public:
     std::set<std::string> names; std::vector<std::string> skipped, packages; int archives = 0;  // packages: where the extra content of each DLC is, as "ADDITIONALCONTENT\\<name>\\"
     static constexpr const char* kTag = "LWSM";
-    static constexpr const char* kTitle = " Survival Forge 5";  // a new number when older files have to be made again
+    static constexpr const char* kTitle = " Survival Forge 6";  // a new number when older files have to be made again
     static bool isOurs(const fs::path& p) { std::ifstream f(p, std::ios::binary); char b[12] = {}; f.read(b, 12); return f && !memcmp(b + 8, kTag, 4); }
     static bool outdated(const fs::path& dir) {  // files of ours made by an earlier version
         for (auto& p : patches(dir)) if (isOurs(p.second)) { std::ifstream f(p.second, std::ios::binary); char b[64] = {}; f.read(b, 63); if (std::string(b + 12) != kTitle) return true; }
@@ -235,6 +235,7 @@ enum Back { BACK_PLAIN, BACK_OWN, BACK_SAME }; inline const char* const kBackIds
 struct NewPart {
     std::string id, name = "New part", pool = "Hat"; float pos[3] = {}, rot[3] = {}, scale = 1;  // pictures: across, up and size, like on a character
     int back = BACK_PLAIN; float backPos[2] = {}, backScale = 1; bool behind = false; float base[3] = {1, 1, 1};
+    std::vector<sm::Extra> extras;  // more models on it
     bool model = false, both = false;  // model: a body, arms, hands, hips or legs with a shape of their own. both: it has the left and the right one; otherwise the left is a mirror image
     // behind: a chosen color shows where the picture doesn't reach or is see-through
 };
@@ -306,16 +307,16 @@ inline NewCharacter characterFromText(const std::string& id, const std::string& 
     }
     return c;
 }
-inline std::string toText(const NewPart& p) { std::ostringstream o; o << "name=" << p.name << "\npool=" << p.pool << "\nposition=" << p.pos[0] << ' ' << p.pos[1] << ' ' << p.pos[2] << "\nrotation=" << p.rot[0] << ' ' << p.rot[1] << ' ' << p.rot[2] << "\nscale=" << p.scale << "\n"; if (p.back) o << "back=" << kBackIds[p.back] << "\nback_position=" << p.backPos[0] << ' ' << p.backPos[1] << "\nback_scale=" << p.backScale << "\n"; if (p.behind) o << "behind=" << p.base[0] << ' ' << p.base[1] << ' ' << p.base[2] << "\n"; if (p.model) o << "model=" << (p.both ? "both" : "one") << "\n"; return o.str(); }
+inline std::string toText(const NewPart& p) { std::ostringstream o; o << "name=" << p.name << "\npool=" << p.pool << "\nposition=" << p.pos[0] << ' ' << p.pos[1] << ' ' << p.pos[2] << "\nrotation=" << p.rot[0] << ' ' << p.rot[1] << ' ' << p.rot[2] << "\nscale=" << p.scale << "\n"; if (p.back) o << "back=" << kBackIds[p.back] << "\nback_position=" << p.backPos[0] << ' ' << p.backPos[1] << "\nback_scale=" << p.backScale << "\n"; if (p.behind) o << "behind=" << p.base[0] << ' ' << p.base[1] << ' ' << p.base[2] << "\n"; if (p.model) o << "model=" << (p.both ? "both" : "one") << "\n"; return o.str() + sm::extrasToText(p.extras); }
 inline NewPart partFromText(const std::string& id, const std::string& t) {
     NewPart p; p.id = id;
-    for (auto& l : lines(t)) { size_t e = l.find('='); if (e == l.npos) continue; std::string k = l.substr(0, e), v = l.substr(e + 1); std::istringstream s(v); if (k == "name") p.name = v; else if (k == "pool") p.pool = v; else if (k == "position") s >> p.pos[0] >> p.pos[1] >> p.pos[2]; else if (k == "rotation") s >> p.rot[0] >> p.rot[1] >> p.rot[2]; else if (k == "scale") s >> p.scale; else if (k == "back") { for (int i = 0; i < 3; i++) if (v == kBackIds[i]) p.back = i; } else if (k == "back_position") s >> p.backPos[0] >> p.backPos[1]; else if (k == "back_scale") s >> p.backScale; else if (k == "model") { p.model = true; p.both = v == "both"; } else if (k == "behind") p.behind = bool(s >> p.base[0] >> p.base[1] >> p.base[2]); }
+    for (auto& l : lines(t)) { size_t e = l.find('='); if (e == l.npos) continue; std::string k = l.substr(0, e), v = l.substr(e + 1); std::istringstream s(v); if (sm::extraLine(p.extras, k, v)) continue; if (k == "name") p.name = v; else if (k == "pool") p.pool = v; else if (k == "position") s >> p.pos[0] >> p.pos[1] >> p.pos[2]; else if (k == "rotation") s >> p.rot[0] >> p.rot[1] >> p.rot[2]; else if (k == "scale") s >> p.scale; else if (k == "back") { for (int i = 0; i < 3; i++) if (v == kBackIds[i]) p.back = i; } else if (k == "back_position") s >> p.backPos[0] >> p.backPos[1]; else if (k == "back_scale") s >> p.backScale; else if (k == "model") { p.model = true; p.both = v == "both"; } else if (k == "behind") p.behind = bool(s >> p.base[0] >> p.base[1] >> p.base[2]); }
     for (float& x : p.backPos) x = sm::finite(x, -20, 20, 0);
     for (float& x : p.base) x = sm::finite(x, 0, 1, 1);
     p.backScale = p.backScale > 0 ? sm::finite(p.backScale, .0001f, 1000, 1) : 1;
     for (float& x : p.pos) x = sm::finite(x, -20, 20, 0);
     for (float& x : p.rot) x = sm::finite(x, -360, 360, 0);
-    p.model = p.model && limbs::isPool(p.pool); p.both = p.both && limbs::paired(p.pool); p.scale = sm::finite(p.scale, .0001f, 1000, 1); return p;
+    sm::sanitize(p.extras); p.model = p.model && limbs::isPool(p.pool); p.both = p.both && limbs::paired(p.pool); p.scale = sm::finite(p.scale, .0001f, 1000, 1); return p;
 }
 
 // What the app hands over for each new model or picture. Meshes are in game units, relative to the locator they hang from.
