@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
         std::vector<sm::ItemDef> v; std::string more = sm::readFile("SurvivalMode/standins.txt"); int m = 110; for (const char* n : {"Torch", "Lamp", "Grenade"}) { sm::ItemDef d; d.id = "game_" + sm::safeId(n); d.name = d.source = n; d.slot = sm::WEAPON; d.game = true; d.power = 5; d.durability = 60; d.uses = true; d.hidden = false; v.push_back(d); m++; const std::string k = std::to_string(m); more += "like " + d.id + " " + n + "\nmodel " + k + " LWSM\\M" + k + " " + d.id + "\nbytes " + k + " id 333\nbytes " + k + " texture 21\nbytes " + k + " mark 400 33168 41360\n"; }
         sm::writeFile("SurvivalMode/standins.txt", more); sm::writeFile("SurvivalMode/gear.txt", sm::gearToText(v));
     }
-    if (folk) { sm::writeFile("SurvivalMode/foods.txt", "Apple 25\n"); sm::writeFile("SurvivalMode/chances.txt", "LWSM_zed head custom_helmet\nLWSM_zed weapon custom_sword\nLWSM_zed weapon_usual Lava\n"); sm::writeFile("SurvivalMode/unlocks.txt", "LWSM_kai|enemies|3|||1|Kai\nLWSM_zed|enemies|5|||0|Zed\nLWSM_rex|find|1|||1|Rex\n"); }
+    if (folk) { sm::writeFile("SurvivalMode/hearts.txt", "LWSM_zed 4\nLWSM_kai 9\n"); sm::writeFile("SurvivalMode/foods.txt", "Apple 25\n"); sm::writeFile("SurvivalMode/chances.txt", "LWSM_zed head custom_helmet\nLWSM_zed weapon custom_sword\nLWSM_zed weapon_usual Lava\n"); sm::writeFile("SurvivalMode/unlocks.txt", "LWSM_kai|enemies|3|||1|Kai\nLWSM_zed|enemies|5|||0|Zed\nLWSM_rex|find|1|||1|Rex\n"); }
     sm::writeFile("SurvivalMode/owners.txt", "custom_secret LWSM_kai\n");
     { capes::List l; l.tagged = true; capes::Cape c; c.owner = "item:custom_chest"; c.file = "LWSM_CAPE_TEST"; c.same = true; c.offset[13] = -.25f; l.all.push_back(c); c.owner = "part:pack"; c.file = "LWSM_CAPE_PACK"; c.same = false; l.all.push_back(c); sm::writeFile("SurvivalMode/capes.txt", capes::toText(l)); }
     { tex::Image im; im.w = im.h = 64; for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) for (int k = 0; k < 4; k++) im.px.push_back(uint8_t(k < 3 ? 190 : x > 15 && x < 48 && y > 15 && y < 48 ? 255 : 0)); auto b = tex::encodeDds(im, true); for (const char* n : {"custom_helmet", "custom_sword"}) sm::writeFile(std::string("SurvivalMode/models/") + n + ".icon.dds", std::string(b.begin(), b.end())); }
@@ -402,6 +402,7 @@ int main(int argc, char** argv) {
             CHECK(at<uintptr_t (*)(List*, ItemType*, uintptr_t, uintptr_t)>(0x1391E50)(&owned, typeNamed("Lamp"), 0, 0) == 1); pass(2.6); CHECK(!gear("lamp") && place("Lamp").empty());
             // It wears with every use.
             owned["Torch"] = {"Torch", 2}; pass(3.6); CHECK(gear("torch") == 1 && have("Torch") < 2); auto left = [&] { const std::string t = text(); const size_t p = t.find("item game_torch "); int d = 0; if (p != t.npos) sscanf(t.c_str() + p, "item game_torch %*s %d", &d); return d; }; const int had = left(); at<uintptr_t (*)(uint8_t*, ItemType*, uintptr_t)>(0xB7EF49)(who, typeNamed(place("Torch").c_str()), 1); pass(.6);
+            { const std::string torch = place("Torch"), material = text().substr(text().find("item game_torch ") + 16); const int much = strike(torch.c_str()); printf("special hearts: a torch takes %d\n", much); CHECK(much == (material.compare(0, 5, "Lava ") ? 0 : 3) && strike("Sword") == 3 && strike("Apple") == -1); }
             for (int i = 0; i < 3; i++) { clicking = true; pass(.5); clicking = false; pass(.3); } pass(2.6); printf("the torch had %d, now %d\n", had, left()); CHECK(had > 3 && left() == had - 3);
             // With survival mode off, the player has the game's own again, and with it on the gear.
             auto key = [&] { keybd_event(VK_F8, 0, 0, 0); frame(2); keybd_event(VK_F8, 0, KEYEVENTF_KEYUP, 0); pass(.3); }; auto press = [&](int x, int y) { SetCursorPos(x, y); pass(.2); mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0); pass(.15); mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0); pass(.6); };
@@ -465,6 +466,7 @@ int main(int argc, char** argv) {
         gather(2, 102); CHECK(aim(crowd[1]->c, 4) == 5 && beep == 2 && aim(crowd[1]->c, 3) == 5 && aim(crowd[1]->c, 5) == 5 && aim(crowd[1]->c, 0) == 0 && beep == 0 && aim(crowd[1]->c, 9) == 9 && toldRight && beeps == 5 && log().find("aimed at number 102: the game says 4, but the mod lets it go on") != std::string::npos); gather(0, 102);
         // Deleted, and made anew in the same place.
         slot(2, 4); pass(2.6); slot(0, 5); pass(2.5); CHECK(log().find("saved game 1 was deleted") != std::string::npos && log().find("saved game 1 starts over") != std::string::npos && !items(sm::readFile("SurvivalMode/saves/slot1.txt")) && items(sm::readFile("SurvivalMode/saves/slot1.old.txt")) == 9 && !have("LWSM_place_001"));
+        CHECK(heartsSet == 1 && overhead[0x240] == 4 && log().find("LWSM_zed has special hearts: 4") != std::string::npos);
         CHECK(log().find("failed") == std::string::npos); CHECK(!badCalls);
     }
     if (drops) {

@@ -24,6 +24,9 @@ struct Material {
     float rgb2[3] = {}, alpha = 1; bool glows = false, metal = false, flows = false, exact = false;  // exact: read from the game's files
     int has(Bonus b) const { return bonus == b ? amount : 0; }
 };
+// For some of the game's characters it matters what a weapon is made of.
+inline std::string metalWord(const Material& m) { return m.look == GOLDEN ? "gold" : m.look == METAL ? "silver" : m.look == GEM || m.look == CLEAR ? "crystal" : m.name.find("Black") != std::string::npos || m.id == "Basalt" || m.id == "Bedrock" ? "black" : ""; }
+inline const std::string kCountsItem = "LWSM_item_", kCountsMade = "LWSM_made_";
 inline std::string effectText(const Material& m) {
     const std::string n = std::to_string(m.amount) + "% ";
     switch (m.bonus) {

@@ -361,6 +361,15 @@ struct Survival {
     bool bring(int index) { if (index < 0 || index >= int(bag.size())) return false; Owned& o = bag[size_t(index)]; const ItemDef* d = def(o.def); return o.stand >= 0 || (d && fits(*d) && (settle(o) || (vacate() && settle(o)))); }
     // What the stored files show themselves, should the game ever use one as it is: what is in hand, or else what a chest gave last, or else what the player got last.
     std::map<int, const Owned*> shown() const { std::map<int, const Owned*> m; auto put = [&](const Owned& o) { if (const Shape* s = o.stand >= 0 ? shapeOf(o.def) : nullptr) m[s->number] = &o; }; for (auto* l : {&bag, &waiting}) for (auto& o : *l) put(o); if (int i = equipped[WEAPON]; i >= 0) put(bag[size_t(i)]); return m; }
+    // What someone the game lets only some things hurt is asked about when they are hit with this: the item it is like, itself, its material,
+    // and what the game has that is made of the same.
+    std::vector<std::string> countsAs(int stand) const {
+        std::vector<std::string> v; const int i = indexOf(stand); if (i < 0) return v; const Owned& o = bag[size_t(i)]; const ItemDef* d = def(o.def); if (!d) return v;
+        const auto l = like.find(d->id); if (d->game) v.push_back(d->source); else if (l != like.end()) v.push_back(l->second);
+        v.push_back(kCountsItem + d->id); if (o.material < 0 || o.material >= materialCount()) return v; const Material& m = gMaterials[size_t(o.material)]; v.push_back(kCountsMade + m.id);
+        const std::string word = plainId(metalWord(m)); if (!word.empty()) for (auto& g : defs) if (g.game && g.slot == WEAPON && (plainId(g.source).find(word) != std::string::npos || plainId(g.name).find(word) != std::string::npos)) v.push_back(g.source);
+        return v;
+    }
     int indexOf(int stand) const { for (size_t i = 0; i < bag.size(); i++) if (stand >= 0 && bag[i].stand == stand) return int(i); return -1; }
     void giveStands() { for (auto& o : bag) if ((o.stand < 0 || o.shape < 0) && def(o.def) && fits(*def(o.def)) && !settle(o)) break; }
     // What the player really has in hand, as the game says: one of these items, or -1 for anything else.

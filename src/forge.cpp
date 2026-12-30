@@ -651,6 +651,7 @@ static void installTab() {
         ImGui::EndDisabled(); ImGui::SameLine();
         ImGui::BeginDisabled(!installed());
         if (ImGui::Button("Uninstall", {200, 44})) uninstall();
+        ImGui::SetItemTooltip("Switch survival mode off in the game first (F8). That gives you the game's own\nweapons and tools back in place of the ones made of materials.");
         ImGui::EndDisabled();
         if (ImGui::Checkbox("Take flying out of the game", &g_noFlying)) { saveSettings(); say(g_noFlying ? "You no longer fly, from the next time the game starts." : "Flying is back, from the next time the game starts."); }
         ImGui::EndDisabled();
@@ -1292,6 +1293,28 @@ static bool maybeUi() {
     }
     if (ImGui::Button("Done", {160 * u, 0})) ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return ch;
 }
+// Special hearts: how they look, and what hurts whoever has them.
+static bool heartsUi() {
+    bool ch = false; const float u = ImGui::GetFontSize() / 18; const auto& cat = g_world->catalog;
+    if (ImGui::Combo("Hearts", &g_who.hearts, hearts::kTitles, hearts::KINDS)) { g_who.hurts = hearts::usual(g_who.hearts, cat.hearts, cat.items); if (g_who.hearts == hearts::RED) g_who.hurts = {"hands"}; ch = true; }
+    ImGui::SetItemTooltip("Like some of the game's characters. The usual red hearts can be hurt by everything.\nSpecial ones start with what the game uses for them, and you can change that."); if (!g_who.hearts) return ch;
+    if (ImGui::Button((g_who.hurts.empty() ? std::string("Everything hurts them") : "What hurts them (" + std::to_string(g_who.hurts.size()) + ")").append("###hurts").c_str(), {-130, 0})) ImGui::OpenPopup("What hurts them");
+    ImGui::SetNextWindowSize({760 * u, 520 * u}, ImGuiCond_Appearing); bool open = true; if (!ImGui::BeginPopupModal("What hurts them", &open)) return ch;
+    ImGui::PushTextWrapPos(); ImGui::TextUnformatted("Everything that isn't in this list bounces off them. With an empty list, everything hurts them. A material counts for all gear made of it, and gear made of gold, silver or crystal also counts as the game's own weapons of that kind."); ImGui::PopTextWrapPos(); ImGui::Spacing();
+    auto& list = g_who.hurts; static std::vector<Option> all; static double at = -9;
+    if (ImGui::GetTime() - at > 1) {
+        at = ImGui::GetTime(); all = {{"hands", "Bare hands"}, {"explosions", "Explosions"}}; for (auto& d : allItems(g_game, g_world.get())) if (d.slot >= sm::WEAPON && d.custom) all.push_back({"item:" + d.id, d.name + "  (yours)"});
+        for (auto& m : sm::gMaterials) all.push_back({"made:" + m.id, "Made of " + m.name}); for (auto& i : cat.items.all) if (i.gear() && !sm::gamesTool(i.id) && i.id.compare(0, 12, "FirstPerson_")) all.push_back({"game:" + i.id, i.label + (i.kind == content::GameItem::TOOL ? "  (tool)" : "")});
+    }
+    const std::set<std::string> in(list.begin(), list.end()); std::vector<const Option*> can; for (auto& o : all) if (!in.count(o.key)) can.push_back(&o); size_t i; ImGui::SetNextItemWidth(330 * u);
+    if (pick("##add", "Add", can.size(), [&](size_t q) { return can[q]->name; }, i)) { list.insert(list.begin(), can[i]->key); ch = true; }
+    ImGui::SameLine(); ImGui::BeginDisabled(g_who.hearts < hearts::SILVER); if (ImGui::Button("As in the game")) { list = hearts::usual(g_who.hearts, cat.hearts, cat.items); ch = true; } ImGui::EndDisabled(); ImGui::SameLine(); ImGui::BeginDisabled(list.empty()); if (ImGui::Button("Empty")) { list.clear(); ch = true; } ImGui::EndDisabled();
+    ImGui::BeginChild("list", {0, ImGui::GetContentRegionAvail().y - 2 * ImGui::GetFrameHeightWithSpacing()}, ImGuiChildFlags_Border); int gone = -1; std::map<std::string, const std::string*> names; for (auto& o : all) names[o.key] = &o.name;
+    for (size_t q = 0; q < list.size(); q++) { auto n = names.find(list[q]); ImGui::PushID(int(q)); if (ImGui::SmallButton("x")) gone = int(q); ImGui::SetItemTooltip("Remove"); ImGui::SameLine(); ImGui::TextUnformatted(n == names.end() ? "Missing" : n->second->c_str()); ImGui::PopID(); }
+    if (list.empty()) ImGui::TextDisabled("Everything hurts them"); if (gone >= 0) { list.erase(list.begin() + gone); ch = true; } ImGui::EndChild();
+    ImGui::SetNextItemWidth(160 * u); if (ImGui::InputInt("Damage of each hit", &g_who.hit)) ch = true; g_who.hit = std::clamp(g_who.hit, 1, hearts::kMostDamage); ImGui::SetItemTooltip("Taken from their health, before what your gear adds"); ImGui::SameLine(ImGui::GetWindowWidth() - 176 * u);
+    if (ImGui::Button("Done", {160 * u, 0})) ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return ch;
+}
 static void saveCharacter() {
     if (!ready()) return;
     std::string id = g_who.id.empty() ? freeId(g_who.name, peopleDir(), "character") : g_who.id; std::error_code ec; sm::fs::create_directories(peopleDir(), ec); for (char& c : g_who.name) if (uint8_t(c) < 32) c = ' ';
@@ -1315,7 +1338,7 @@ static void peopleTab() {
       if (pick("Start from", "Copy a character", mine.size() + cat.chars.size(), [&](size_t k) { return k < mine.size() ? mine[k]->name + " (yours)" : cat.chars[k - mine.size()].label; }, i)) { if (i < mine.size()) copyOutfit(*mine[i], g_who); else copyOutfit(cat, cat.chars[i - mine.size()].id, g_who); look = true; }
       ImGui::SetItemTooltip("From the game: the outfit, and how they move and sound.\nFrom you: also their armor, weapon, random gear, behaviour, health and damage.\nThe name, biomes and how to unlock them stay as they are here."); }
     ImGui::PopItemWidth(); if (ImGui::Button("Surprise me")) { randomize(); look = true; }
-    ImGui::SeparatorText("Outfit"); ImGui::BeginChild("parts", {0, std::max(200.f, ImGui::GetContentRegionAvail().y - (530 + (g_who.id == "survivor" ? 0 : 28 + (g_who.unlock.kind != sm::Unlock::FIND ? 28 : 0) + (g_who.unlock.own() ? 28 : 0))) * ImGui::GetFontSize() / 18)});
+    ImGui::SeparatorText("Outfit"); ImGui::BeginChild("parts", {0, std::max(200.f, ImGui::GetContentRegionAvail().y - (530 + (g_who.id == "survivor" ? 0 : 56 + (g_who.hearts ? 28 : 0) + (g_who.unlock.kind != sm::Unlock::FIND ? 28 : 0) + (g_who.unlock.own() ? 28 : 0))) * ImGui::GetFontSize() / 18)});
     if (ImGui::BeginTable("outfit", 3, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("a", ImGuiTableColumnFlags_WidthFixed, 120 * ImGui::GetFontSize() / 18); ImGui::TableSetupColumn("b"); ImGui::TableSetupColumn("c", ImGuiTableColumnFlags_WidthFixed, 150 * ImGui::GetFontSize() / 18);
         std::vector<std::string> rows; for (auto& p : partPools()) { rows.push_back(p); if (const std::string l = content::leftOf(p); !l.empty()) rows.push_back(l); }  // pairs have a line for the left one
@@ -1365,7 +1388,7 @@ static void peopleTab() {
         ImGui::PopID();
     }
     if (!hero) {
-        ch |= maybeUi(); ch |= ImGui::Combo("Behaviour", &g_who.mood, content::kMoods, 3);
+        ch |= maybeUi(); ch |= heartsUi(); ch |= ImGui::Combo("Behaviour", &g_who.mood, content::kMoods, 3);
         float half = (ImGui::GetContentRegionAvail().x - 130) / 2 - 4; ImGui::SetNextItemWidth(half); ch |= ImGui::InputInt("##h", &g_who.health); ImGui::SetItemTooltip("Health"); ImGui::SameLine(0, 8); ImGui::SetNextItemWidth(half); ch |= ImGui::InputInt("Health, damage", &g_who.damage); g_who.health = std::clamp(g_who.health, 1, 100); g_who.damage = std::clamp(g_who.damage, 0, 100);
         ch |= ImGui::Checkbox("Lives in worlds", &g_who.spawns);
         if (g_who.spawns) {

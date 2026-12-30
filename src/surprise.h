@@ -65,6 +65,13 @@ static void layers(uint8_t* who, const Someone& s) {
     if (const uint64_t usual = look<uint64_t>(kind, 0x320); has & ~usual) { const uint64_t all = usual | has; memcpy(kind + 0x320, &all, 8); }
     const uint64_t off = has & ~call<uint64_t>(kLayersOf, body); for (int l = 0; l < 64; l++) if (off >> l & 1) { call(0xD20830, body, l, 1); static int told; if (told < 6) { told++; logLine("%s: what they wear in layer %d is shown", s.id.c_str(), l); } }
 }
+// Special hearts, the way the game's quests give them to someone. Their own file says so too, this is for when something else had the last word.
+static constexpr uint32_t kAbility = 0xD8CD40, kAbilitiesOf = 0xEAE6F0, kOverhead = 0x2AA5544, kHeartKind = 0x12639A0; static std::atomic<bool> g_hearts{false}; static std::map<std::string, int> g_kinds;
+static void heartsOf(uint8_t* who, const std::string& id) {
+    auto k = g_kinds.find(id); if (k == g_kinds.end()) return; uint8_t* all = call<uint8_t*>(kAbilitiesOf, who); uint8_t* a = all ? call<uint8_t*>(kAbility, all, g_base + kOverhead, uintptr_t(0), uintptr_t(0)) : nullptr;
+    static std::set<std::string> told; if (!a) { if (told.insert(id).second) logLine("%s has no hearts to show", id.c_str()); return; }
+    const int is = look<int>(a, 0x240); if (is == k->second) return; call(kHeartKind, a, uintptr_t(k->second)); if (told.insert(id).second) logLine("%s has special hearts: %d, and before that %d", id.c_str(), k->second, is);
+}
 static void arm(uint8_t* who, Someone& s) {
     if (s.stand < 0 || s.tries > 5) return;
     uint8_t* type = typeOf(s.type); if (!type || inHand(who) == type || seconds() < s.asked) return;
@@ -80,7 +87,7 @@ static void tick() {
         there.insert(c); Someone& s = g_all[c]; if (s.id.empty()) { s.id = id; s.since = now; }
         if (now - s.since < .5 || !look(c, 0x80)) continue;
         if (!s.rolled) { static std::set<std::string> told; if (told.insert(id).second) logLine("one of the player's own characters is nearby: %s", id.c_str()); roll(c, s); }
-        layers(c, s);
+        layers(c, s); if (g_hearts) safely("Special hearts", [&] { heartsOf(c, id); }, &g_hearts);
         if (!s.worn.empty()) dress(c, s);
         arm(c, s);
     }
@@ -91,5 +98,7 @@ static void install(bool test) {
     for (auto& u : cape::kNeeds) if (!test && !patch::same(g_base + u.at, u.start, 5)) { logLine("characters' gear: the game's code at %x is different, so this is off", u.at); return; }
     const uint8_t start[5] = {0x48, 0x89, 0x5C, 0x24, 0x10}; if (!test && !patch::same(g_base + kLayersOf, start, 5)) { logLine("characters' gear: the game's code at %x is different, so this is off", kLayersOf); return; }
     g_on = true;
+    { std::istringstream in(sm::readFile(g_dir / L"hearts.txt")); std::string id; int kind; while (in >> id >> kind) if (kind >= 3 && kind <= 5) g_kinds[id] = kind; }
+    const uint8_t find[5] = {0xE9, 0xBB, 0xFE, 0xFF, 0xFF}, list[5] = {0x48, 0x8B, 0x81, 0x90, 0}, look_[5] = {0x48, 0x89, 0x5C, 0x24, 0x08}; g_hearts = test || (patch::same(g_base + kAbility, find, 5) && patch::same(g_base + kAbilitiesOf, list, 5) && patch::same(g_base + kHeartKind, look_, 5));
 }
 }  // namespace surprise

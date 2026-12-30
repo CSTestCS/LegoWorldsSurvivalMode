@@ -120,6 +120,24 @@ static uint8_t hkAsks(uint8_t* wish, uint8_t* who) {
 }
 typedef uintptr_t (*TakesFn)(uint8_t*, uint8_t*, uintptr_t, uintptr_t); static TakesFn g_takes;
 static uintptr_t hkTakes(uint8_t* list, uint8_t* type, uintptr_t c, uintptr_t d) { if (g_on && g_swaps && type) safely("What a quest takes", [&] { if (const std::string id = nameOf(type); keptBack(id)) lend(list, id, 5); }, &g_swaps); return g_takes(list, type, c, d); }
+// Some characters can only be hurt by some things, which the game knows by name. The player's gear has names of the mod's, so it is asked
+// about as what it is like, as what it is and as what it is made of.
+static constexpr uint32_t kHurts = 0xC083C0, kApply = 0xC08270;
+typedef uint8_t (*HurtsFn)(uint8_t*, const char*, uintptr_t, uint8_t*, uint8_t*); static HurtsFn g_hurts; static std::atomic<bool> g_rules{false};
+static uint8_t hkHurts(uint8_t* addon, const char* lines, uintptr_t exact, uint8_t* hit, uint8_t* item) {
+    uint8_t r = g_hurts(addon, lines, exact, hit, item); if (r || !item || !g_on || !g_rules) return r;
+    safely("What hurts someone", [&] {
+        const std::string id = nameOf(look(look(item, 0x20), 0x1D0)); if (id.compare(0, 10, "LWSM_place")) return; std::vector<std::string> names;
+        { std::lock_guard<std::mutex> l(g_lock); for (auto& s : g_game.stands) if (s.type == id) names = g_game.countsAs(s.number); }
+        for (auto& n : names) {
+            alignas(16) static thread_local uint8_t type[0x200], row[0x200], thing[0x40]; if (n.size() + 0x11 > sizeof type) continue; memcpy(type + 0x10, n.c_str(), n.size() + 1); void *t = type, *w = row; memcpy(row + 0x1D0, &t, 8); memcpy(thing + 0x20, &w, 8);
+            if (g_hurts(addon, lines, exact, hit, thing)) { r = 1; static int told; if (told < 20) { told++; logLine("a hit counts as one with %s", n.c_str()); } return; }
+        }
+        // The lines with parts of names come last. After them it is what everything else does, which the game only asks of its own weapons.
+        if (uint8_t* data = (exact & 0xFF) ? nullptr : look(addon, 0xC0)) if (const int rest = look<int>(data, 0x48); rest != -1) { call(kApply, addon, hit, uintptr_t(uint32_t(rest))); r = 1; }
+    }, &g_rules);
+    return r;
+}
 // Health comes back bit by bit with some armor, or when an enemy falls.
 static void drip(uint8_t* who) {
     { std::lock_guard<std::mutex> l(g_lock); if (g_game.healing <= 0) return; }
@@ -253,6 +271,7 @@ static void install(bool test) {
     g_jump = patch::put(g_base, {{0xEAFA50, {0x48, 0x8B, 0xC4, 0x57, 0x48, 0x81, 0xEC, 0x80, 0, 0, 0, 0x48, 0xC7, 0x40, 0x98, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkLeap, (void**)&g_leap}}, "jump");
     g_swaps = fits({{kCounted, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kSet, {0x44, 0x8B, 0x02, 0x8B, 0x91}}, {kByHash, {0x4C, 0x8B, 0x15, 0xC9, 0xAE}}, {kHash, {0x4C, 0x8B, 0xC1, 0x48, 0x85}}}, "the game's own items") && patch::put(g_base, {{kOwns, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x57, 0x41, 0x56}, (void*)lwsm_owns, (void**)&g_owns},
         {kAsks, {0x40, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x81, 0xF0, 0, 0, 0}, (void*)hkAsks, (void**)&g_asks}, {kTakes, {0x4C, 0x89, 0x44, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56}, (void*)hkTakes, (void**)&g_takes}}, "item swap");
+    g_rules = fits({{kApply, {0x40, 0x53, 0x48, 0x83, 0xEC}}}, "special hearts") && patch::put(g_base, {{kHurts, {0x40, 0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x45, 0x33, 0xE4}, (void*)hkHurts, (void**)&g_hurts}}, "special hearts");
     g_gifts = fits({{0xD8C080, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0xEA9290, {0x48, 0x89, 0x54, 0x24, 0x10}}, {0xD79710, {0x40, 0x57, 0x48, 0x83, 0xEC}}}, "abilities");
     static void* was; patch::put(g_base, {{0xC859C0, {0x4D, 0x85, 0xC0, 0x74, 0x35, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0x49, 0x8B, 0xD8}, (void*)lwsm_aimedStub, &was}}, "Discovery Tool");
     g_first = fits({{kNumber, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kFind, {0x48, 0x8B, 0xC4, 0x4C, 0x89}}, {kSay, {0x40, 0x55, 0x56, 0x57, 0x41}}}, "help with the first world");

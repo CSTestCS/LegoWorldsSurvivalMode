@@ -400,6 +400,7 @@ inline void copyOutfit(const content::NewCharacter& from, content::NewCharacter&
     n.parts = from.parts; n.moves = from.moves; n.voice = from.voice; n.weapon = from.weapon; for (int k = 0; k < 3; k++) n.armor[k] = from.armor[k];
     if (from.hero() || n.hero()) return;
     n.mood = from.mood; n.health = from.health; n.damage = from.damage; for (int k = 0; k < sm::kKinds; k++) n.maybe[k] = from.maybe[k];
+    n.hearts = from.hearts; n.hit = from.hit; n.hurts = from.hurts;
 }
 inline content::NewCharacter survivor(const content::Catalog& c) {
     content::NewCharacter n; std::string from = c.chars.at(0).id; for (const char* k : {"Explorer_M", "Cowboy", "Builder_60076_A", "Police_M"}) if (c.find(k) && !c.outfit(k).empty()) { from = k; break; }
@@ -585,6 +586,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
             if (now.any()) chances[id] = now;
             if (const std::string why = unlockProblem(c, people, items); !why.empty()) rep.notes.push_back("Unlocking " + c.name + ": " + why);
         }
+        { std::string h; for (auto& c : people) if (c.id != "survivor" && hearts::kInGame[c.hearts]) h += "LWSM_" + c.id + " " + std::to_string(hearts::kInGame[c.hearts]) + "\n"; sm::writeFile(mod / "hearts.txt", h); }
         sm::writeFile(mod / "unlocks.txt", sm::unlocksToText(locks)); sm::writeFile(mod / "chances.txt", sm::chancesToText(chances));
         std::string foods; for (auto& i : w.catalog.items.all) if (!i.block.empty() && i.id.compare(0, 12, "FirstPerson_") && !sm::gamesTool(i.id)) if (const int much = std::max(sm::foodValue(i.id), sm::foodValue(i.label))) foods += i.id + " " + std::to_string(much) + "\n";
         sm::writeFile(mod / "foods.txt", foods);
@@ -662,7 +664,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
         portraits[p.id] = drawn("portrait." + p.id, print.text(), p.name, [&] { return portrait(w, built, p); });
     } catch (std::exception& e) { rep.notes.push_back(p.name + "'s icon: " + e.what()); }
     for (auto& p : built) if (p.part.pool.compare(0, 5, "Worn ")) try { p.icon = drawn("icon." + p.part.id, builtPrints[p.part.id], p.part.name, [&] { return partIcon(w, p); }); } catch (std::exception& e) { rep.notes.push_back(p.part.name + "'s icon: " + e.what()); }  // what characters wear isn't in a list
-    say("Building the new game files"); content::Builder b(w.files, w.catalog, built, fresh); b.portraits = std::move(portraits); b.capes = std::move(hung); b.biomes = loadBiomes(game); for (auto& n : b.biomes) try { b.biomeIcons[n.id] = drawn("biome." + n.id, shelf.print().add(biome::write(n.def)).text(), n.name, [&] { return biomeIcon(w, n); }); } catch (std::exception& e) { rep.notes.push_back(n.name + "'s icon: " + e.what()); } content::Result r = b.build(people); sm::writeFile(mod / "standins.txt", standins + r.places); if (r.worn.all.empty() && !r.worn.tagged) fs::remove(mod / "capes.txt", ec); else sm::writeFile(mod / "capes.txt", capes::toText(r.worn));
+    say("Building the new game files"); content::Builder b(w.files, w.catalog, built, fresh); b.portraits = std::move(portraits); b.capes = std::move(hung); b.biomes = loadBiomes(game); for (auto& d : items) if (d.custom) b.ownItems.insert(d.id); for (auto& n : b.biomes) try { b.biomeIcons[n.id] = drawn("biome." + n.id, shelf.print().add(biome::write(n.def)).text(), n.name, [&] { return biomeIcon(w, n); }); } catch (std::exception& e) { rep.notes.push_back(n.name + "'s icon: " + e.what()); } content::Result r = b.build(people); sm::writeFile(mod / "standins.txt", standins + r.places); if (r.worn.all.empty() && !r.worn.tagged) fs::remove(mod / "capes.txt", ec); else sm::writeFile(mod / "capes.txt", capes::toText(r.worn));
     for (auto& n : r.notes) rep.notes.push_back(n);
     rep.characters = r.added.size(); rep.items = r.items; content::Bytes data = r.files.build(content::Files::kTitle);
     say("Writing the new game files"); fs::path tmp = mod / "patch.tmp"; if (!sm::writeFile(tmp, std::string(data.begin(), data.end()))) throw content::Problem("Windows wouldn't let me write to the game folder.");

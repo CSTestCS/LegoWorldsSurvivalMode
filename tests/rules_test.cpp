@@ -233,6 +233,21 @@ int main() {
         const Standins in = standinsFromText("object thing\nmodel 1001 LWSM\\M1001 cap\nbase 1002 Survival\\LWSM\\M1002 cap 0\nbase 1003 x cap 9\nbytes 1002 id 5 6\nbytes 1002 mark 7\n"); CHECK(in.object == "thing" && in.bases.size() == 1 && in.bases[0].piece == 0 && in.bases[0].sceneIds.size() == 2 && in.bases[0].marks.size() == 1 && in.shapes.size() == 1 && in.shapes[0].sceneIds.empty() && in.shapes[0].piece < 0);
         CHECK(heldId("custom_cap|Stone") != heldId("custom_cap|Lava") && heldId("custom_cap|Stone").find("custom_cap_") == 0);
     }
+    {   // The game's own things become gear, and come back.
+        auto own = [](const char* source, bool uses) { ItemDef d = gear((std::string("game_") + source).c_str(), source, WEAPON, 5, 60, 100); d.custom = false; d.game = true; d.source = source; d.uses = uses; return d; };
+        Survival t; for (auto& d : {own("Lamp", true), own("Sword", false), own("GoldAxe", false), gear("mine", "Mine", WEAPON, 5, 60, 100)}) t.defs.push_back(d); t.places(standinsFromText(places(9, {"game_Lamp", "game_Sword", "game_GoldAxe", "mine"})));
+        CHECK(t.swaps("Lamp", false) == 0); t.setEnabled(true); t.bag.clear(); for (int& e : t.equipped) e = -1; t.fresh = false; CHECK(t.swaps("Lamp", false) == 2 && t.swaps("Rock", false) == 0);
+        const int i = t.receive("Lamp", {M("Lava")}, 1); CHECK(i == 0 && t.bag[0].material == M("Lava") && t.gearFor("Lamp") == 0); t.theirs["Lamp"] = Survival::TAKEN; CHECK(t.swaps("Lamp", false) == 2 && t.swaps("Lamp", true) == 1); t.fresh = true; CHECK(t.swaps("Lamp", false) == 1);
+        t.theirs["Sword Two"] = Survival::BACK; Survival back; back.defs = t.defs; back.fresh = false; back.fromText(t.toText()); CHECK(back.fresh && back.theirs == t.theirs && back.theirs.size() == 2);
+        t.equipped[WEAPON] = 0; const int had = t.bag[0].durability; t.used(1); t.used(1.1); t.used(2); t.hits(); CHECK(t.bag[0].durability == had - 2);
+        const int s = t.receive("Sword", {M("Stone")}, 1); t.equipped[WEAPON] = s; const int sword = t.bag[size_t(s)].durability; t.used(9); CHECK(t.bag[size_t(s)].durability == sword); t.hits(); CHECK(t.bag[size_t(s)].durability == sword - 1);
+        t.startOver(); CHECK(t.theirs.size() == 1 && t.theirs["Lamp"] == Survival::DUE && t.swaps("Lamp", false) == 2); t.traded("Lamp"); CHECK(t.theirs.empty());
+        std::set<int> kinds; for (int k = 0; k < 1000; k++) kinds.insert(t.anyMaterial(k)); CHECK(kinds.size() > size_t(materialCount()) / 2 && *kinds.begin() == 0 && *kinds.rbegin() == materialCount() - 1);
+        // What a hit counts as, for who isn't hurt by everything.
+        Survival h; h.defs = t.defs; h.places(standinsFromText(places(9, {"game_Lamp", "game_Sword", "game_GoldAxe", "mine"}))); h.setEnabled(true); h.bag.clear(); for (int& e : h.equipped) e = -1; h.add(*h.def("mine"), M("LegoBrick_Metal_WarmGold")); h.add(*h.def("game_Sword"), M("Stone"));
+        CHECK(h.settle(h.bag[0]) && h.settle(h.bag[1])); const auto a = h.countsAs(h.bag[0].stand), b = h.countsAs(h.bag[1].stand); CHECK(a == std::vector<std::string>({"GAME_mine", "LWSM_item_mine", "LWSM_made_" + gMaterials[size_t(M("LegoBrick_Metal_WarmGold"))].id, "GoldAxe"}) && b == std::vector<std::string>({"Sword", "LWSM_item_game_Sword", "LWSM_made_Stone"}) && h.countsAs(99).empty());
+        CHECK(metalWord(gMaterials[size_t(M("Emerald"))]) == "crystal" && metalWord(gMaterials[size_t(M("Stone"))]).empty() && metalWord(gMaterials[size_t(M("LegoBrick_Solid_Black"))]) == "black");
+    }
     CHECK(safeId("../My  Hat!! ") == "my_hat"); CHECK(safeId("®®").empty());
     printf(failed ? "%d FAILED\n" : "rules: all passed\n", failed);
     return failed != 0;

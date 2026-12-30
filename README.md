@@ -16,7 +16,8 @@ Worlds mods, so expect rough edges in the real one. Back up your saves before tr
 5. Play as anyone you like. Armor and weapons show on whoever you play as.
 
 **Uninstall** in the same app removes the mod. No original game file is changed. If you're playing as a character made
-with the app, switch to another one first.
+with the app, switch to another one first. Switch survival mode off in the game before you uninstall, so that the game's
+own weapons and tools go back to being its own (see below).
 
 ## In the game
 
@@ -42,6 +43,10 @@ with the app, switch to another one first.
 - **Characters you made** can ask for something first, like defeating enemies. F8 > Characters shows what is left to do.
 - **Weapons and tools** are the game's own: every one the app can read from your game files can be made in the workshop from every
   material. Spades, pickaxes, drills and pneumatic hammers collect more bricks.
+- **Everything wears out.** What the game gives you for good (weapons, tools, lamps, instruments) becomes gear in survival mode: made of a
+  material, with durability. Weapons wear when they hit, digging tools when they dig, everything else each time you use it. Things you have a
+  number of, like bombs and food, stay as they are. Quests that ask for a thing accept the gear and take it. With survival mode off you
+  have the game's own things back.
 - **Materials** are the game's own: grass, mud, sand, stone, lava, ice, wood, crystal, candy, water, the LEGO colors,
   metals, see-through and glowing bricks, 160 in all. The app also adds any others it finds in your game files.
 - **Collecting:** whatever destroys terrain makes its bricks drop right there: the Landscape and Build Tools, spades, pickaxes,
@@ -61,7 +66,8 @@ with the app, switch to another one first.
 - **Stuck in the first world?** Its quests only go on once you know both the pig and the chicken. F8 > Settings discovers both with one
   press, and gets the Discovery Tool into your hand, also when you don't have it. The buttons are gone once they aren't needed.
 - **While Survival Mode is off**, the game's tools are as they always were: unlimited uses, no bricks needed, nothing slowed down. The menu
-  says so too.
+  says so too. The game itself lets the Discovery Tool work on some things only later, or only once a creature is tranquilized. With survival
+  mode off the mod lifts that too, unless you turn it off in F8 > Settings.
 - **Armor** for head, torso and legs shows on your character and reduces damage. A helmet hides hair and hats, chest armor hides
   capes and things on the back, until you take it off or it breaks. **Weapons** add damage. Everything
   breaks at zero durability and then disappears from your character.
@@ -101,6 +107,10 @@ with the app, switch to another one first.
 - **Random gear:** a character can have lists of weapons, helmets, chestplates and leggings. Each time it appears, each kind has a 25%
   chance to be something from its list, made of a material from the ground nearby or of what it usually has there.
 
+- **Special hearts:** a character can have silver, gold or blue crystal hearts, or red ones with rules. Only what you pick hurts it: weapons
+  and tools of the game or of yours, everything made of a material, bare hands or explosions. The list starts with what the game uses for
+  such hearts, as far as its files say.
+- **Unlocking** that can't be done, like two characters who wait for each other, is pointed out while you set it up.
 - **Biomes:** start from one of the game's or from plain hills. Set the shapes of the land, the bricks in every layer and height, water,
   sky, sounds, characters, plants, chests and buildings, and where it is found: as a small world, in bigger worlds, or as a choice when
   you make a world. A sample world grows next to it from a random seed, with the same steps as the game's. It shows the
