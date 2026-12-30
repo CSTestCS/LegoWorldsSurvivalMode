@@ -230,7 +230,8 @@ struct NewCharacter {
     std::string id, name = "New character", moves, weapon, voice; std::map<std::string, Choice> parts;
     int health = 4, damage = 1, mood = FRIENDLY, price = 5000; float weight = .5f; std::string armor[3]; std::vector<std::string> themes;  // empty: every biome
     bool spawns = true; sm::Unlock unlock; std::vector<std::string> maybe[sm::kKinds];  // maybe: helmets, chestplates, leggings and weapons they come with now and then, in any material
-    bool shown() const { return spawns && id != "survivor"; }                             // somebody the player can meet: only what they have on gets into the character editor
+    bool hero() const { return id == "survivor"; }                                        // the one the player starts as
+    bool shown() const { return spawns || hero(); }                                       // somebody the player is or can meet: only what they have on gets into the character editor
     int cost() const { return unlock.kind == sm::Unlock::STUDS ? price : 0; }
 };
 // <id>.fbx and <id>.png sit next to it, and <id>.back.png if a torso has a picture of its own on the back.
@@ -251,6 +252,9 @@ struct Spawn { std::string id; int common = 0; bool chosen = false; };          
 // When someone appears in a biome, the game picks from its list, and how likely each one is depends on how its weight compares with all
 // the others together. Some are only there by day or by night, in water, or one at a time. This is the weight of the rest, or 0 when the
 // biome has no characters of its own. The smaller of day and night counts, so nobody turns up more often than intended.
+// The three small worlds a new game begins in have a life of their own: their quests need the few creatures that are there, a pig for one.
+// "Every biome" leaves them alone.
+inline bool firstWorld(const std::string& theme) { const std::string t = upper(theme); return t.compare(0, 5, "LWSM_") && t.find("STARTER") != t.npos; }
 inline double usualWeight(const std::string& theme) {
     double day = 0, night = 0, weight = 1; bool in = false, special = false, mine = false; int when = 0;
     auto end = [&] { if (in && !special && !mine) { if (when != 2) day += weight; if (when != 1) night += weight; } in = false; };
@@ -345,7 +349,7 @@ inline Bytes iconSheet(const IconSheet& s) {
 }
 // One of the game's capes on an item or part. It becomes a copy of the game's own, which hangs and moves like the original.
 struct Cloth { std::string key; bool tinted = false, same = false, material = false; std::array<float, 3> tint{{1, 1, 1}}; float offset[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; };
-struct Built { std::vector<Cloth> capes; gsc::Mesh whole; NewPart part; gsc::Mesh mesh; tex::Image picture, back, icon; Bytes skin; int mark = 0; std::vector<std::string> wornBy, changedBy; std::vector<std::pair<int, gsc::Mesh>> limbs; };  // whole: the mesh with its cape, for icons. skin: the picture as the game has it, if that was done before. back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. changedBy: characters that have a recolored or moved copy of it. limbs: the shape of a body, arms and so on, measured from the feet
+struct Built { std::vector<Cloth> capes; gsc::Mesh whole; NewPart part; gsc::Mesh mesh; tex::Image picture, back, icon; Bytes skin; int mark = 0; std::vector<std::string> wornBy; std::vector<std::pair<int, gsc::Mesh>> limbs; };  // whole: the mesh with its cape, for icons. skin: the picture as the game has it, if that was done before. back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. limbs: the shape of a body, arms and so on, measured from the feet
 // The game makes a record for everything the player can have, and crashes when there is no room for one. How many it has room for is in
 // one of its settings files, and this raises it. (How many go into a saved game is in there too. That stays as it is: it decides how
 // big those files are, the game takes files of another size for damaged, and the mod keeps its items out of them.)
@@ -495,7 +499,7 @@ inline Bytes skinOf(tex::Image im) { if (im.w < 1) { im.w = im.h = 8; im.px.assi
 class Builder {
     const Files& f_; const Catalog& c_; Result r_; std::map<std::string, std::string> text_; std::vector<Built> built_; NewItems items_;
     std::string newXml_, collect_, spawns_, csv_, abilities_; std::vector<cd::Entry> minifigs_, faces_; std::map<std::string, std::vector<cd::Entry>> copies_;
-    std::map<std::string, std::map<size_t, std::vector<int>>> linked_;  // xml file -> insert position -> hashes
+    struct Link { std::vector<int> who; bool open = false; }; std::map<std::string, std::map<size_t, Link>> linked_;  // xml file -> where the entry of a part ends -> who has it on besides, and whether it is the player's from the start
     std::map<std::string, std::string> fresh_;                          // pool -> new <resource> elements
     std::map<std::string, std::vector<Spawn>> spawnIn_; std::vector<std::string> themes_;
     std::optional<Template> base_; std::string object_; int serial_ = 0;
@@ -682,8 +686,8 @@ class Builder {
     std::string pathOf(const Built& b) const { const Spot* s = spotFor(b.part.pool); return s ? std::string(s->dir) + "\\LWSM_" + b.part.id : b.part.pool == "FaceTex" ? "FaceTex_LWSM_" + b.part.id : std::string(pictureDir(b.part.pool)) + "\\LWSM_" + b.part.id; }
 
     static Bytes picture(const Bytes& skin, const tex::Image& im, const uint8_t* mark) { Bytes o = skin.empty() ? skinOf(im) : skin; if (mark) tex::stamp(o, mark); return o; }
-    void addPart(const Built& b, const std::vector<int>& owners) {  // nobody has it: the models and pictures are there, but nothing in the character editor
-        const std::string up = "LWSM_" + b.part.id, icon = owners.empty() || !b.part.pool.compare(0, 5, "Worn ") ? "" : iconName("LWSM_part." + b.part.id, b.icon); const bool open = false;
+    void addPart(const Built& b, const std::vector<int>& owners, bool open) {  // nobody has it: the models and pictures are there, but nothing in the character editor
+        const std::string up = "LWSM_" + b.part.id, icon = owners.empty() || !b.part.pool.compare(0, 5, "Worn ") ? "" : iconName("LWSM_part." + b.part.id, b.icon);
         if (spotFor(b.part.pool)) {
             uint8_t id[16]; if (b.mark) models::mark(b.mark, id);
             addModel(kSuper + pathOf(b), b.mesh, picture(b.skin, b.picture, b.mark ? id : nullptr));
@@ -746,7 +750,9 @@ class Builder {
         std::string path = "COLLECTABLES\\COLLECTABLES.CFG"; for (auto& n : f_.names) if (ends(n, "\\COLLECTABLES.CFG") && n.find("ADDITIONALCONTENT") == n.npos) { path = n; break; }
         makeRoom(edit(path, ""), int(items_.places.size() + items_.patterns.size() + items_.weapons.size()));
     }
-    void own(const Part& p, int hash) { if (std::find(p.owners.begin(), p.owners.end(), hash) == p.owners.end()) linked_[p.xml][p.end].push_back(hash); }
+    void own(const Part& p, int hash) { if (std::find(p.owners.begin(), p.owners.end(), hash) == p.owners.end()) linked_[p.xml][p.end].who.push_back(hash); }
+    // The Survivor is there from the start, and so is what they have on: nothing has to be unlocked for that.
+    static bool open(std::string& t, size_t from = 0, size_t to = std::string::npos) { const std::string no = "unlocked_by_default=\"false\""; const size_t at = t.find(no, from); if (at == t.npos || at >= to) return false; t.replace(at, no.size(), "unlocked_by_default=\"true\""); return true; }
     static std::string clean(std::string s) { for (char& c : s) if (c == '"' || uint8_t(c) < 32) c = '\''; return s; }
 
 public:
@@ -773,7 +779,7 @@ public:
         cd::File d = *definition(*base); const cd::Rec like = d.list("Attachment")->front();
         d.list("Texture")->clear(); d.list("Material")->clear(); d.list("Attachment")->clear(); if (auto* k = d.list("Krawly Texture")) k->clear();
         auto put = [&](const Use& u) { for (auto& t : u.tex) d.list("Texture")->push_back(cd::make(t)); for (auto& m : u.mat) d.list("Material")->push_back(cd::make(m)); for (auto& a : u.att) d.list("Attachment")->push_back(cd::make(a, like)); };
-        for (auto& p : picks) { Use u = useOf(*p.first); if (p.second.recolor || p.second.moved()) { const std::string entry = recolor(*p.first, p.second, u, n.id, hash); if (n.shown()) fresh_[c_.pools[size_t(p.first->pool)].name] += entry; } else if (n.shown()) own(*p.first, hash); put(u); }
+        for (auto& p : picks) { Use u = useOf(*p.first); if (p.second.recolor || p.second.moved()) { std::string entry = recolor(*p.first, p.second, u, n.id, hash); if (n.hero()) open(entry); if (n.shown()) fresh_[c_.pools[size_t(p.first->pool)].name] += entry; } else if (n.shown()) { own(*p.first, hash); if (n.hero()) linked_[p.first->xml][p.first->end].open = true; } put(u); }
         for (auto* b : mine) { put(useOf(*b)); if (!n.shown()) continue; std::string& x = fresh_[b->part.pool]; size_t at = x.find("\"" + pathOf(*b) + "\""), e = at == x.npos ? at : x.find("    </resource>", at); if (e != x.npos && x.substr(at, e - at).find("\"" + std::to_string(hash) + "\"") == x.npos) x.insert(e, "        <character name=\"" + std::to_string(hash) + "\" />\r\n"); }
         for (auto& pool : uneven) {
             const Pool* q = nullptr; for (auto& x : c_.pools) if (x.name == pool) q = &x; if (!q || q->materials.size() < 2) { note(n.name + ": the left and the right one have to be the same in this version of the game."); continue; }
@@ -792,7 +798,7 @@ public:
                 for (auto t : u[left].mat) if (t.material == from) { t.material = m; both.mat.push_back(t); }
             }
             const size_t k = linkCount(pool); for (auto& x : l) { pairUp(pool, x.main, x.links); if (x.links.size() < k) x.links.resize(k); } Tinted leftOne = l[1].links[0]; if (leftOne.path.empty() && !leftOne.tinted) leftOne = l[1].main; std::vector<Tinted> links = l[0].links; links[0] = leftOne; if (k > 2) links[2] = l[1].links[2];
-            put(both); if (n.shown()) fresh_[pool] += resource(l[0].main.path, nullptr, "", l[0].main.tinted ? &l[0].main : nullptr, icon, links, {hash}, false);
+            put(both); if (n.shown()) fresh_[pool] += resource(l[0].main.path, nullptr, "", l[0].main.tinted ? &l[0].main : nullptr, icon, links, {hash}, n.hero());
         }
         // Armor goes over the head and the back: what is there already would stick through it.
         std::vector<const Built*> worn; for (auto& b : built_) if (std::find(b.wornBy.begin(), b.wornBy.end(), n.id) != b.wornBy.end()) worn.push_back(&b);
@@ -835,7 +841,7 @@ public:
 
         std::string nm = clean(n.name); csv_ += "\"" + tag + "\",\"All\",\"Char\""; for (int i = 0; i < 24; i++) csv_ += ",\"" + nm + "\""; csv_ += "\r\n";
         collect_ += "collect \"" + id + "\" " + (n.id == "survivor" ? "UnlockedByDefault no_progress" : n.cost() <= 0 ? "locked no_progress" : "locked buy_in_shop " + std::to_string(n.cost()) + " no_progress") + " owning_set_path \"icons/hud/logo_minifigures.tex\" customiser_parts\r\n";
-        if (n.spawns) for (auto& th : themes_) if (n.themes.empty() ? th != "Empty" && th != "Developer" : std::find(n.themes.begin(), n.themes.end(), th) != n.themes.end()) spawnIn_[th].push_back({id, howCommon(n.weight), !n.themes.empty()});
+        if (n.spawns) for (auto& th : themes_) if (n.themes.empty() ? th != "Empty" && th != "Developer" && !firstWorld(th) : std::find(n.themes.begin(), n.themes.end(), th) != n.themes.end()) spawnIn_[th].push_back({id, howCommon(n.weight), !n.themes.empty()});
         r_.added.push_back(id);
     }
     bool whole(const Choice& c) const { const Part* p = c_.part(c.key); return p && p->both(); }
@@ -844,11 +850,11 @@ public:
     std::vector<std::string> playerCharacters() const { std::vector<std::string> v; for (int i = 1; i <= 20; i++) v.push_back((i < 10 ? "Custom_0" : "Custom_") + std::to_string(i)); v.push_back("LWSM_survivor"); v.push_back("Astronaut"); v.push_back("IntergalacticGirl"); return v; }
 
     Result build(const std::vector<NewCharacter>& people) {
-        // A new part belongs to the characters that have it and that the player can meet, and is locked until one of them is unlocked. A
-        // part that nobody has isn't in the character editor at all, and neither is one that only the Survivor has, who is always there.
+        // A new part belongs to the characters that have it and that the player can meet, and is locked until one of them is unlocked. What
+        // the Survivor has on is the player's from the start. A part that nobody has isn't in the character editor at all.
         auto add = [&](const Built& b) {
-            std::vector<int> who; for (auto& p : people) { if (!p.shown()) continue; bool has = std::find(b.wornBy.begin(), b.wornBy.end(), p.id) != b.wornBy.end() || std::find(b.changedBy.begin(), b.changedBy.end(), p.id) != b.changedBy.end(); for (auto& c : p.parts) has = has || c.second.key == "lwsm:" + b.part.id; if (has) who.push_back(cd::nameHash("LWSM_" + p.id)); }
-            addPart(b, who);
+            std::vector<int> who; bool open = false; for (auto& p : people) { if (!p.shown()) continue; bool has = (!p.hero() && std::find(b.wornBy.begin(), b.wornBy.end(), p.id) != b.wornBy.end()); for (auto& c : p.parts) has = has || c.second.key == "lwsm:" + b.part.id; if (has) who.push_back(cd::nameHash("LWSM_" + p.id)); open = open || (has && p.hero()); }
+            addPart(b, who, open);
         };
         themes_ = c_.themes; addBiomes();
         if (!built_.empty() || !items_.places.empty() || !items_.weapons.empty() || !items_.bases.empty()) { base_ = findTemplate(f_); object_ = base_->object; }
@@ -858,7 +864,7 @@ public:
         for (auto& p : people) try { addCharacter(p); } catch (std::exception& e) { note(p.name + ": " + e.what()); }
 
         for (auto& x : linked_) {  // existing parts learn about the characters that use them
-            std::string& t = edit(x.first, ""); for (auto it = x.second.rbegin(); it != x.second.rend(); ++it) { std::string add; for (int h : it->second) add += "    <character name=\"" + std::to_string(h) + "\" />\r\n    "; size_t at = it->first - 11; if (t.compare(at, 11, "</resource>")) { note("The customizer list has an unexpected layout."); continue; } t.insert(at, add); }
+            std::string& t = edit(x.first, ""); for (auto it = x.second.rbegin(); it != x.second.rend(); ++it) { std::string add; for (int h : it->second.who) add += "    <character name=\"" + std::to_string(h) + "\" />\r\n    "; size_t at = it->first - 11; if (t.compare(at, 11, "</resource>")) { note("The customizer list has an unexpected layout."); continue; } t.insert(at, add); if (it->second.open) if (const size_t from = t.rfind("<resource ", at); from != t.npos) open(t, from, t.find('>', from)); }
         }
         std::string& xml = edit(Catalog::kMainXml, "");
         for (auto& p : fresh_) { size_t at = xml.find("<resource_pool name=\"" + p.first + "\">"), e = at == xml.npos ? at : xml.find("</resource_pool>", at); if (e == xml.npos) xml += "\r\n<resource_pool name=\"" + p.first + "\">\r\n" + p.second + "</resource_pool>\r\n"; else xml.insert(e, p.second); }

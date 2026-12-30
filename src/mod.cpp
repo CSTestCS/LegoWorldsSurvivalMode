@@ -332,6 +332,10 @@ static void settingsTab() {
     if (ImGui::Checkbox("Keep everything when defeated", &g_game.keep)) g_game.dirty = true;
     ImGui::PushTextWrapPos(); ImGui::TextDisabled("When this is off, being defeated makes you drop %d random things you have where it happened. Up to %d bricks of a material count as one. Pick them up again before you leave, or they are gone.", sm::Survival::kLost, sm::Survival::kStack);
     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+    if (const auto lacks = native::lacking(); !lacks.empty()) {
+        ImGui::TextUnformatted("Stuck in the first world?"); for (auto& x : lacks) { const bool tool = x.second.find(' ') != std::string::npos; if (&x != &lacks[0]) ImGui::SameLine(); if (ImGui::Button(((tool ? "Get the " : "Discover the ") + x.second).c_str())) { logLine("the player asks for the %s", x.second.c_str()); native::find(x.first); } }
+        ImGui::TextDisabled("Its quests need a pig and a chicken. This discovers and unlocks them for you if you can't find one. The game counts it as if you had."); ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+    }
     if (saves::g_now == saves::NEW) ImGui::TextUnformatted("This is a new game. What you have here is kept once the game has saved it."); else if (saves::g_now != saves::SINGLE) ImGui::Text("This belongs to saved game %d. The others have their own.", saves::g_now + 1); else ImGui::TextUnformatted("This game version is different, so all saved games share one survival mode.");
     if (ImGui::Button("Start survival over...")) ImGui::OpenPopup("Start over?");
     ImGui::SameLine(); ImGui::TextDisabled("Only for this saved game."); ImGui::PopTextWrapPos();

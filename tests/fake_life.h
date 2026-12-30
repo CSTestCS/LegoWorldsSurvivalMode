@@ -30,13 +30,16 @@ static void giveAbility(uint8_t* c, uint8_t* handle, Ability** a, uintptr_t x, u
 static void takeAbility(uint8_t* handle) { FINE(given.erase(handle) == 1); }
 
 // The player's own characters: a number in the game's list each. Finding one of them is an event.
-static uint8_t folkNames[0x40]; static const char* const kFolk[] = {"Cowboy", "LWSM_kai", "LWSM_zed", "LWSM_rex"}; static int events, unlocks;
-static int numberOf(void* l, const char* n) { FINE(l == folkNames); for (int i = 0; i < 4; i++) if (!strcmp(kFolk[i], n)) return 100 + i; return -1; }
+static uint8_t folkNames[0x40]; static const char* const kFolk[] = {"Cowboy", "LWSM_kai", "LWSM_zed", "LWSM_rex", "Pig", "Chicken"}; static int events, unlocks; static std::string heard;
+static int numberOf(void* l, const char* n) { FINE(l == folkNames); for (int i = 0; i < 6; i++) if (!strcmp(kFolk[i], n)) return 100 + i; return -1; }
 static void discover(List* l, int n, int, void** nobody) { FINE(l == &people && !*nobody); Entry& e = people[kFolk[n - 100]]; e.name = kFolk[n - 100]; e.state = std::max(e.state, 1); }
 static void unlockOne(List* l, int n, int, void** nobody) { FINE(l == &people && !*nobody && people[kFolk[n - 100]].state == 1); people[kFolk[n - 100]].state = 3; unlocks++; }
-static uintptr_t onEvent(List*, void***, uint8_t* data) { int n, what; memcpy(&n, data + 0x10, 4); memcpy(&what, data + 0x14, 4); events++; if (what == 1) { Entry& e = people[kFolk[n - 100]]; e.name = kFolk[n - 100]; e.state = 3; } return 1; }
+static uintptr_t onEvent(List*, void***, uint8_t* data) { int n, what; memcpy(&n, data + 0x10, 4); memcpy(&what, data + 0x14, 4); if (n >= 104) heard += std::string(kFolk[n - 100]) + (what ? " unlocked, " : " found, "); else events++; if (n >= 104 && !what) { Entry& e = people[kFolk[n - 100]]; e.name = kFolk[n - 100]; FINE(e.state < 1); e.state = 1; } if (what == 1) { Entry& e = people[kFolk[n - 100]]; e.name = kFolk[n - 100]; e.state = 3; } return 1; }
 static uint8_t isEvent(void*, void* kind) { return kind == image + 0x2AC5630; }
 static uintptr_t finding(int n) { static void* e; void* t = image + 0x31100; memcpy(&e, &t, 8); uint8_t d[0x20] = {}; const int one = 1; memcpy(d + 0x10, &n, 4); memcpy(d + 0x14, &one, 4); return at<uintptr_t (*)(List*, void*, void*)>(0xC86F30)(&people, &e, d); }
+
+// Whatever happens to the list is said to everyone who listens.
+static void sayIt(uint8_t* channel, uintptr_t none, uint8_t* data) { int from; memcpy(&from, data + 8, 4); void *table, *nobody; memcpy(&table, data, 8); memcpy(&nobody, data + 0x20, 8); FINE(channel == image + 0x2AC5630 && !none && table == image + 0x17E56F0 && from == -1 && data[0x18] == 1 && !nobody); static void* e; void* t = image + 0x31100; memcpy(&e, &t, 8); at<uintptr_t (*)(List*, void*, void*)>(0xC86F30)(&people, &e, data); }
 
 // The character editor: lists of parts, in order, and a grid that is made of one of them when there is none.
 struct Owns { Owns* next; void* a; int who; }; struct PartInfo { void* table; uint8_t b[0x100]; };
@@ -76,7 +79,7 @@ static void buildLife(int (*get)(), void (*set)(int)) {
     slot(0, 1); put(image + 0x29ED498, core); put(image + 0x2A995E8, folkNames); put(image + 0x2A98F48, gifts); put(image + 0x33D0168, image); put(who + 0xA0, moves); speedOf(who);
     way(0x31000, 4, 0x32000, (void*)isPressed); way(0x31100, 0, 0x32020, (void*)isEvent); way(0x31200, 1, 0x32040, (void*)kindOfPart); way(0x31300, 4, 0x32060, (void*)listOf);
     const std::initializer_list<int> all = {0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D};
-    for (auto& f : std::initializer_list<std::pair<uint32_t, void*>>{{0xEAF8D0, (void*)healthOf}, {0xEAFF40, (void*)mostOf}, {0xEBB8F0, (void*)giveHealth}, {0xEB0170, (void*)buttonsOf}, {0xD8C080, (void*)abilityNamed}, {0xEA9290, (void*)giveAbility}, {0xD79710, (void*)takeAbility}, {0x60DBB0, (void*)numberOf}, {0xC884C0, (void*)discover}, {0xC86BE0, (void*)unlockOne}, {0x1229CE0, (void*)insertPart}, {0xA08DC0, (void*)kindOfAny}}) plant(f.first, {}, {}, f.second);
+    for (auto& f : std::initializer_list<std::pair<uint32_t, void*>>{{0xEAF8D0, (void*)healthOf}, {0xEAFF40, (void*)mostOf}, {0xEBB8F0, (void*)giveHealth}, {0xEB0170, (void*)buttonsOf}, {0xD8C080, (void*)abilityNamed}, {0xEA9290, (void*)giveAbility}, {0xD79710, (void*)takeAbility}, {0x60DBB0, (void*)numberOf}, {0xC884C0, (void*)discover}, {0xC86BE0, (void*)unlockOne}, {0x0FF150, (void*)sayIt}, {0x1229CE0, (void*)insertPart}, {0xA08DC0, (void*)kindOfAny}}) plant(f.first, {}, {}, f.second);
     plant(0xFEE210, {0x48, 0x8B, 0xC4, 0x57, 0x48, 0x83, 0xEC, 0x70}, {0x48, 0x83, 0xC4, 0x70, 0x5F}, (void*)cellAt);
     plant(0x12B3690, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20}, {0x48, 0x83, 0xC4, 0x20, 0x5F}, (void*)mend);
     plant(0xBF2D10, {0x48, 0x8B, 0xC4, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x81, 0xEC, 0xC0, 0, 0, 0}, {0x48, 0x81, 0xC4, 0xC0, 0, 0, 0, 0x41, 0x5F, 0x41, 0x5E, 0x5F}, (void*)burn);

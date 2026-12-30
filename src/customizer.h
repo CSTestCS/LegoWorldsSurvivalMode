@@ -23,6 +23,8 @@ static bool mine(uint8_t* res, const std::string& path) {
     if (!g_known) { std::lock_guard<std::mutex> l(g_lock); for (auto& n : g_game.names) g_people.insert(cd::nameHash(n.first)); g_known = !g_people.empty(); }
     int own = 0, left = 64; for (uint8_t* o = look(res, 0x68); o && left--; o = look(o, 0)) { if (!g_people.count(look<int>(o, 0x10))) return false; own++; } return own > 0;
 }
+// The Survivor is who the player starts as, so what they have on is there from the start.
+static bool heros(uint8_t* res) { static const int hash = cd::nameHash("LWSM_survivor"); int left = 64; for (uint8_t* o = look(res, 0x68); o && left--; o = look(o, 0)) if (look<int>(o, 0x10) == hash) return true; return false; }
 // The game asks whether the player has something: 0 yes, 1 it can be bought, 2 no.
 typedef uint32_t (*StateFn)(uint8_t*); static StateFn g_state;
 static uint32_t hkState(uint8_t* res) {
@@ -31,6 +33,7 @@ static uint32_t hkState(uint8_t* res) {
     if (!safely("The character editor", [&] {
         const std::string path = pathOf(res); if (!mine(res, path)) return;
         ours = true; outfits::Row row; if (armorOf(path, row)) { std::lock_guard<std::mutex> l(g_lock); r = g_game.acquired.count({row.def, row.material}) ? 0 : 2; return; }
+        if (heros(res)) { r = 0; return; }
         res[0x18] &= uint8_t(~1);  // the game remembers a yes, but the next saved game may be another one
         r = g_state(res);
     }, &g_on) || !ours) return g_state(res);

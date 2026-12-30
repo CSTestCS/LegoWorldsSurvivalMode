@@ -48,7 +48,7 @@ static void pack() {
     std::vector<std::pair<std::string, std::string>> have; const int blocks = std::clamp(look<int>(items, 0xBC), 0, 64); uint8_t* all = look(items, 0xB0);
     for (int i = 0; i < blocks; i++) {
         uint8_t *block = look(all, size_t(i) * 8), *types = look(block, 8); const int n = std::clamp(look<int>(block, 0x10), 0, 5000); if (!types) continue;
-        for (int k = 0; k < n; k++) { const char* name = (const char*)types + size_t(k) * 0x490 + 0x10; if (!memcmp(name, "LWSM_", 5) || !name[0]) continue; uint8_t* entry = nullptr; if (stateOf(list, name, &entry) >= 2 && entry && !at<int>(entry, 0x1C)) { const std::string id = nameOf((const uint8_t*)name - 0x10); have.push_back({id, spoken(id)}); } }
+        for (int k = 0; k < n; k++) { const char* name = (const char*)types + size_t(k) * 0x490 + 0x10; if (!memcmp(name, "LWSM_", 5) || !name[0] || sm::gamesTool(name)) continue; uint8_t* entry = nullptr; if (stateOf(list, name, &entry) >= 2 && entry && !at<int>(entry, 0x1C)) { const std::string id = nameOf((const uint8_t*)name - 0x10); have.push_back({id, spoken(id)}); } }
     }
     std::sort(have.begin(), have.end(), [](auto& a, auto& b) { return a.second < b.second; }); std::lock_guard<std::mutex> l(g_lock); g_game.pack = std::move(have);
 }
@@ -113,11 +113,36 @@ typedef uintptr_t (*EventFn)(uint8_t*, void***, uint8_t*); static EventFn g_even
 static uintptr_t hkEvent(uint8_t* folk, void*** event, uint8_t* data) {
     bool no = false; if (g_on && g_locks) safely("Unlocking a character", [&] {
         if (!((uint8_t (*)(void*, void*))(*event)[0])(event, g_base + 0x2AC5630) || at<int>(data, 0x14) != 1) return;
-        numbers(); auto n = g_numbers.find(at<int>(data, 0x10)); if (n == g_numbers.end()) return;
+        if (folk != global(kPeople)) return;
+        numbers(); auto n = g_numbers.find(at<int>(data, 0x10)); if (n == g_numbers.end() || call<int>(kNumber, global(kNames), n->second.c_str()) != n->first) return;  // everyone else in the list, animals too, is the game's own business
         std::lock_guard<std::mutex> l(g_lock); if (g_game.mayUnlock(n->second)) return;
         no = true; if (g_game.met.insert(n->second).second) g_game.dirty = true; const auto p = g_game.progress(n->second); refuse("To unlock " + g_game.names[n->second] + ", " + g_game.task(n->second) + (p.second > 1 ? " (" + std::to_string(p.first) + " of " + std::to_string(p.second) + ")" : ""));
     }, &g_locks);
     return no ? 0 : g_event(folk, event, data);
+}
+
+// --- The first world --------------------------------------------------------------------------------------------------------------------
+// Its quests can't go on without a pig, a chicken and the Discovery Tool. Should one of them be nowhere to be found, the player can get it
+// from the menu. A creature is found the way the game does it: everything that waits for that, quests too, hears of it.
+static constexpr uint32_t kSay = 0x0FF150, kFound = 0x2AC5630, kFoundData = 0x17E56F0; static const char kDiscoveryTool[] = "ModelCannon"; static std::atomic<bool> g_first{false};
+static constexpr struct { const char *id, *name; } kCreatures[] = {{"Pig", "Pig"}, {"Chicken", "Chicken"}};
+static std::vector<std::pair<std::string, std::string>> g_lacking; static std::string g_find;    // g_m guards them
+static void say(int number, int what) {                                                   // what: 0 found, 1 unlocked
+    struct alignas(16) { void* table; int from, a; int number, what; uint8_t always, b[7]; void* nobody[3]; void* c; } data = {g_base + kFoundData, -1, 0, number, what, 1, {}, {}, nullptr}; static_assert(sizeof data == 0x40 && offsetof(decltype(data), number) == 0x10 && offsetof(decltype(data), always) == 0x18 && offsetof(decltype(data), nobody) == 0x20);
+    call(kSay, g_base + kFound, uintptr_t(0), (void*)&data);
+}
+static void first(uint8_t* who) {
+    uint8_t *folk = global(kPeople), *names = global(kNames), *list = global(kOwned); if (!folk || !names || !list) return;
+    std::string want; { std::lock_guard<std::mutex> l(g_m); want.swap(g_find); }
+    if (want == kDiscoveryTool) { if (uint8_t* type = typeOf(want); type && stateOf(list, want.c_str()) < 2) { alignas(16) uint8_t nobody[0x20] = {}; call(0x138F9B0, list, type, (void*)nobody, uintptr_t(0)); call(0x1392200, list, type); const int now = stateOf(list, want.c_str()); logLine("the player gets the Discovery Tool: %d", now); std::lock_guard<std::mutex> l(g_lock); g_game.messages.push_back(now >= 2 ? "The Discovery Tool is in your backpack" : "The game didn't take the Discovery Tool"); } }
+    else if (!want.empty()) for (auto& c : kCreatures) if (want == c.id) if (const int n = call<int>(kNumber, names, c.id); n >= 0) {
+        const int was = stateOf(folk, c.id); if (was < 1) say(n, 0); alignas(16) uint8_t nobody[0x20] = {}; if (stateOf(folk, c.id) < 1) call(kFind, folk, n, 1, (void*)nobody);
+        const int found = stateOf(folk, c.id); if (found < 2) say(n, 1);                  // the quest has the player put some down, and that takes more than having seen one
+        const int now = stateOf(folk, c.id); logLine("the player finds a %s from the menu: %d, %d, now %d", c.id, was, found, now); std::lock_guard<std::mutex> l(g_lock); g_game.messages.push_back(now >= 1 ? "Discovered: " + std::string(c.name) : "The game didn't take the " + std::string(c.name));
+    }
+    std::vector<std::pair<std::string, std::string>> lacks; for (auto& c : kCreatures) if (call<int>(kNumber, names, c.id) >= 0 && stateOf(folk, c.id) < 2) lacks.push_back({c.id, c.name});
+    if (who && typeOf(kDiscoveryTool) && stateOf(list, kDiscoveryTool) < 2) lacks.push_back({kDiscoveryTool, "Discovery Tool"});
+    std::lock_guard<std::mutex> l(g_m); g_lacking = std::move(lacks);
 }
 
 static void frame(uint8_t* who) {
@@ -128,6 +153,7 @@ static void frame(uint8_t* who) {
     next = now + .25; if (g_food && on) safely("Healing", [&] { drip(who); }, &g_food);
     if (g_speed) safely("The player's speed", [&] { pace(who); }, &g_speed);
     if (g_gifts) safely("Abilities", [&] { gifts(who); }, &g_gifts);
+    if (g_first) { static double check; static bool asked; { std::lock_guard<std::mutex> l(g_m); asked = !g_find.empty(); } if (asked || now >= check) { check = now + 1; safely("The first world", [&] { first(who); }, &g_first); } }
     if (now < slow) return;
     slow = now + 1; if (g_food) safely("The player's food", [] { larder(); }, &g_food);
     static bool packs = true; static std::atomic<bool> works{true}; if (packs && on) { safely("What is in the backpack", [] { pack(); }, &works); packs = works; }
@@ -141,6 +167,7 @@ static void install(bool test) {
     g_speed = patch::put(g_base, {{kSpeed, {0x48, 0x8B, 0xC4, 0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA1}, (void*)hkPaced, (void**)&g_paced}}, "speed");
     g_jump = patch::put(g_base, {{0xEAFA50, {0x48, 0x8B, 0xC4, 0x57, 0x48, 0x81, 0xEC, 0x80, 0, 0, 0, 0x48, 0xC7, 0x40, 0x98, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkLeap, (void**)&g_leap}}, "jump");
     g_gifts = fits({{0xD8C080, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0xEA9290, {0x48, 0x89, 0x54, 0x24, 0x10}}, {0xD79710, {0x40, 0x57, 0x48, 0x83, 0xEC}}}, "abilities");
+    g_first = fits({{kNumber, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kFind, {0x48, 0x8B, 0xC4, 0x4C, 0x89}}, {kSay, {0x40, 0x55, 0x56, 0x57, 0x41}}}, "help with the first world");
     g_locks = fits({{kNumber, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kFind, {0x48, 0x8B, 0xC4, 0x4C, 0x89}}, {kUnlock, {0x4C, 0x89, 0x4C, 0x24, 0x20}}}, "unlocking") && patch::put(g_base, {{0xC86F30, {0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57, 0x48, 0x83, 0xEC, 0x40}, (void*)hkEvent, (void**)&g_event}}, "unlocking");
 }
 }  // namespace survive

@@ -33,10 +33,11 @@ with the app, switch to another one first.
   sometimes leave some behind.
 - **Dropping things:** the F8 menu drops gear, everything else in your backpack, and bricks (Materials page). It is gone if you leave it there.
 - **Keep everything when defeated** (F8 > Settings) is on at first. When it is off, you drop 10 random things where you were
-  defeated. Up to 64 bricks of a material count as one thing. The five building tools stay with you.
+  defeated. Up to 64 bricks of a material count as one thing. The five building tools and the game's own tools stay with you.
 - **Every saved game** has a survival mode of its own. A new game starts without one, and F8 > Settings > Start survival over resets it.
 - **The game's character editor** only has what you unlocked. A part you made is there once you found and unlocked a character who
   has it on, looking the way it does on them. Armor is there once you had it, only in the materials you had it in.
+  What the Survivor has on is there from the start.
 - **What you made for a character** is locked until you have unlocked that character, also in the workshop and in chests.
 - **Characters you made** can ask for something first, like defeating enemies. F8 > Characters shows what is left to do.
 - **Weapons and tools** are the game's own: every one the app can read from your game files can be made in the workshop from every
@@ -56,7 +57,9 @@ with the app, switch to another one first.
   Each material has its own strength, durability, price and bonus. Gear is drawn as the material itself: lava flows and gives off
   light, metals mirror the surroundings, neon glows.
 - **Props and creatures:** the Discovery Tool only places as many things as you picked up with it (12 at most). What you take out of your backpack is
-  always yours to place.
+  always yours to place. In the three small worlds a new game begins in, whose quests have you put things down, it works freely.
+- **Stuck in the first world?** Its quests need a pig and a chicken. If you can't find one, F8 > Settings discovers it for you, and gets the
+  Discovery Tool back should it be missing. The buttons are gone once you have them.
 - **Armor** for head, torso and legs shows on your character and reduces damage. A helmet hides hair and hats, chest armor hides
   capes and things on the back, until you take it off or it breaks. **Weapons** add damage. Everything
   breaks at zero durability and then disappears from your character.
@@ -119,6 +122,8 @@ with the app, switch to another one first.
   you own more than there are places, the rest stay in the F8 menu, where "Take out" swaps them in. F8 > Status shows
   how many places there are. Every item has a model of its own for every material, so any number of materials can be
   seen at the same time.
+- **The first three worlds** of a new game are left out of "Every biome", so the animals their quests need stay as common as they are.
+  Pick those worlds in the list if you want a character there anyway.
 - **How common a character is:** of everyone who appears in a biome, a rare character is about 1 in 500, one that appears
   sometimes 1 in 150, often 1 in 40 and very often 1 in 10. There is never more than one at a time of a rare or occasional character, and however
   many of those you make, together they are at most 1 in 10.

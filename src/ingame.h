@@ -45,6 +45,8 @@ int isPlayers(const void* health, sm::Spot* where = nullptr, std::string* own = 
 int slot(bool* saved);                                               // which of the game's saved games is being played: 0 to 3, -1: none, -2: not known in this game version, -3: something else for a moment. saved: which of the four there are
 bool inLava();                                                      // the damage that is dealt right now comes from lava
 void eat(const std::string& type);                                  // some food the player has
+std::vector<std::pair<std::string, std::string>> lacking();          // what the first world needs and the player doesn't have: what it is, and what it is called
+void find(const std::string& id);                                   // gives the player one of those
 bool eats(); bool mends();                                          // food works, and the player doesn't heal on their own
 void hold(int stand);                                               // takes an item out of the backpack, or puts it away
 }

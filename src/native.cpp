@@ -235,16 +235,24 @@ static uint8_t hkUse(uint8_t* tool, int what, uint8_t hold) {  // what: 0 does t
     if (done && what == 0) { std::lock_guard<std::mutex> l(g_lock); ready = now + g_game.toolDelay(slot); if (slot == sm::COPY) g_game.wearTool(slot, now, rand() % 100); }
     return done;
 }
+// The first three worlds of a new game teach how it is played. Their quests have the player find creatures and things and put some of them
+// down again, so the Discovery Tool does there what it always does. The game asks itself the same, for quests that wait until later.
+static constexpr uint32_t kLoading = 0x1009E10, kFirst = 0xFF94F0; static std::atomic<bool> g_firsts;
+static bool firstWorld() {
+    uint8_t* world = g_firsts ? look(global(0x2A99090), 0x280) : nullptr; bool yes = false;
+    if (world) safely("Which world this is", [&] { yes = !call<uint8_t>(kLoading, world) && call<uint8_t>(kFirst, world + 0x1178); }, &g_firsts);
+    static bool told; if (yes && !told) { told = true; logLine("one of the first worlds: things can be put down freely"); } return yes;
+}
 typedef uintptr_t (*PlaceFn)(uint8_t*, uint8_t*, uintptr_t, uintptr_t); static PlaceFn g_place;
 static uintptr_t hkPlace(uint8_t* tool, uint8_t* answer, uintptr_t c, uintptr_t d) {
-    if (slotOf(tool) != sm::DISCOVER || doing(tool) != 0) return g_place(tool, answer, c, d);
+    if (slotOf(tool) != sm::DISCOVER || doing(tool) != 0 || firstWorld()) return g_place(tool, answer, c, d);
     { std::lock_guard<std::mutex> l(g_lock); std::string why; if (!g_game.canPlace(why)) { refuse(why); answer[2] = 0; return 0; } }
     const uintptr_t r = g_place(tool, answer, c, d); if (answer[0]) { std::lock_guard<std::mutex> l(g_lock); g_game.moved(false, seconds(), rand() % 100); }
     return r;
 }
 typedef uint8_t (*RemoveFn)(uint8_t*, uintptr_t, uintptr_t, uintptr_t); static RemoveFn g_remove;
 static uint8_t hkRemove(uint8_t* tool, uintptr_t b, uintptr_t thing, uintptr_t d) {
-    if (slotOf(tool) != sm::DISCOVER) return g_remove(tool, b, thing, d);
+    if (slotOf(tool) != sm::DISCOVER || firstWorld()) return g_remove(tool, b, thing, d);
     { std::lock_guard<std::mutex> l(g_lock); std::string why; if (!g_game.canPickUp(why)) { refuse(why); return 0; } }
     const uint8_t done = g_remove(tool, b, thing, d); if (done) { std::lock_guard<std::mutex> l(g_lock); g_game.moved(true, seconds(), rand() % 100); }
     return done;
@@ -253,6 +261,7 @@ static uint8_t hkRemove(uint8_t* tool, uintptr_t b, uintptr_t thing, uintptr_t d
 typedef uintptr_t (*FlyFn)(void*, uint8_t*); static FlyFn g_fly;
 static uintptr_t hkFly(void* system, uint8_t* who) { if (g_on && who && who == player()) { std::lock_guard<std::mutex> l(g_lock); if (g_game.enabled) return 0; } return g_fly(system, who); }
 static void installTools(bool test) {
+    const uint8_t loading[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x89, 0xA0}, first[] = {0x8B, 0x89, 0x4C, 0x01, 0, 0, 0xE9}; g_firsts = test || (patch::same(g_base + kLoading, loading, sizeof loading) && patch::same(g_base + kFirst, first, sizeof first)); if (!g_firsts) logLine("the first worlds: the game's code is different, so they are like the others");
     const uint8_t manager[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0xFF, 0x90, 0xE8, 0, 0, 0};
     if (!test && !patch::same(g_base + kManager, manager, sizeof manager)) logLine("tools: the game's code at %x is different, so this is off", kManager);
     else g_tools = patch::put(g_base, {{0x10DD120, {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xB8}, (void*)hkUse, (void**)&g_use}, {0x10B8730, {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xA8, 0xD8, 0xFE, 0xFF, 0xFF}, (void*)hkPlace, (void**)&g_place},
@@ -390,6 +399,8 @@ bool traderSells() { return g_on && trades::g_trader; }
 bool friendsTrade() { return g_on && trades::g_friends; }
 void hold(int stand) { g_request = stand; }
 void eat(const std::string& type) { std::lock_guard<std::mutex> l(survive::g_m); survive::g_wanted = type; }
+std::vector<std::pair<std::string, std::string>> lacking() { std::lock_guard<std::mutex> l(survive::g_m); return survive::g_lacking; }
+void find(const std::string& id) { std::lock_guard<std::mutex> l(survive::g_m); survive::g_find = id; }
 bool eats() { return g_on && survive::g_food; }
 bool mends() { return g_on && survive::g_mend; }
 bool inLava() { return survive::t_lava; }

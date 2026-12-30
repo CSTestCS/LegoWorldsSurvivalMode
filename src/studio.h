@@ -544,7 +544,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
     std::set<std::string> worn; for (auto& who : people) for (auto& ch : who.parts) {
         content::Choice& c = ch.second; if (!c.recolor && !c.moved()) continue;
         if (c.key.compare(0, 5, "lwsm:")) { if (const content::Part* p = w.catalog.part(c.key)) toOffset(c, w.catalog.pools[size_t(p->pool)].name, p->locator); continue; }
-        for (auto& p : parts) if ("lwsm:" + p.id == c.key) { for (auto& b : built) if (b.part.id == p.id) b.changedBy.push_back(who.id); const bool left = content::listOf(ch.first) != ch.first; std::string id = wornId(p.id, c, left); if (worn.insert(id).second) try { build(p, &c, left); } catch (std::exception&) { continue; } c = {"lwsm:" + id}; break; }
+        for (auto& p : parts) if ("lwsm:" + p.id == c.key) { const bool left = content::listOf(ch.first) != ch.first; std::string id = wornId(p.id, c, left); if (worn.insert(id).second) try { build(p, &c, left); } catch (std::exception&) { continue; } c = {"lwsm:" + id}; break; }
     }
     for (fs::directory_iterator it(mod / "models", ec), end; !ec && it != end; it.increment(ec)) if (it->path().extension() == ".limb" && !limbFiles.count(content::Files::name8(it->path().filename()))) { std::error_code e2; fs::remove(it->path(), e2); }
     // What the in-game mod has to know about the player's own characters: what unlocks them, and what they come with now and then.

@@ -123,7 +123,7 @@ static std::vector<uint8_t> load(const std::string& path, size_t piece) {
 }
 
 static void buildItems() {
-    std::vector<std::string> all = {"Apple", "Sword", "Hat", "LWSM_like_001"}; for (int i = 1; i <= 60; i++) { char n[32]; snprintf(n, sizeof n, "LWSM_place_%03d", i); all.push_back(n); }
+    std::vector<std::string> all = {"Apple", "Sword", "Hat", "ModelCannon", "LWSM_like_001"}; for (int i = 1; i <= 60; i++) { char n[32]; snprintf(n, sizeof n, "LWSM_place_%03d", i); all.push_back(n); }
     for (auto& name : all) { const char* n = name.c_str(); ItemType t{}; in<char*>(&t, 0x428) = _strdup("LWSM\\M100"); in<char*>(&t, 0x430) = _strdup("item"); char *rows = (char*)calloc(1, 0x90), *f = _strdup((std::string("Icons/") + n).c_str()); memcpy(rows, &f, 8); in<char*>(&t, 0x440) = rows; in<int>(&t, 0x46C) = 8; in<int>(&t, 0x1F0) = 0x3B; memset(t.b + 0x460, 255, 10);
         if (name == "Sword") { static uint16_t tags[3] = {7, 0xFFFF, 9}; static int table[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; static char* other = _strdup("Blade"); in<void*>(&t, 0x200) = tags; t.b[0x208 + 1] = 5; t.b[0x216 + 1] = 7; in<void*>(&t, 0x450) = table; t.b[0x460] = 1; t.b[0x461] = 0; t.b[0x462] = char(0x81); in<void*>(&t, 0x438) = &other; in<int>(&t, 0x46C) = 8 | 1; in<int>(&t, 0x70) = 77; in<float>(&t, 0x88) = 2.5f; in<int>(&t, 0xA4) = 5; in<int>(&t, 0x1F0) = 6; in<int>(&t, 0x23C) = 0x70008; t.b[0x244] = 9; } strcpy(t.b + 0x10, n); int id = 100 + int(types.size()), v = -1; memcpy(t.b + 0x448, &id, 4); memcpy(t.b + 0x47C, &v, 4); types.push_back(t); }
     owned["Apple"] = {"Apple", 2}; owned["LWSM_place_005"] = {"LWSM_place_005", 2}; people["LWSM_kai"] = {"LWSM_kai", 1};  // a sword that isn't the player's any more, and someone who was seen but not bought

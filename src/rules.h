@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -279,6 +280,12 @@ inline constexpr RateInfo kRates[RATE_COUNT] = {
     {"food", "Food from creatures", "How often a creature or enemy leaves something to eat.", 35, 100},
 };
 
+// The game's own tools are in its backpack too, and some things that aren't really there. The game can't be played on without them, so they
+// never get lost: the Discovery Tool above all, which goes by this name.
+inline bool gamesTool(const std::string& id) {
+    for (const char* k : {"ModelCannon", "Multitool", "GoldBrick", "Galaxy_Map", "DiscoveryBrick", "FakeMega", "CharacterPickup", "Blueprint"}) if (!id.compare(0, strlen(k), k)) return true;
+    return false;
+}
 struct Survival {
     bool enabled = false, toolsGiven = false;
     std::vector<ItemDef> defs = builtinItems();
