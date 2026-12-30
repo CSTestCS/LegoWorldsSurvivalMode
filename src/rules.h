@@ -304,6 +304,7 @@ struct Survival {
     static constexpr int kPieces = 8; static constexpr size_t kMostLoose = 64;
     int rates[RATE_COUNT]; Survival() { usualRates(); } void usualRates() { for (int i = 0; i < RATE_COUNT; i++) rates[i] = kRates[i].usual; }
     // The game can be saved in several places, and each has its own of all this. keep: nothing drops when the player is defeated.
+    bool openTool = true;     // with survival mode off, the Discovery Tool works on what the game would only allow later
     bool keep = true; static constexpr int kLost = 10, kStack = 64;  // how many things drop otherwise, and how many bricks of a material count as one
     std::set<std::pair<std::string, int>> acquired;  // every item in every material the player has ever had: the character editor offers armor by that
     std::map<std::string, int> foods; std::vector<Meal> meals; int healing = 0;  // foods: the game's items that can be eaten, and how much each gives. healing: health the player is about to get back
@@ -319,7 +320,8 @@ struct Survival {
         for (auto& d : defs) if (d.id == id) return &d;
         return nullptr;
     }
-    bool locked(const ItemDef& d) const { if (d.owners.empty() || !locksKnown) return false; for (auto& o : d.owners) if (unlocked.count(o)) return false; return true; }
+    // What one of the player's own characters has on comes with unlocking them. The game's own items are out there anyway.
+    bool locked(const ItemDef& d) const { if (d.game || d.owners.empty() || !locksKnown) return false; for (auto& o : d.owners) if (unlocked.count(o)) return false; return true; }
     bool offered(const ItemDef& d) const { return !d.hidden && !locked(d); }
     // Every weapon and piece of armor is an item of the game itself. Forge adds as many places for them to the game's list of items as it
     // has numbers for. Any place can be anything, any number of times: what an item is gets decided when it is made or found. What the
@@ -506,8 +508,22 @@ struct Survival {
         else if (u.kind == Unlock::GEAR) { const int m = findMaterial(u.material); for (auto& a : acquired) if (a.first == u.what && (u.material.empty() || a.second == m)) have = 1; }
         else if (u.kind == Unlock::BRICKS) { if (u.material.empty()) have = count("bricks"); else have = count("bricks:" + u.material); }
         else if (u.kind == Unlock::FRIEND) have = unlocked.count("LWSM_" + u.what) || u.what.empty();
+        if (have < u.count && !possible(who)) have = u.count;
         return {std::min<int64_t>(have, u.count), u.count};
     }
+    // Whether what unlocks a character can be done at all. Two that wait for each other, or an item that is gone, would lock them forever.
+    // Then nothing is asked but finding them.
+    bool possible(const std::string& who, std::set<std::string> asked = {}) const {
+        auto l = locks.find(who); if (l == locks.end() || earned.count(who) || unlocked.count(who)) return true;
+        if (!asked.insert(who).second) return false;
+        const Unlock& u = l->second.how;
+        if (u.kind == Unlock::FOOD) return !foods.empty();
+        if (u.kind == Unlock::FRIEND) return names.count("LWSM_" + u.what) && possible("LWSM_" + u.what, asked);
+        if (u.kind == Unlock::GEAR) { const ItemDef* d = def(u.what); return d && !d->hidden && (u.material.empty() || findMaterial(u.material) >= 0) && (d->game || d->owners.empty() || std::any_of(d->owners.begin(), d->owners.end(), [&](auto& o) { return possible(o, asked); })); }
+        return u.kind != Unlock::BRICKS || u.material.empty() || findMaterial(u.material) >= 0;
+    }
+    // Those that only go on while survival mode is on.
+    bool needsSurvival(const std::string& who) const { auto l = locks.find(who); return l != locks.end() && (l->second.how.kind == Unlock::GEAR || l->second.how.kind == Unlock::BRICKS || l->second.how.kind == Unlock::FOOD || l->second.how.kind == Unlock::SURVIVE); }
     std::string task(const std::string& who) const {
         auto l = locks.find(who); if (l == locks.end()) return "";
         const Unlock& u = l->second.how; const std::string n = std::to_string(u.count); auto material = [&] { const int m = findMaterial(u.material); return m < 0 ? std::string() : gMaterials[size_t(m)].name + " "; };
@@ -713,6 +729,7 @@ struct Survival {
         for (int i = 0; i < RATE_COUNT; i++) if (rates[i] != kRates[i].usual) o << "rate " << kRates[i].id << ' ' << rates[i] << "\n";
         for (auto& b : waiting) if (!b.offer) o << "waiting " << b.def << ' ' << gMaterials[(size_t)b.material].id << ' ' << b.durability << ' ' << b.stand << "\n";
         if (!keep) o << "keep 0\n";
+        if (!openTool) o << "discover 0\n";
         if (gameSaved) o << "saved 1\n";
         for (auto& a : acquired) o << "had " << a.first << ' ' << gMaterials[size_t(a.second)].id << "\n";
         for (auto& e : earned) o << "earned " << e << "\n";
@@ -727,7 +744,7 @@ struct Survival {
     void fromText(const std::string& text) {
         std::istringstream in(text);
         std::vector<int> remap; int version = 1; bool kit = true;
-        usualRates(); enabled = toolsGiven = gameSaved = false; keep = true; carried = 0; lastDug = lastLaid = -1; acquired.clear(); earned.clear(); met.clear(); tally.clear(); meals.clear(); pack.clear(); larder.clear(); healing = 0; windReady = 0; lastDefeat = -10; std::fill(counted.begin(), counted.end(), 0); bag.clear(); waiting.clear(); loose.clear(); dropped.clear(); crumbs.assign(gMaterials.size(), 0); owed = crumbs; cells.assign(gMaterials.size(), 0); known.assign(gMaterials.size(), 0);
+        usualRates(); enabled = toolsGiven = gameSaved = false; keep = openTool = true; carried = 0; lastDug = lastLaid = -1; acquired.clear(); earned.clear(); met.clear(); tally.clear(); meals.clear(); pack.clear(); larder.clear(); healing = 0; windReady = 0; lastDefeat = -10; std::fill(counted.begin(), counted.end(), 0); bag.clear(); waiting.clear(); loose.clear(); dropped.clear(); crumbs.assign(gMaterials.size(), 0); owed = crumbs; cells.assign(gMaterials.size(), 0); known.assign(gMaterials.size(), 0);
         for (int& e : equipped) e = -1;
         for (std::string line; std::getline(in, line);) {
             std::istringstream s(line);
@@ -736,6 +753,7 @@ struct Survival {
             else if (key == "version") s >> version;
             else if (key == "tools") s >> toolsGiven;
             else if (key == "keep") s >> keep;
+            else if (key == "discover") s >> openTool;
             else if (key == "saved") s >> gameSaved;
             else if (key == "had") { std::string id, mat; if (s >> id >> mat) if (const int m = findMaterial(mat); m >= 0 && def(id)) acquired.insert({id, m}); }
             else if (key == "met") { std::string id; if (s >> id) met.insert(id); }

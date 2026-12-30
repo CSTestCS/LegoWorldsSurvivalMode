@@ -93,7 +93,11 @@ static void pace(uint8_t* who) { static int last = 0; static uint8_t* of; const 
 
 // --- Characters that have to be earned -----------------------------------------------------------------------------------------------
 static std::map<int, std::string> g_numbers;                                             // the player's own characters, by their number in the game's list
-static std::string ownOf(uint8_t* who) { uint8_t* kind = call<uint8_t*>(0xA08DC0, who); uint8_t* def = look(kind, 0x348); if (!def) return ""; auto it = g_numbers.find(look<int>(def, 0x20)); return it == g_numbers.end() ? "" : it->second; }
+// The game keeps a character's entry of that list with the character, and with the kind of body they have. The number is 16 bits wide.
+static std::string ownOf(uint8_t* who) {
+    for (int from = 0; from < 2; from++) { const uint8_t* entry = from ? look(look(call<uint8_t*>(0xA08DC0, who), 0x348), 0x10) : look(who, 0x4C0); if (!entry) continue; auto it = g_numbers.find(look<int16_t>(entry, 0x20)); if (it != g_numbers.end()) return it->second; }
+    return "";
+}
 static void numbers() {
     if (!g_numbers.empty()) return;
     std::map<std::string, std::string> all; { std::lock_guard<std::mutex> l(g_lock); all = g_game.names; } uint8_t* names = global(kNames); if (!names) return;
@@ -102,9 +106,9 @@ static void numbers() {
 static void people() {
     uint8_t* folk = global(kPeople); if (!folk) return;
     numbers(); std::set<std::string> met, theirs; std::vector<std::pair<int, bool>> give;
-    std::map<std::string, sm::Locked> locks; std::set<std::string> earned; { std::lock_guard<std::mutex> l(g_lock); locks = g_game.locks; earned = g_game.earned; }
-    for (auto& n : g_numbers) { const int s = stateOf(folk, n.second.c_str()); if (s >= 1) met.insert(n.second); if (s >= 2) theirs.insert(n.second); auto k = locks.find(n.second); if (s < 2 && k != locks.end() && earned.count(n.second) && (s == 1 || !k->second.how.find)) give.push_back({n.first, s == 0}); }
-    for (auto& g : give) { alignas(16) uint8_t nobody[0x20] = {}; if (g.second) call(kFind, folk, g.first, 1, (void*)nobody); memset(nobody, 0, sizeof nobody); const std::string& id = g_numbers[g.first]; if (stateOf(folk, id.c_str()) < 2) call(kUnlock, folk, g.first, 0, (void*)nobody); if (stateOf(folk, id.c_str()) >= 2) { theirs.insert(id); logLine("%s is unlocked", id.c_str()); } }
+    std::map<std::string, sm::Locked> locks; std::set<std::string> earned, seen; { std::lock_guard<std::mutex> l(g_lock); locks = g_game.locks; earned = g_game.earned; seen = g_game.met; }
+    for (auto& n : g_numbers) { const int s = stateOf(folk, n.second.c_str()); if (s >= 1) met.insert(n.second); if (s >= 2) theirs.insert(n.second); auto k = locks.find(n.second); if (s < 2 && k != locks.end() && earned.count(n.second) && (s == 1 || seen.count(n.second) || !k->second.how.find)) give.push_back({n.first, s == 0}); }
+    for (auto& g : give) { alignas(16) uint8_t nobody[0x20] = {}; if (g.second) call(kFind, folk, g.first, 1, (void*)nobody); memset(nobody, 0, sizeof nobody); const std::string& id = g_numbers[g.first]; if (stateOf(folk, id.c_str()) < 2) call(kUnlock, folk, g.first, 1, (void*)nobody); const int now = stateOf(folk, id.c_str()); static std::set<std::string> told; if (now >= 2) theirs.insert(id); if (told.insert(id).second) logLine(now >= 2 ? "%s is unlocked" : "%s should be unlocked, but the game says no (%d)", id.c_str(), now); }
     std::lock_guard<std::mutex> l(g_lock); for (auto& m : met) if (g_game.met.insert(m).second) g_game.dirty = true;
     for (auto& t : theirs) g_game.unlocked.insert(t);
 }
@@ -160,6 +164,16 @@ static void frame(uint8_t* who) {
     static bool packs = true; static std::atomic<bool> works{true}; if (packs && on) { safely("What is in the backpack", [] { pack(); }, &works); packs = works; }
     if (g_locks) safely("The player's characters", [] { people(); }, &g_locks);
 }
+// What the Discovery Tool is aimed at has been judged by the game: 5 is "discover it now", 3 "once its quest is done" and 4 "later", which
+// is what it says of creatures that attack, too. This function only makes the sound for it, and everything else goes by what the tool keeps.
+// It is called from one place, which has the tool in rbx.
+asm(".text\n.globl lwsm_aimedStub\nlwsm_aimedStub:\n mov %rbx, %r9\n jmp lwsm_aimed\n"); extern "C" void lwsm_aimedStub();
+extern "C" __attribute__((used)) void lwsm_aimed(uint8_t* who, int state, uint8_t* sound, uint8_t* tool) {
+    bool free = false; { std::lock_guard<std::mutex> l(g_lock); free = !g_game.enabled && g_game.openTool; } const int said = state; if (free && (state == 3 || state == 4)) { state = 5; memcpy(tool + 0x58, &state, 4); }
+    static std::set<std::tuple<int, int, int>> told; uint8_t* thing = call<uint8_t*>(0x5A4CD0, tool + 0x40); const uint8_t* entry = thing ? look(thing, 0x4C0) : nullptr; const int number = entry ? look<int16_t>(entry, 0x20) : -1;
+    if (told.size() < 60 && told.insert({number, said, state}).second) logLine("the Discovery Tool is aimed at number %d: the game says %d%s", number, said, state != said ? ", but the mod lets it go on" : "");
+    if (sound) call(0xC88B00, sound, state == 5 ? 2 : 0, ((void* (*)(void*))at<void**>(who, 0)[9])(who), 0);
+}
 static void install(bool test) {
     struct Need { uint32_t at; uint8_t start[5]; }; auto fits = [&](std::initializer_list<Need> list, const char* what) { for (auto& u : list) if (!test && !patch::same(g_base + u.at, u.start, 5)) { logLine("%s: the game's code at %x is different, so this is off", what, u.at); return false; } return true; };
     g_food = fits({{kHealth, {0x48, 0x8B, 0x89, 0x20, 0x03}}, {kMost, {0x48, 0x8B, 0x89, 0x20, 0x03}}, {kSetHealth, {0x48, 0x8B, 0x89, 0x20, 0x03}}, {kButtons, {0x48, 0x89, 0x5C, 0x24, 0x08}}}, "food");
@@ -168,6 +182,7 @@ static void install(bool test) {
     g_speed = patch::put(g_base, {{kSpeed, {0x48, 0x8B, 0xC4, 0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA1}, (void*)hkPaced, (void**)&g_paced}}, "speed");
     g_jump = patch::put(g_base, {{0xEAFA50, {0x48, 0x8B, 0xC4, 0x57, 0x48, 0x81, 0xEC, 0x80, 0, 0, 0, 0x48, 0xC7, 0x40, 0x98, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkLeap, (void**)&g_leap}}, "jump");
     g_gifts = fits({{0xD8C080, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0xEA9290, {0x48, 0x89, 0x54, 0x24, 0x10}}, {0xD79710, {0x40, 0x57, 0x48, 0x83, 0xEC}}}, "abilities");
+    static void* was; patch::put(g_base, {{0xC859C0, {0x4D, 0x85, 0xC0, 0x74, 0x35, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0x49, 0x8B, 0xD8}, (void*)lwsm_aimedStub, &was}}, "Discovery Tool");
     g_first = fits({{kNumber, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kFind, {0x48, 0x8B, 0xC4, 0x4C, 0x89}}, {kSay, {0x40, 0x55, 0x56, 0x57, 0x41}}}, "help with the first world");
     g_locks = fits({{kNumber, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kFind, {0x48, 0x8B, 0xC4, 0x4C, 0x89}}, {kUnlock, {0x4C, 0x89, 0x4C, 0x24, 0x20}}}, "unlocking") && patch::put(g_base, {{0xC86F30, {0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57, 0x48, 0x83, 0xEC, 0x40}, (void*)hkEvent, (void**)&g_event}}, "unlocking");
 }

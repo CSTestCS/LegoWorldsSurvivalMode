@@ -5,6 +5,7 @@
 #pragma once
 
 namespace surprise {
+static constexpr uint32_t kLayersOf = 0xD2F1E0;
 static std::atomic<bool> g_on{false};
 static constexpr struct { int piece, locator, layer, slot; } kSpots[] = {{models::HEAD, 3, 13, 0}, {models::TORSO, 9, 16, 1}, {models::LEG_RIGHT, 30, 17, 2}, {models::LEG_LEFT, 31, 17, 2}};
 struct Worn {
@@ -55,6 +56,15 @@ static void dress(uint8_t* who, Someone& s) {
         const uint8_t marks = look<uint8_t>(p, 0xB0); if (hide && !(marks & kHidden)) { p[0xB0] = marks | kHidden; s.hidden.insert(p); }
     });
 }
+// Everything on a character is in a layer, and each layer is on or off. Forge switches on the ones for armor in the characters it makes;
+// this is for those from before that. The kind has it for whoever comes next, the body for who is there already.
+static constexpr uint64_t kArmorLayers = 1ull << 10 | 1ull << 13 | 1ull << 16 | 1ull << 17;  // capes, on the head, the body and the legs
+static void layers(uint8_t* who, const Someone& s) {
+    uint8_t *body = look(who, 0x80), *kind = body ? call<uint8_t*>(0xA08DC0, who) : nullptr; if (!kind) return;
+    uint64_t has = 0; each(body, 0x360, [&](uint8_t* p) { for (auto& w : s.worn) if (p == w->thing) return; const int l = look<int>(p, 0xB4); if (l >= 0 && l < 64) has |= 1ull << l; }); has &= kArmorLayers; if (!has) return;
+    if (const uint64_t usual = look<uint64_t>(kind, 0x320); has & ~usual) { const uint64_t all = usual | has; memcpy(kind + 0x320, &all, 8); }
+    const uint64_t off = has & ~call<uint64_t>(kLayersOf, body); for (int l = 0; l < 64; l++) if (off >> l & 1) { call(0xD20830, body, l, 1); static int told; if (told < 6) { told++; logLine("%s: what they wear in layer %d is shown", s.id.c_str(), l); } }
+}
 static void arm(uint8_t* who, Someone& s) {
     if (s.stand < 0 || s.tries > 5) return;
     uint8_t* type = typeOf(s.type); if (!type || inHand(who) == type || seconds() < s.asked) return;
@@ -69,7 +79,8 @@ static void tick() {
         if (it != g_all.end() && it->second.id != id) continue;                         // someone else in the same place in memory: the old one is let go below
         there.insert(c); Someone& s = g_all[c]; if (s.id.empty()) { s.id = id; s.since = now; }
         if (now - s.since < .5 || !look(c, 0x80)) continue;
-        if (!s.rolled) roll(c, s);
+        if (!s.rolled) { static std::set<std::string> told; if (told.insert(id).second) logLine("one of the player's own characters is nearby: %s", id.c_str()); roll(c, s); }
+        layers(c, s);
         if (!s.worn.empty()) dress(c, s);
         arm(c, s);
     }
@@ -78,6 +89,7 @@ static void tick() {
 static void frame() { static double next; const double now = seconds(); if (!g_on || !player() || now < next) return; next = now + .2; safely("What characters come with", [] { tick(); }, &g_on); }
 static void install(bool test) {
     for (auto& u : cape::kNeeds) if (!test && !patch::same(g_base + u.at, u.start, 5)) { logLine("characters' gear: the game's code at %x is different, so this is off", u.at); return; }
+    const uint8_t start[5] = {0x48, 0x89, 0x5C, 0x24, 0x10}; if (!test && !patch::same(g_base + kLayersOf, start, 5)) { logLine("characters' gear: the game's code at %x is different, so this is off", kLayersOf); return; }
     g_on = true;
 }
 }  // namespace surprise

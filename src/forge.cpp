@@ -1267,6 +1267,9 @@ static bool unlockField() {
     }
     if (u.own()) { ch |= ImGui::Checkbox("They have to be found with the Discovery Tool as well", &u.find); ImGui::SetItemTooltip("With this, trying to unlock them says what is left to do.\nWithout it, they are unlocked as soon as it is done."); }
     if (!g_who.spawns && (!u.own() || u.find)) ImGui::TextDisabled("They don't live in worlds, so nobody can find them.");
+    else if (!g_who.spawns && u.kind == sm::Unlock::DEFEAT) ImGui::TextDisabled("They don't live in worlds, so nobody can defeat them.");
+    static std::vector<sm::ItemDef> known; static double looked = -9; if (ImGui::GetTime() - looked > 1) { looked = ImGui::GetTime(); known = allItems(g_game, g_world.get()); }
+    if (const std::string why = studio::unlockProblem(g_who, g_people, known); !why.empty()) { ImGui::PushTextWrapPos(); ImGui::TextColored({1, .75f, .3f, 1}, "%s", why.c_str()); ImGui::PopTextWrapPos(); }
     return ch;
 }
 // Lists of gear that a character comes with now and then.

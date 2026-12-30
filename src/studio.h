@@ -2,6 +2,7 @@
 // The mannequin uses the game's own proportions: x to the character's left, y up, z out of the chest, 1 unit = kUnit in game.
 #pragma once
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include "body.h"
 #include "content.h"
@@ -425,6 +426,25 @@ inline std::map<std::string, std::vector<std::string>> ownersOf(const std::vecto
     std::map<std::string, std::vector<std::string>> o; for (auto& c : people) for (std::string k : {c.weapon.compare(0, 5, "item:") ? std::string() : c.weapon.substr(5), c.armor[0], c.armor[1], c.armor[2]}) { k = k.substr(0, k.find('|')); if (k.compare(0, 7, "custom_")) continue; auto& v = o[k]; if (std::find(v.begin(), v.end(), "LWSM_" + c.id) == v.end()) v.push_back("LWSM_" + c.id); }
     return o;
 }
+// What is wrong with what a character takes to be unlocked, or nothing.
+inline std::string unlockProblem(const content::NewCharacter& c, const std::vector<content::NewCharacter>& people, const std::vector<sm::ItemDef>& items) {
+    if (c.unlock.kind == sm::Unlock::BRICKS) { const int m = sm::findMaterial(c.unlock.material); return m >= 0 && sm::gMaterials[size_t(m)].biomes.empty() ? "No biome has " + sm::gMaterials[size_t(m)].name + " in its ground. It can only come from buildings and from what the player builds." : ""; }
+    if (c.unlock.kind != sm::Unlock::GEAR && c.unlock.kind != sm::Unlock::FRIEND) return "";
+    const auto owners = ownersOf(people); auto find = [&](const std::string& id) -> const content::NewCharacter* { if (id == c.id) return &c; for (auto& p : people) if (p.id == id) return &p; return nullptr; };
+    // Follows who waits for whom. What characters carry or wear is the player's only once one of them is unlocked, unless it is from the game.
+    std::function<bool(const content::NewCharacter&, std::set<std::string>)> can = [&](const content::NewCharacter& p, std::set<std::string> asked) {
+        if (!asked.insert(p.id).second) return false;
+        if (p.unlock.kind == sm::Unlock::FRIEND) { auto* o = find(p.unlock.what); return o && o->id != p.id && can(*o, asked); }
+        if (p.unlock.kind != sm::Unlock::GEAR) return true;
+        const sm::ItemDef* d = nullptr; for (auto& i : items) if (i.id == p.unlock.what) d = &i; if (!d || d->hidden) return false;
+        auto o = owners.find(d->id); if (d->game || o == owners.end()) return true;
+        return std::any_of(o->second.begin(), o->second.end(), [&](const std::string& w) { auto* q = find(w.substr(5)); return q && can(*q, asked); });
+    };
+    if (can(c, {})) return "";
+    const std::string then = " As it is, finding them is enough."; if (c.unlock.what.empty()) return (c.unlock.kind == sm::Unlock::GEAR ? "Pick the item that unlocks them." : "Pick the character that unlocks them.") + then;
+    if (c.unlock.kind == sm::Unlock::FRIEND) return (find(c.unlock.what) ? "That can't be done: in the end, one of them waits for the other." : "The character it takes no longer exists.") + then;
+    return (std::any_of(items.begin(), items.end(), [&](auto& d) { return d.id == c.unlock.what && !d.hidden; }) ? "That can't be done: the player only gets this item by unlocking them." : "The item it takes no longer exists, or isn't offered.") + then;
+}
 inline void writeGear(const World& w, const fs::path& game, const content::Template& base, const std::vector<sm::ItemDef>& items, Report& rep, const Progress& say) {
     const fs::path dir = modDir(game) / "models"; std::string stamp = stampOf(game, "# 3 ") + " " + base.path; bool fresh = sm::readFile(dir / "gear.stamp") == stamp; std::vector<sm::ItemDef> gear; int n = 0, bad = 0;
     for (auto& d : items) if (d.game) {
@@ -563,8 +583,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
                 const std::string usual = k < 3 ? c.armor[k] : c.weapon.compare(0, 5, "item:") ? "" : c.weapon.substr(5); if (const size_t bar = usual.find('|'); bar != usual.npos) now.usual[k] = usual.substr(bar + 1);
             }
             if (now.any()) chances[id] = now;
-            if (c.unlock.kind == sm::Unlock::GEAR && std::none_of(items.begin(), items.end(), [&](auto& d) { return d.id == c.unlock.what; })) rep.notes.push_back(c.name + " can't be unlocked, because the item it takes no longer exists.");
-            if (c.unlock.kind == sm::Unlock::FRIEND && std::none_of(people.begin(), people.end(), [&](auto& o) { return o.id == c.unlock.what && o.id != c.id; })) rep.notes.push_back(c.name + " can't be unlocked, because the character it takes no longer exists.");
+            if (const std::string why = unlockProblem(c, people, items); !why.empty()) rep.notes.push_back("Unlocking " + c.name + ": " + why);
         }
         sm::writeFile(mod / "unlocks.txt", sm::unlocksToText(locks)); sm::writeFile(mod / "chances.txt", sm::chancesToText(chances));
         std::string foods; for (auto& i : w.catalog.items.all) if (!i.gear() && !i.block.empty()) if (const int much = std::max(sm::foodValue(i.id), sm::foodValue(i.label))) foods += i.id + " " + std::to_string(much) + "\n";

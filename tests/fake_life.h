@@ -63,23 +63,29 @@ static bool whole(const ResList& l) { int n = 0; Res* last = nullptr; for (Res* 
 static bool offers(const Res* r) { return std::find(shown.begin(), shown.end(), r) != shown.end(); }
 
 // Other characters, each with a body, clothes and hands of their own.
-struct Folk { uint8_t c[0x3000] = {}, body[0x400] = {}, bag[0x200] = {}; Part hat{}, legs{}, torso{}; Node n[3]{}; }; static uint8_t folkKind[0x400], folkDef[0x40]; static std::vector<std::unique_ptr<Folk>> crowd;
+struct Folk { uint8_t c[0x3000] = {}, body[0x400] = {}, bag[0x200] = {}; Part hat{}, legs{}, torso{}; Node n[3]{}; }; static uint8_t folkKind[0x400], folkBody[0x40], folkDef[0x40]; static std::vector<std::unique_ptr<Folk>> crowd;
 static void* kindOfAny(uint8_t* c) { return c == who || c == other ? kind : folkKind; }
 static void gather(int n, int number) {  // the list of characters: `other`, the player, and then these
-    memcpy(folkDef + 0x20, &number, 4); void* d = folkDef; memcpy(folkKind + 0x348, &d, 8); void* l; memcpy(&l, kind + 0x100, 8); memcpy(folkKind + 0x100, &l, 8); crowd.clear(); void* next = nullptr;
-    for (int i = 0; i < n; i++) { auto f = std::make_unique<Folk>(); void *b = f->body, *g = f->bag; memcpy(f->c + 0x80, &b, 8); memcpy(f->c + 0x780, &g, 8); memcpy(f->c + 0x138, &next, 8); next = f->c;
+    const int16_t numbers[2] = {int16_t(number), 7}; memcpy(folkDef + 0x20, numbers, 4); void *d = folkDef, *b_ = folkBody; memcpy(folkBody + 0x10, &d, 8); memcpy(folkKind + 0x348, &b_, 8); const uint64_t usual = 1 | 1 << 5 | 1 << 12; memcpy(folkKind + 0x320, &usual, 8); void* l; memcpy(&l, kind + 0x100, 8); memcpy(folkKind + 0x100, &l, 8); crowd.clear(); void* next = nullptr;
+    for (int i = 0; i < n; i++) { auto f = std::make_unique<Folk>(); void *b = f->body, *g = f->bag; memcpy(f->c + 0x80, &b, 8); memcpy(f->c + 0x780, &g, 8); memcpy(f->c + 0x138, &next, 8); if (i % 2) memcpy(f->c + 0x4C0, &d, 8); layersOn[f->body] = usual; next = f->c;
         Part* p[] = {&f->torso, &f->hat, &f->legs}; const int layer[] = {5, 12, 17}, id[] = {2, 4, 6}; for (int k = 0; k < 3; k++) { memcpy(p[k]->b + 0xB4, &layer[k], 4); memcpy(p[k]->b + 0x84, &id[k], 4); f->n[k] = {k < 2 ? &f->n[k + 1] : nullptr, nullptr, p[k]}; } void* first_ = &f->n[0]; memcpy(f->body + 0x360, &first_, 8); crowd.push_back(std::move(f)); }
     memcpy(who + 0x138, &next, 8);
 }
 static std::vector<Hung*> hungOn(Folk& f) { std::vector<Hung*> r; Node* n; memcpy(&n, f.body + 0x360, 8); for (; n; n = n->next) if (n->item != &f.hat && n->item != &f.legs && n->item != &f.torso) r.push_back((Hung*)(Part*)n->item); return r; }
 static int cellAt(void* w, const float* at_) { FINE(w == world && uintptr_t(at_) % 16 == 0); return at_[1] < at3[1] + .2f ? STONE : AIR; }
 
+// The Discovery Tool is aimed at someone, and the game has judged it. The tool is in rbx there, as in the game.
+extern "C" void fake_aim(void* who, int state, void* sound, void* tool, void* code); static uint8_t scanner[0x100]; static int beeps, beep = -1; static bool toldRight = true;
+asm(".text\n.globl fake_aim\nfake_aim:\n push %rbx\n mov %r9, %rbx\n sub $0x20, %rsp\n call *0x50(%rsp)\n add $0x20, %rsp\n pop %rbx\n ret\n");
+static void* voiceOf(void* c) { return (uint8_t*)c + 5; } static void playIt(void* s, int which, void* v, int zero) { toldRight = toldRight && s == scanner + 0x80 && v == who + 5 && !zero; beeps++; beep = which; } static void* aimedAt(void** ref) { return *ref; }
+static int aim(void* at_, int state) { static void* ways[10] = {}; ways[9] = (void*)voiceOf; void *w = ways, *old; memcpy(&old, who, 8); memcpy(who, &w, 8); memcpy(scanner + 0x40, &at_, 8); memcpy(scanner + 0x58, &state, 4); fake_aim(who, state, scanner + 0x80, scanner, image + 0xC859C0); memcpy(who, &old, 8); int now; memcpy(&now, scanner + 0x58, 4); return now; }
 static void buildLife(int (*get)(), void (*set)(int)) {
     getHealth = get; setHealth = set; auto put = [](void* to, const void* p) { memcpy(to, &p, 8); }; auto way = [](uint32_t table, int n, uint32_t code, void* f) { plant(code, {}, {}, f); void* p = image + code; memcpy(image + table + n * 8, &p, 8); };
     slot(0, 1); put(image + 0x29ED498, core); put(image + 0x2A995E8, folkNames); put(image + 0x2A98F48, gifts); put(image + 0x33D0168, image); put(who + 0xA0, moves); speedOf(who);
     way(0x31000, 4, 0x32000, (void*)isPressed); way(0x31100, 0, 0x32020, (void*)isEvent); way(0x31200, 1, 0x32040, (void*)kindOfPart); way(0x31300, 4, 0x32060, (void*)listOf);
     const std::initializer_list<int> all = {0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5D};
     for (auto& f : std::initializer_list<std::pair<uint32_t, void*>>{{0xEAF8D0, (void*)healthOf}, {0xEAFF40, (void*)mostOf}, {0xEBB8F0, (void*)giveHealth}, {0xEB0170, (void*)buttonsOf}, {0xD8C080, (void*)abilityNamed}, {0xEA9290, (void*)giveAbility}, {0xD79710, (void*)takeAbility}, {0x60DBB0, (void*)numberOf}, {0xC884C0, (void*)discover}, {0xC86BE0, (void*)unlockOne}, {0x0FF150, (void*)sayIt}, {0x1229CE0, (void*)insertPart}, {0xA08DC0, (void*)kindOfAny}}) plant(f.first, {}, {}, f.second);
+    plant(0xC859C0, {0x4D, 0x85, 0xC0, 0x74, 0x35, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0x49, 0x8B, 0xD8}, {}, (void*)playIt); plant(0xC88B00, {}, {}, (void*)playIt); plant(0x5A4CD0, {}, {}, (void*)aimedAt);
     plant(0xFEE210, {0x48, 0x8B, 0xC4, 0x57, 0x48, 0x83, 0xEC, 0x70}, {0x48, 0x83, 0xC4, 0x70, 0x5F}, (void*)cellAt);
     plant(0x12B3690, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20}, {0x48, 0x83, 0xC4, 0x20, 0x5F}, (void*)mend);
     plant(0xBF2D10, {0x48, 0x8B, 0xC4, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x81, 0xEC, 0xC0, 0, 0, 0}, {0x48, 0x81, 0xC4, 0xC0, 0, 0, 0, 0x41, 0x5F, 0x41, 0x5E, 0x5F}, (void*)burn);

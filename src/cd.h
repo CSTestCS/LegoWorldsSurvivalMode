@@ -129,6 +129,23 @@ inline size_t tintAt(const Bytes& fields) {
     for (size_t i = 0; i < 4; i++) { const uint32_t v = le(fields, p + i * 4); float f; memcpy(&f, &v, 4); if (!(f >= 0 && f <= 8)) throw Bad("unexpected character file"); } return p;
 }
 inline void setTint(Bytes& fields, const float* c) { const size_t p = tintAt(fields); for (size_t i = 0; i < 3; i++) { uint32_t v; memcpy(&v, &c[i], 4); for (size_t k = 0; k < 4; k++) fields[p + i * 4 + k] = uint8_t(v >> (8 * k)); } }
+// Everything a character has on is in a layer, and the file says which layers are on at first. That is a set of 64 bits among its settings:
+// after the color and the glow come a name, a switch, two points in space, five numbers about the shadow (28 bytes and a color), how solid
+// each of the 64 layers is, and whether the set is used. Points take 12 or 16 bytes.
+inline size_t layersAt(const Bytes& fields) {
+    size_t p = tintAt(fields) + 32; const uint32_t n = le(fields, p); if (n > 512) throw Bad("unexpected character file"); p += 4 + n + 1;
+    size_t found = 0; for (size_t point : {12, 16}) {
+        const size_t at = p + 2 * point + 32; bool ok = at + 256 + 4 + 8 <= fields.size();
+        for (size_t i = 0; ok && i < 64; i++) { const uint32_t v = le(fields, at + i * 4); float f; memcpy(&f, &v, 4); ok = f >= 0 && f <= 1 && (v == 0 || f > .0001f); }
+        if (ok && le(fields, at + 256) <= 1 && (le(fields, at + 260) || le(fields, at + 264))) {
+            if (found) throw Bad("unexpected character file");
+            found = at + 260;
+        }
+    }
+    if (!found) throw Bad("unexpected character file");
+    return found;
+}
+inline void showLayers(Bytes& fields, uint64_t also) { const size_t p = layersAt(fields); for (size_t i = 0; i < 8; i++) fields[p + i] = uint8_t(fields[p + i] | also >> (8 * i)); }
 inline std::string readAnimSet(const Rec& r) { Reader x{r.body}; return x.s(); }
 
 struct Entry { std::string path, name; };        // one line of a .CPJ list

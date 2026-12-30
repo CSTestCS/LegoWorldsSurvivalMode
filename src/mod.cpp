@@ -322,8 +322,8 @@ static void charactersTab() {
         else {
             const std::string task = g_game.task(n.first); auto l = g_game.locks.find(n.first); const auto p = g_game.progress(n.first);
             if (task.empty()) ImGui::TextDisabled("%s", g_game.met.count(n.first) ? "found, but not unlocked yet" : "find them with the Discovery Tool");
-            else if (g_game.earned.count(n.first)) ImGui::TextDisabled("done. Now find them with the Discovery Tool");
-            else { ImGui::PushTextWrapPos(); ImGui::Text("%c%s%s", toupper(uint8_t(task[0])), task.c_str() + 1, l->second.how.find ? ", and find them with the Discovery Tool" : ""); ImGui::PopTextWrapPos(); if (p.second > 1) { char b[60]; snprintf(b, sizeof b, "%lld of %lld", (long long)p.first, (long long)p.second); ImGui::ProgressBar(float(p.first) / float(p.second), {240, 0}, b); } }
+            else if (g_game.earned.count(n.first)) ImGui::TextDisabled("%s", g_game.met.count(n.first) ? "done. They are being unlocked" : "done. Now find them with the Discovery Tool");
+            else { ImGui::PushTextWrapPos(); ImGui::Text("%c%s%s", toupper(uint8_t(task[0])), task.c_str() + 1, l->second.how.find ? ", and find them with the Discovery Tool" : ""); ImGui::PopTextWrapPos(); if (p.second > 1) { char b[60]; snprintf(b, sizeof b, "%lld of %lld", (long long)p.first, (long long)p.second); ImGui::ProgressBar(float(p.first) / float(p.second), {240, 0}, b); } if (!g_game.enabled && g_game.needsSurvival(n.first)) ImGui::TextDisabled("Only counts while survival mode is on"); }
         }
         ImGui::PopID(); ImGui::Separator();
     }
@@ -340,6 +340,8 @@ static void settingsTab() {
         if (!tool.empty() && ImGui::Button("Get the Discovery Tool out")) { logLine("the player asks for the Discovery Tool"); native::find(tool); }
         ImGui::TextDisabled("Its quests only go on once you know both the pig and the chicken. This discovers and unlocks them for you, and the game counts it as if you had. The Discovery Tool goes into your backpack if you don't have it yet, and into your hand."); ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
     }
+    if (ImGui::Checkbox("The Discovery Tool works on everything while survival mode is off", &g_game.openTool)) g_game.dirty = true;
+    ImGui::TextDisabled("Without the mod, the game itself refuses some characters and creatures until a quest is done, and those that attack until they are tranquilized. While survival mode is on, that stays as it is."); ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
     if (saves::g_now == saves::NEW) ImGui::TextUnformatted("This is a new game. What you have here is kept once the game has saved it."); else if (saves::g_now != saves::SINGLE) ImGui::Text("This belongs to saved game %d. The others have their own.", saves::g_now + 1); else ImGui::TextUnformatted("This game version is different, so all saved games share one survival mode.");
     if (ImGui::Button("Start survival over...")) ImGui::OpenPopup("Start over?");
     ImGui::SameLine(); ImGui::TextDisabled("Only for this saved game."); ImGui::PopTextWrapPos();

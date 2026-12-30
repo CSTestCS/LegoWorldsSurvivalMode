@@ -814,6 +814,9 @@ public:
                 l->push_back(cd::make(a, like));
             } catch (std::exception& e) { note(n.name + "'s cape: " + e.what()); }
         }
+        // The layers of what the starting character doesn't wear are off in its file: armor, capes, mostly hats. A hat may leave the hair under it off.
+        // If the setting can't be found here, the in-game mod switches them on.
+        { uint64_t on = 0; for (auto& r : *d.list("Attachment")) if (const int l = cd::readAttachment(r).layer; l >= 0 && l < 64) on |= 1ull << l; if (on >> 13 & 1) on &= ~(1ull << 12); try { if (on) cd::showLayers(d.fields, on); } catch (std::exception&) {} }
         if (const Character* mv = c_.find(n.moves); mv && mv != base) if (auto* m = definition(*mv)) if (auto* from = m->list("Animation Sets"); from && !from->empty()) {
             auto* to = d.list("Animation Sets"); to->clear();
             for (auto& r : *from) { cd::Rec q{"Character Anim Set Reference", {}}; cd::Reader x{r.body}; std::string s = x.s(); cd::put(q.body, 0); cd::putS(q.body, s); q.body.push_back(x.c()); q.body.push_back(x.c()); to->push_back(q); }
