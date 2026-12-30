@@ -51,7 +51,7 @@ struct ItemDef {
     bool custom = false;
     bool uses = false;     // it wears with every use: guns, bows and things that don't hit anything. The rest wears when it hits or digs
     bool game = false;     // one of the game's own weapons or tools, read from its files by Forge
-    bool hidden = false;   // still works when owned, but isn't offered
+    bool hidden = false;   // still works when owned, but isn't offered. Of the game's things: only characters have it as gear, made of a material
     int dig = 0;           // % more bricks when ground is broken with it by hand
     std::string source;    // the game's own name for it
     std::string model;     // custom items that look like something from the game: "part:<key>" or "item:<name>"
@@ -165,6 +165,7 @@ inline std::string itemToText(const ItemDef& d) {
       << d.pos[2] << "\nrotation=" << d.rot[0] << ' ' << d.rot[1] << ' ' << d.rot[2] << "\nscale=" << d.scale << "\n";
     if (d.dig) o << "dig=" << d.dig << "\n";
     if (d.game && d.uses) o << "wears=use\n";
+    if (d.game && d.hidden) o << "only=characters\n";
     if (!d.model.empty()) o << "model=" << d.model << "\n";
     if (d.slot < WEAPON) o << "bends=" << d.bends << "\n";
     if (!d.like.empty()) o << "like=" << d.like << "\n";
@@ -193,6 +194,7 @@ inline ItemDef itemFromText(const std::string& id, const std::string& text) {
         else if (k == "scale") s >> d.scale;
         else if (k == "dig") { s >> d.dig; d.dig = std::clamp(d.dig, 0, 500); }
         else if (k == "wears") d.uses = v == "use";
+        else if (k == "only") d.hidden = v == "characters";
         else if (k == "model") d.model = v;
         else if (k == "like") d.like = v;
         else if (k == "source") d.source = v;
@@ -233,7 +235,7 @@ inline void addGear(std::vector<ItemDef>& defs, const std::vector<ItemDef>& gear
 // The weapon earlier versions of the mod gave every new player.
 inline std::string starterWeapon(const std::vector<ItemDef>& defs) {
     const ItemDef* best = nullptr; auto rank = [](const ItemDef& d) { std::string n = d.id; return d.price + (n.find("sword") == n.npos ? 1000000 : 0) + (d.dig ? 2000000 : 0) + (n.find("light") != n.npos || n.find("laser") != n.npos ? 500000 : 0); };
-    for (auto& d : defs) if (d.game && (!best || rank(d) < rank(*best))) best = &d;
+    for (auto& d : defs) if (d.game && !d.hidden && (!best || rank(d) < rank(*best))) best = &d;
     return best ? best->id : "sword";
 }
 

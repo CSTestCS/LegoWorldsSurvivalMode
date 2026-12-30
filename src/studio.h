@@ -389,7 +389,7 @@ inline std::vector<content::NewPart> loadParts(const fs::path& game) { std::vect
 inline std::vector<biome::NewBiome> loadBiomes(const fs::path& game) { std::vector<biome::NewBiome> v; const fs::path d = modDir(game) / "biomes"; for (auto& id : idsIn(d)) v.push_back(biome::fromText(id, sm::readFile(d / (id + ".txt")), sm::readFile(d / (id + ".land")), sm::readFile(d / (id + ".theme")))); return v; }
 inline fs::path gearDir(const fs::path& game) { return modDir(game) / "gear"; }
 inline std::vector<sm::ItemDef> loadGear(const fs::path& game, const World& w) {  // with the numbers the player changed
-    auto v = w.gear; for (auto& d : v) { std::string t = sm::readFile(gearDir(game) / (d.id + ".txt")); if (t.empty()) continue; sm::ItemDef m = sm::gearDef(d.id, t); d.power = m.power; d.durability = m.durability; d.price = m.price; d.materialTint = m.materialTint; d.dig = m.dig; }
+    auto v = w.gear; for (auto& d : v) { if (d.hidden) continue; std::string t = sm::readFile(gearDir(game) / (d.id + ".txt")); if (t.empty()) continue; sm::ItemDef m = sm::gearDef(d.id, t); d.power = m.power; d.durability = m.durability; d.price = m.price; d.materialTint = m.materialTint; d.dig = m.dig; }
     return v;
 }
 inline std::vector<sm::ItemDef> allItems(const fs::path& game, const World* w) { auto v = sm::builtinItems(); if (w) sm::addGear(v, loadGear(game, *w)); for (auto& d : sm::loadItems(modDir(game) / "items")) v.push_back(d); return v; }
@@ -499,6 +499,10 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
     auto people = loadCharacters(game); std::stable_partition(people.begin(), people.end(), [](auto& c) { return c.id == "survivor"; });
 
     say("Looking for changes"); const content::Template base = content::findTemplate(w.files); auto items = allItems(game, &w);
+    // Of the game's things that aren't gear for the player, only those that are used.
+    std::set<std::string> lent, needed; for (auto& c : people) { for (auto& i : c.maybe[sm::WEAPON]) lent.insert(i); if (!c.weapon.compare(0, 5, "item:")) needed.insert(c.weapon.substr(5, c.weapon.find('|') - 5)); } needed.insert(lent.begin(), lent.end());
+    for (auto& d : items) if (d.custom) for (auto& g : items) if (g.hidden && g.game && (d.like == g.source || d.model == "item:" + g.source)) { needed.insert(g.id); }
+    items.erase(std::remove_if(items.begin(), items.end(), [&](auto& d) { return d.game && d.hidden && !needed.count(d.id); }), items.end());
     finished::Shelf shelf(mod, "1 " + app + "\n" + w.stamp, everything); std::map<std::string, std::string> prints; std::set<std::string> troubled;  // troubled: items with a model that can't be used
     // Everything about an item that shows. Its name and numbers don't.
     auto printOf = [&](const sm::ItemDef& d) -> const std::string& {
@@ -604,6 +608,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
         for (auto& d : items) if (d.game || shaped.count(d.id)) {  // the building tools too: they can be dropped
             const content::GameItem* like = nullptr; if (d.slot <= sm::WEAPON) for (const std::string& k : {d.game ? d.source : d.like, d.model.compare(0, 5, "item:") ? std::string() : d.model.substr(5)}) if (!like) like = find(k); if (!like) like = fresh.usual;
             gsc::Mesh low; if (!like || !lowFromFile(sm::readFile(mod / "models" / (d.id + ".low")), low)) { skipped++; continue; }
+            if (d.game && d.hidden && !lent.count(d.id)) { likes[d.id] = like; continue; }  // one that is always the same doesn't need a place
             std::string& type = used[like]; if (type.empty()) { type = like->id; if (!w.catalog.items.collectable(*like)) { char t[24]; snprintf(t, sizeof t, "LWSM_like_%03d", int(fresh.patterns.size()) + 1); type = t; fresh.patterns.push_back({type, like}); standins += "pattern " + type + "\n"; } }
             standins += "like " + d.id + " " + type + "\n"; likes[d.id] = like; if (!fresh.usual) fresh.usual = like;
             if (last < sm::kCopies - 500) { const int n = number(); const std::string file = "LWSM\\M" + std::to_string(n); fresh.models.push_back({file, n, low}); standins += "model " + std::to_string(n) + " " + file + " " + d.id + "\n"; }

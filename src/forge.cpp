@@ -643,7 +643,7 @@ static void installTab() {
         const char* text[] = {"Survival Mode is not installed.", "Survival Mode is installed.", "An older Survival Mode is installed.", "Another mod is already using d3d11.dll here (ReShade, for example). Remove it first; both can't run together."};
         ImGui::TextColored(g_state == INSTALLED ? ImVec4(.4f, .9f, .4f, 1) : ImVec4(1, .75f, .3f, 1), "%s", text[g_state]);
         gameStatus();
-        if (g_world && !busy()) ImGui::TextDisabled("%zu characters, %zu weapons and tools, %d materials and %zu %s read. %s", g_world->catalog.chars.size(), g_world->gear.size(), sm::materialCount(), sm::gBiomes.size(), sm::gBiomes.size() == 1 ? "biome" : "biomes", g_realBody ? "Previews use the game's own character model." : "Previews use a simple figure.");
+        if (g_world && !busy()) ImGui::TextDisabled("%zu characters, %zu weapons and tools, %d materials and %zu %s read. %s", g_world->catalog.chars.size(), size_t(std::count_if(g_world->gear.begin(), g_world->gear.end(), [](auto& d) { return !d.hidden; })), sm::materialCount(), sm::gBiomes.size(), sm::gBiomes.size() == 1 ? "biome" : "biomes", g_realBody ? "Previews use the game's own character model." : "Previews use a simple figure.");
         if (!g_worldError.empty()) { ImGui::PushTextWrapPos(); ImGui::TextColored({1, .5f, .4f, 1}, "%s", g_worldError.c_str()); ImGui::PopTextWrapPos(); }
         ImGui::Spacing(); ImGui::BeginDisabled(busy());
         ImGui::BeginDisabled(g_state == FOREIGN);
@@ -936,6 +936,15 @@ static void wearLeft(Dressed& to, const content::Catalog& cat, const std::string
     Dress& was = to.dress[pool]; if (was.tex) { int n = 0; for (auto& d : to.dress) n += d.second.tex == was.tex; if (n < 2) was.tex->Release(); }
     auto from = t.dress.find(pool); if (from == t.dress.end()) from = t.dress.find(content::listOf(pool)); was = {}; if (from != t.dress.end()) { was = from->second; if (was.tex) was.tex->AddRef(); } t.clear();
 }
+// The thing of the game's that a character holds: the one that was picked, or what the character has whose things they carry.
+static std::string heldBy(const content::Catalog& cat, const std::string& weapon) {
+    if (!weapon.compare(0, 5, "game:")) return weapon.substr(5);
+    if (const content::Character* w = cat.find(weapon)) for (auto& l : content::lines(w->items)) { auto v = content::words(l); if (v.size() > 1 && content::same(v[0], "default_item")) return v[1]; }
+    return "";
+}
+static const sm::ItemDef* gearHeld(const std::string& weapon) {  // and as something that can be made of any material
+    const std::string held = weapon.substr(0, weapon.find('|')), i = heldBy(g_world->catalog, held); for (auto& d : g_world->gear) if (held == "item:" + d.id || (!i.empty() && content::same(i, d.source))) return &d; return nullptr;
+}
 static void dressUp(Dressed& to, const content::NewCharacter& who) {
     to.clear(); if (!g_world) return;
     const content::Catalog& cat = g_world->catalog; auto tryTo = [&](const std::string& what, auto&& f) { try { f(); } catch (std::exception& e) { to.missing.push_back(what + ": " + e.what()); } };
@@ -946,7 +955,7 @@ static void dressUp(Dressed& to, const content::NewCharacter& who) {
     tryTo("Weapon", [&] {
         if (!who.weapon.compare(0, 5, "item:")) { std::string k = who.weapon.substr(5); size_t bar = k.find('|'); wearItem(to, sm::WEAPON, k.substr(0, bar), std::max(0, sm::findMaterial(bar == k.npos ? "Stone" : k.substr(bar + 1)))); }
         else if (!who.weapon.compare(0, 5, "game:")) holdItem(to, who.weapon.substr(5));
-        else if (const content::Character* w = cat.find(who.weapon)) for (auto& l : content::lines(w->items)) { auto v = content::words(l); if (v.size() > 1 && content::same(v[0], "default_item")) { holdItem(to, v[1]); break; } }
+        else if (const std::string i = heldBy(cat, who.weapon); !i.empty()) holdItem(to, i);
     });
     for (int k = 0; k < sm::WEAPON; k++) if (const std::string& a = who.armor[k]; !a.empty()) tryTo(kArmorNames[k], [&] { size_t bar = a.find('|'); wearItem(to, k, a.substr(0, bar), std::max(0, sm::findMaterial(bar == a.npos ? "Stone" : a.substr(bar + 1)))); });
 }
@@ -1066,7 +1075,7 @@ static void itemsTab() {
         static std::vector<sm::ItemDef> gear; static const void* of; static bool saved; if (of != g_world.get() || saved != g_gear.unsaved) { of = g_world.get(); saved = g_gear.unsaved; gear = loadGear(g_game, *g_world); }
         ImGui::SeparatorText("From the game"); static char want[40]; ImGui::SetNextItemWidth(-1); ImGui::InputTextWithHint("##gear", "Search weapons and tools", want, sizeof want);
         for (int tools = 0; tools < 2; tools++) {
-            std::vector<const sm::ItemDef*> v; for (auto& d : gear) { auto* i = g_world->catalog.items.find(d.source); if ((i && i->kind == content::GameItem::TOOL) == bool(tools) && lower(d.name).find(lower(want)) != std::string::npos) v.push_back(&d); }
+            std::vector<const sm::ItemDef*> v; for (auto& d : gear) { auto* i = g_world->catalog.items.find(d.source); if (!d.hidden && (i && i->kind == content::GameItem::TOOL) == bool(tools) && lower(d.name).find(lower(want)) != std::string::npos) v.push_back(&d); }
             if (v.empty() || !ImGui::TreeNodeEx(tools ? "tools" : "weapons", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth, "%s (%zu)", tools ? "Tools" : "Weapons", v.size())) continue;
             const sm::ItemDef* open = nullptr; ImGuiListClipper clip; clip.Begin(int(v.size())); while (clip.Step()) for (int i = clip.DisplayStart; i < clip.DisplayEnd; i++) if (ImGui::Selectable((v[size_t(i)]->name + "##" + v[size_t(i)]->id).c_str(), g_gear.id == v[size_t(i)]->id)) open = v[size_t(i)];
             if (open) startGear(*open);
@@ -1242,7 +1251,7 @@ static void randomize() {
         content::Choice c; c.key = o[any(o.size())].key; if (!c.key.compare(0, 5, "item:")) { choose(pool, c.key); continue; } if (c.key.compare(0, 5, "lwsm:") && pool != "FaceTex" && pool != "Head Front" && rand() % 4 == 0) { c.recolor = true; ImGui::ColorConvertHSVtoRGB(float(rand() % 100) / 100, .3f + float(rand() % 70) / 100, .35f + float(rand() % 65) / 100, c.color[0], c.color[1], c.color[2]); } g_who.parts[pool] = c;
         if (limbs::paired(pool) && rand() % 100 < 12) if (const std::string other = content::leftOf(pool); !optionsFor(other).empty()) { auto& l = optionsFor(other); c = {}; c.key = l[any(l.size())].key; g_who.parts[other] = c; }
     }
-    g_who.moves = g_world->catalog.chars[any(g_world->catalog.chars.size())].id; auto w = weapons(); w.erase(std::remove_if(w.begin(), w.end(), [](const Option& o) { return content::ends(o.name, "(item)"); }), w.end()); g_who.weapon = w[any(w.size())].key; if (!g_who.weapon.compare(0, 5, "item:")) g_who.weapon += "|" + madeOf(rand() % sm::materialCount()).id;
+    g_who.moves = g_world->catalog.chars[any(g_world->catalog.chars.size())].id; auto w = weapons(); w.erase(std::remove_if(w.begin(), w.end(), [](const Option& o) { return content::ends(o.name, "(item)"); }), w.end()); g_who.weapon = w[any(w.size())].key; if (const sm::ItemDef* g = gearHeld(g_who.weapon)) g_who.weapon = "item:" + g->id; if (!g_who.weapon.compare(0, 5, "item:")) g_who.weapon += "|" + madeOf(rand() % sm::materialCount()).id;
 }
 // What the player has to do before the character is theirs.
 static bool unlockField() {
@@ -1257,7 +1266,7 @@ static bool unlockField() {
         case sm::Unlock::SURVIVE: count("Minutes", 5); break;
         case sm::Unlock::BRICKS: ImGui::SetNextItemWidth(half); material("##of"); ImGui::SameLine(0, 8); ImGui::SetNextItemWidth(half); count("Bricks", 100); break;
         case sm::Unlock::GEAR: {
-            static std::vector<sm::ItemDef> all; static double at = -9; if (ImGui::GetTime() - at > 1) { at = ImGui::GetTime(); all = allItems(g_game, g_world.get()); all.erase(std::remove_if(all.begin(), all.end(), [](auto& d) { return d.slot > sm::WEAPON; }), all.end()); std::stable_partition(all.begin(), all.end(), [](auto& d) { return d.custom; }); }
+            static std::vector<sm::ItemDef> all; static double at = -9; if (ImGui::GetTime() - at > 1) { at = ImGui::GetTime(); all = allItems(g_game, g_world.get()); all.erase(std::remove_if(all.begin(), all.end(), [](auto& d) { return d.slot > sm::WEAPON || d.hidden; }), all.end()); std::stable_partition(all.begin(), all.end(), [](auto& d) { return d.custom; }); }
             std::string shown = u.what.empty() ? "Pick an item" : "Missing"; for (auto& d : all) if (d.id == u.what) shown = d.name; size_t i; ImGui::SetNextItemWidth(half);
             if (pick("##item", shown, all.size(), [&](size_t k) { return all[k].name + (all[k].custom ? "  (yours)" : ""); }, i)) { u.what = all[i].id; ch = true; } ImGui::SameLine(0, 8); ImGui::SetNextItemWidth(half); material("Item"); break;
         }
@@ -1370,14 +1379,13 @@ static void peopleTab() {
     if (pick("Sounds like", label(g_who.voice), cat.chars.size(), [&](size_t k) { return cat.chars[k].label; }, i)) { g_who.voice = cat.chars[i].id; ch = true; }
     {
         static std::vector<Option> w; static double at = -9; if (ImGui::GetTime() - at > 1) { w = weapons(); at = ImGui::GetTime(); }
-        size_t bar = g_who.weapon.find('|'); std::string held = g_who.weapon.substr(0, bar), shown = "Nothing"; bool mine = !held.compare(0, 5, "item:"); const sm::ItemDef* gear = nullptr;  // one of the game's own that is, or can be, made of a material
-        for (auto& d : g_world->gear) if ((mine && held == "item:" + d.id) || held == "game:" + d.source) gear = &d;
-        for (auto& x : w) if (x.key == held || (gear && x.key == "game:" + gear->source)) shown = x.name;
+        size_t bar = g_who.weapon.find('|'); std::string held = g_who.weapon.substr(0, bar), shown = "Nothing"; bool mine = !held.compare(0, 5, "item:"); const sm::ItemDef* gear = gearHeld(g_who.weapon);  // one of the game's own that is, or can be, made of a material
+        for (auto& x : w) if (x.key == held || (mine && gear && x.key == "game:" + gear->source)) shown = x.name;
         if (pick("Weapon", shown, w.size(), [&](size_t k) { return w[k].name; }, i)) { g_who.weapon = w[i].key + (w[i].key.compare(0, 5, "item:") ? "" : "|Stone"); look = true; }
         else if (mine || gear) {
             int m = mine && bar != std::string::npos ? sm::findMaterial(g_who.weapon.substr(bar + 1)) : -1; size_t first = gear ? 1 : 0;
-            if (pick("Made of", m >= 0 ? madeOf(m).name : gear && !mine ? "As it is in the game" : "Stone", sm::gMaterials.size() + first, [&](size_t k) { return k < first ? std::string("As it is in the game") : madeOf(int(k - first)).name; }, i)) { g_who.weapon = i < first ? "game:" + gear->source : (gear ? "item:" + gear->id : held) + "|" + madeOf(int(i - first)).id; look = true; }
-        }
+            ImGui::PushID("held"); if (pick("Made of", m >= 0 ? madeOf(m).name : gear && !mine ? "As it is in the game" : "Stone", sm::gMaterials.size() + first, [&](size_t k) { return k < first ? std::string("As it is in the game") : madeOf(int(k - first)).name; }, i)) { g_who.weapon = i < first ? "game:" + gear->source : (gear ? "item:" + gear->id : held) + "|" + madeOf(int(i - first)).id; look = true; } ImGui::PopID();
+        } else if (!held.empty() && ImGui::BeginCombo("Made of", "As it is in the game")) { ImGui::TextDisabled("The game's files have no model for this, so it can't be remade."); ImGui::EndCombo(); }
     }
     for (int k = 0; k < sm::WEAPON; k++) {
         std::string& a = g_who.armor[k]; std::vector<const sm::ItemDef*> v; for (auto& d : g_items) if (d.slot == k) v.push_back(&d);
