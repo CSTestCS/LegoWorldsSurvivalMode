@@ -202,7 +202,7 @@ namespace studio {
 struct World {
     content::Files files; content::Catalog catalog; std::vector<sm::Material> materials = sm::defaultMaterials(); std::vector<std::string> biomes;
     std::map<std::string, int> materialPictures;                // file -> material, for the icons in the paint and build menus
-    std::vector<body::Piece> body; std::vector<body::Limb> limbs; Bones rig; std::vector<std::string> notes;
+    std::vector<body::Piece> body; std::vector<body::Limb> limbs; FaceMap face; Bones rig; std::vector<std::string> notes;  // face: how the game lays a face on a head
     std::map<std::string, Mesh> bones;                          // the skeleton shapes of the body, per part
     std::unique_ptr<content::ModelFinder> finder;
     std::vector<std::pair<std::string, int>> cells;             // what the game calls every kind of brick, and the material it is
@@ -332,7 +332,7 @@ inline content::Seam seamOf(const std::vector<body::Piece>& pieces) {
 inline void readBody(World& w) {
     std::string why = "it isn't in the game files";
     for (auto& f : w.files.names) if (content::ends(f, "\\SUPER_MINIFIG_DX11.GHG")) try {
-        content::Bytes b = w.files.read(f); body::Body all = body::read(b); w.rig = bonesOf(all); w.body = std::move(all.pieces); w.limbs = std::move(all.limbs); w.catalog.seam = seamOf(w.body); if (!w.rig.ok()) w.notes.push_back("Armor won't bend with the body, because the bones of the game's character model are laid out in an unknown way.");
+        content::Bytes b = w.files.read(f); body::Body all = body::read(b); w.rig = bonesOf(all); w.body = std::move(all.pieces); w.limbs = std::move(all.limbs); if (!w.limbs.empty()) for (auto& l : facesOf(w.files, w.face)) w.limbs.push_back(std::move(l)); w.catalog.seam = seamOf(w.body); if (!w.rig.ok()) w.notes.push_back("Armor won't bend with the body, because the bones of the game's character model are laid out in an unknown way.");
         static const std::pair<const char*, const char*> bones[] = {{"BODY", "Body Front"}, {"LEFTARM", "Left Arm"}, {"RIGHTARM", "Right Arm"}, {"LEFTHAND", "Left Hand"}, {"RIGHTHAND", "Right Hand"}, {"HIPS", "Hips"}, {"LEFTLEG", "Left Leg"}, {"RIGHTLEG", "Right Leg"}};
         try {
             shape::File s(b); for (auto& o : s.objects()) for (auto& k : bones) if (content::upper(o) == std::string(k.first) + "_SKELETON_MESH" && !w.bones.count(k.second)) {
@@ -556,8 +556,9 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
         } else if (c && c->recolor) { b.picture.w = b.picture.h = 8; for (int i = 0; i < 256; i++) b.picture.px.push_back(i % 4 == 3 ? 255 : uint8_t(std::clamp(c->color[i % 4], 0.f, 1.f) * 255 + .5f)); }
         const content::Spot* s = content::spotFor(p.pool); if (s) { Mat at = placeAt(fitFor(p.pool).anchor, p.pos, p.rot, p.scale); if (c) at = mul(at, adjusted(*c, pivotOf(p.pool, s->locator))); b.mesh = toGame(own.mesh, at, locator(s->locator)); const Vec anchor = fitFor(p.pool).anchor; b.capes = clothOf(w, p.extras, anchor, c ? adjusted(*c, pivotOf(p.pool, s->locator)) : scaleBy(1), -1); if (!b.capes.empty()) b.whole = toGame(partShape(&w, mod / "parts", p).mesh, at, locator(s->locator)); }
         if (p.model) {
-            const auto mine = limbsFrom(p, own.mesh, c, left); const std::string f = (c ? wornId(p.id, *c, left) : p.id) + ".limb", bytes = limbs::toFile(limbModel(mine, w.limbs, w.rig.skeleton, turnedRound)); save(f, bytes); b.files.push_back({f, bytes.size()});
+            const auto mine = limbsFrom(p, own.mesh, c, left); const std::string f = (c ? wornId(p.id, *c, left) : p.id) + ".limb", bytes = limbs::toFile(limbModel(mine, w.limbs, w.rig.skeleton, turnedRound, faceFor(p, c, w.face))); save(f, bytes); b.files.push_back({f, bytes.size()});
             for (auto& x : mine) b.limbs.push_back({x.first, x.second.empty() ? gsc::Mesh() : toGame(x.second, scaleBy(1), {})});
+            if (p.head()) b.limbs.push_back({limbs::LIMBS, toGame(faceOn(mine[0].second, faceFor(p, c, w.face)), scaleBy(1), {})});  // and the face on it, for the icons
         }
         if (!flat) b.skin = content::skinOf(b.picture);
         return b;

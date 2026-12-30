@@ -140,7 +140,7 @@ struct Editor {
     uint64_t shapeHash = 0; std::string waiting;                 // a model of the game's that can't be read yet
     std::vector<std::unique_ptr<Addition>> more;                 // def.extras has where they go and what they are made of
     int material = 0; bool unsaved = false;
-    bool limb() const { return !pool.empty() && print.model; }                        // a body, arms, hands, hips or legs with a shape of their own
+    bool limb() const { return !pool.empty() && print.model; }                        // a head, a body, arms, hands, hips or legs with a shape of their own
     bool flat() const { return !pool.empty() && !content::spotFor(pool) && !limb(); }  // a picture printed on the body
     Fit fit() const { return pool.empty() ? fitFor(def.slot) : fitFor(pool); }
 } g_gear, g_part;
@@ -209,7 +209,7 @@ static void fitModel() {
 }
 static bool useModel(const std::string& bytes, bool fit) {
     Mesh m; std::string err; if (!loadFbx(bytes, m, err)) { say(err, true); return false; }
-    setShape(*g_edit, m); g_edit->fbx = bytes; g_edit->def.model.clear(); g_edit->waiting.clear(); if (fit) { g_edit->print.both = g_edit->limb() && limbs::paired(g_edit->pool) && looksPaired(m); fitModel(); }
+    setShape(*g_edit, m); g_edit->fbx = bytes; g_edit->def.model.clear(); g_edit->waiting.clear(); if (fit) { g_edit->print.both = g_edit->limb() && limbs::paired(g_edit->pool) && looksPaired(m); fitModel(); if (g_edit->print.head() || g_edit->pool == "Head Front") g_edit->print.face = g_edit->png.empty(); }
     return true;
 }
 static bool useTexture(const std::string& bytes, bool back = false) {
@@ -276,7 +276,7 @@ static void importFile(const path& p) {
     if (bytes.empty()) {}
     else if (ext == ".fbx" && g_edit->flat()) say("This kind of part is a picture. Import a .png, or pick a 3D kind of part first.", true);
     else if (ext == ".fbx") { if (useModel(bytes, true)) { g_edit->unsaved = true; say("Model imported. Use Position, Rotation and Size to line it up."); } }
-    else if (ext == ".png") { if (useTexture(bytes)) { g_edit->unsaved = true; say("Texture imported."); } }
+    else if (ext == ".png") { if (useTexture(bytes)) { g_edit->unsaved = true; const bool head = g_edit->limb() && g_edit->pool == "Head Front" && g_edit->print.face; if (head) g_edit->print.face = false; say(head ? "Texture imported. If the head has no face in this picture, turn on \"The character's face goes on it\"." : "Texture imported."); } }
     else say("Only .fbx models and .png textures can be imported.", true);
 }
 
@@ -703,9 +703,10 @@ static void view(const std::vector<Drawn>& things, const std::vector<std::string
 }
 // The mannequin, with pictures and colors swapped in per body part.
 struct Dress { ID3D11ShaderResourceView* tex = nullptr; bool colored = false; float color[3] = {1, 1, 1}; bool hidden = false; };
-static std::vector<Drawn> bodyDrawn(const std::map<std::string, Dress>& dress) {
+static std::vector<Drawn> bodyDrawn(const std::map<std::string, Dress>& dress, bool ownHead = false) {  // ownHead: the head is the player's, and the face is on that
     std::vector<Drawn> v; bool face = dress.count("FaceTex");
     for (auto& b : g_body) {
+        if (ownHead && (b.pool == "FaceTex" || b.pool == "DefaultFace")) continue;
         if (b.pool == (face ? "DefaultFace" : "FaceTex")) continue;
         if (auto h = dress.find(b.pool); h != dress.end() && h->second.hidden) continue;
         Drawn d{&b.mesh, scaleBy(1), {b.color[0], b.color[1], b.color[2]}, nullptr, .25f, -1}; d.soft = &b.soft; d.bone = "Head"; d.print = b.pool != "FaceTex"; if (!d.print) { d.face = true; std::fill_n(d.color, 3, 1.f); } auto it = dress.find(b.pool);
@@ -818,7 +819,7 @@ static bool deleteButton(const char* what, const std::string& name, const char* 
 static void removeFiles(const path& dir, const std::string& id) { std::error_code ec; for (const char* e : {".txt", ".fbx", ".png", ".back.png"}) sm::fs::remove(dir / (id + e), ec); removeExtras(dir, id); }
 static const char* saveLabel(const std::string& id, bool unsaved) { return id.empty() ? "Add to game" : unsaved ? "Save changes" : "Saved"; }
 
-static const struct { const char *pool, *name; bool model = false; } kPartKinds[] = {{"Hat", "Hat"}, {"Hair", "Hair"}, {"Torso_Attachment", "Back item"}, {"Cape", "Cape"}, {"SkinnedBeard", "Beard or neck"}, {"FaceTex", "Face"}, {"Body Front", "Body", true}, {"Right Arm", "Arms", true}, {"Right Hand", "Hands", true}, {"Hips", "Hips", true}, {"Right Leg", "Legs", true}, {"Body Front", "Torso print"}, {"Right Arm", "Arm print"}, {"Hips", "Hip print"}, {"Right Leg", "Leg print"}};
+static const struct { const char *pool, *name; bool model = false; } kPartKinds[] = {{"Hat", "Hat"}, {"Hair", "Hair"}, {"Torso_Attachment", "Back item"}, {"Cape", "Cape"}, {"SkinnedBeard", "Beard or neck"}, {"FaceTex", "Face"}, {"Head Front", "Head", true}, {"Body Front", "Body", true}, {"Right Arm", "Arms", true}, {"Right Hand", "Hands", true}, {"Hips", "Hips", true}, {"Right Leg", "Legs", true}, {"Body Front", "Torso print"}, {"Right Arm", "Arm print"}, {"Hips", "Hip print"}, {"Right Leg", "Leg print"}};
 static const char* kindName(const std::string& pool, bool model = false) { for (auto& k : kPartKinds) if (pool == k.pool && k.model == model) return k.name; return pool.c_str(); }
 // A dropdown with a search box, for the game's very long lists.
 static bool pick(const char* label, const std::string& shown, size_t n, const std::function<std::string(size_t)>& name, size_t& out) {
@@ -846,11 +847,16 @@ static tex::Image partPicture(const content::Part& p, const std::string& shortPa
 }
 
 // limb: bones in place of a part of the body. part: which of limbs::Limb it is, for the player's own
-struct Look { std::vector<int> made; GpuMesh mesh; Drawn drawn; ID3D11ShaderResourceView* tex = nullptr; bool item = false, limb = false; int part = -1; sm::ItemDef def; Mesh shape; uint64_t hash = 0; };
+struct Look { std::vector<int> made; GpuMesh mesh; Drawn drawn; ID3D11ShaderResourceView* tex = nullptr; bool item = false, limb = false; int part = -1; sm::ItemDef def; Mesh shape; uint64_t hash = 0; Mesh shell; GpuMesh shellMesh; uint64_t shellHash = 0; };  // shell: what the face is on, for a head
 struct Dressed {
     std::vector<std::unique_ptr<Look>> looks; std::map<std::string, Dress> dress; std::vector<std::string> missing;
-    void clear() { missing.clear(); for (auto& l : looks) { drop(l->mesh.vb); drop(l->tex); } looks.clear(); std::set<void*> gone; for (auto& d : dress) if (d.second.tex && gone.insert(d.second.tex).second) d.second.tex->Release(); dress.clear(); }
-    std::vector<Drawn> drawn() const { auto v = bodyDrawn(dress); for (auto& l : looks) add(v, *l); return v; }
+    void clear() { missing.clear(); for (auto& l : looks) { drop(l->mesh.vb); drop(l->shellMesh.vb); drop(l->tex); } looks.clear(); std::set<void*> gone; for (auto& d : dress) if (d.second.tex && gone.insert(d.second.tex).second) d.second.tex->Release(); dress.clear(); }
+    const Look* head() const { for (auto& l : looks) if (l->part == limbs::HEAD) return l.get(); return nullptr; }
+    std::vector<Drawn> drawn() const { const Look* h = head(); auto v = bodyDrawn(dress, h); for (auto& l : looks) add(v, *l); if (h) addFace(v, *h, dress); return v; }
+    static void addFace(std::vector<Drawn>& v, const Look& l, const std::map<std::string, Dress>& dress, bool settled = true) {
+        auto f = dress.find("FaceTex"); if (l.shell.empty() || f == dress.end() || !f->second.tex) return;
+        Drawn d{&l.shellMesh, scaleBy(1), {1, 1, 1}, f->second.tex, .25f, -1}; d.face = true; d.bone = "Head"; if (!g_pose.empty()) d.soft = bendingLimb(l.shell, l.shellHash, limbs::HEAD, settled); v.push_back(d);
+    }
     static void add(std::vector<Drawn>& v, const Look& l) { v.push_back(l.drawn); if (l.item) hang(v.back(), l.def, l.shape, l.hash); if (l.limb && !g_pose.empty()) v.back().soft = bending(l.shape, l.hash, l.drawn.world, rig::Use(l.def.slot)); if (l.part >= 0 && !g_pose.empty()) v.back().soft = bendingLimb(l.shape, l.hash, l.part); }
 } g_worn, g_hero;  // the character being made, and the Survivor who shows gear and parts
 static Look* addLook(Dressed& to, const Mesh& m, const Mat& world, const tex::Image& im, const float* color, const char* bone, bool glass = false) {
@@ -878,9 +884,10 @@ static void wearBack(Dress& d, const tex::Image& front, const tex::Image& back) 
 static Shaped ownPart(const content::NewPart& p, const content::Choice& c) {
     Shaped s = partShape(g_world.get(), partsDir(), p); s.pictures[0] = partPicture(s, p.extras, sm::gMaterials, c.recolor && !p.extras.empty() ? c.color : nullptr); if (s.pictures[0].w && c.recolor && p.extras.empty()) content::recolorImage(s.pictures[0], c.color); return s;
 }
+static void giveShell(Look& l, Mesh m) { drop(l.shellMesh.vb); l.shellHash = m.empty() ? 0 : hashOf(m); if (!m.empty()) l.shellMesh.set(m); l.shell = std::move(m); }
 static void wearLimbs(Dressed& to, const content::NewPart& p, const content::Choice& c, bool left) {
     const Shaped own = ownPart(p, c); const Mesh& m = own.mesh; const tex::Image& im = own.pictures[0];
-    const float grey[3] = {.78f, .78f, .78f}; for (auto& x : limbsFrom(p, m, &c, left)) { if (Look* l = addLook(to, x.second, scaleBy(1), im, im.w ? kWhite : c.recolor ? c.color : grey, "Spine2")) { l->drawn.print = true; l->part = x.first; l->hash = hashOf(x.second); l->shape = std::move(x.second); } for (auto& n : piecesOf(x.first)) to.dress[n].hidden = true; }
+    const float grey[3] = {.78f, .78f, .78f}; for (auto& x : limbsFrom(p, m, &c, left)) { if (Look* l = addLook(to, x.second, scaleBy(1), im, im.w ? kWhite : c.recolor ? c.color : grey, limbs::kLimbs[x.first].bone)) { l->drawn.print = true; l->part = x.first; if (p.head() && g_world) giveShell(*l, faceOn(x.second, faceFor(p, &c, g_world->face))); l->hash = hashOf(x.second); l->shape = std::move(x.second); } for (auto& n : piecesOf(x.first)) to.dress[n].hidden = true; }
 }
 static void wearBones(Dressed& to, const std::string& k, const float* color) {
     auto b = g_world->bones.find(k); if (b == g_world->bones.end()) return;
@@ -1165,7 +1172,11 @@ static void partsTab() {
         }
         ImGui::BeginDisabled(e.png.empty()); path p; if (ImGui::Button("Save picture as .png") && pickFile(L"Save the picture", L"PNG texture\0*.png\0", true, L"png", p, L"picture.png")) say(sm::writeFile(p, e.png) ? "Picture saved." : "Couldn't save the picture there."); ImGui::EndDisabled();
     }
-    if (e.limb()) { ImGui::PushTextWrapPos(); ImGui::TextUnformatted(limbs::paired(e.pool) ? "Takes the place of the game's own and moves with the same bones. Model it hanging down like on the character standing here; try the poses under the picture." : "Takes the place of the game's own and moves with the same bones. Try the poses under the picture."); ImGui::PopTextWrapPos(); }
+    if (e.limb()) { ImGui::PushTextWrapPos(); ImGui::TextUnformatted(limbs::paired(e.pool) ? "Takes the place of the game's own and moves with the same bones. Model it hanging down like on the character standing here; try the poses under the picture." : e.pool == "Head Front" ? "Takes the place of the game's own head, front and back, and moves with it. Hats and hair stay where they are on a character." : "Takes the place of the game's own and moves with the same bones. Try the poses under the picture."); ImGui::PopTextWrapPos(); }
+    if (e.limb() && e.pool == "Head Front") {
+        ch |= ImGui::Checkbox("The character's face goes on it", &e.print.face); ImGui::SetItemTooltip("On: whatever face a character has is printed onto the front of this head, following its shape, and it still moves.\nOff: this head shows only its own picture.");
+        if (e.print.face) { ImGui::PushID("face"); ch |= numbers("Face position", e.print.facePos, 2, .01f, -20, 20, "%.2f"); ch |= number("S", e.print.faceScale, .01f, .05f, 20, "%.3g", 120); ImGui::SameLine(); ImGui::TextUnformatted("Face size"); ImGui::PopID(); }
+    }
     if (ch) { sm::sanitize(e.def); e.unsaved = true; }
     ImGui::Spacing(); ImGui::PushTextWrapPos(); ImGui::TextDisabled("A new part is in the game once one of your characters has it on. It is in the character editor after you found and unlocked that character, looking the way it does on them."); ImGui::PopTextWrapPos();
     ImGui::Spacing(); ImGui::BeginDisabled(busy());
@@ -1184,16 +1195,17 @@ static void partsTab() {
     if (e.limb() && !e.shape.empty()) {
         content::NewPart p = e.print; p.pool = e.pool; p.extras = e.def.extras; p.scale = e.def.scale; std::copy_n(e.def.pos, 3, p.pos); std::copy_n(e.def.rot, 3, p.rot); static std::string was; static double since = 0; static uint64_t of = 0; static std::vector<size_t> pieces;
         std::string now = content::toText(p) + std::to_string(e.shapeHash); for (auto& a : e.more) now += "|" + std::to_string(a->hash) + "|" + std::to_string(uintptr_t(a->picture.px.data())); if (!e.more.empty()) now += "|" + std::to_string(uintptr_t(e.picture.px.data()));
+        const auto world = worldNow(); if (p.head() && world) now += "|w";
         if (now != was) {
             const Shaped all = pile(Mesh(e.shape), tex::Image(e.picture), p.extras, e.fit().anchor, itemMatrix(), [&](size_t i, Mesh& m, tex::Image& im) { m = e.more[i]->shape; im = e.more[i]->picture; }); drop(e.made); if (!p.extras.empty()) e.made = makeTexture(partPicture(all, p.extras, sm::gMaterials));
             was = now; since = ImGui::GetTime(); if (const uint64_t h = hashOf(all.mesh); of != h) { of = h; pieces = connected(all.mesh); }
-            for (auto& l : own) drop(l.mesh.vb);
-            own.clear(); for (auto& x : limbsFrom(p, all.mesh, nullptr, false, &pieces)) if (!x.second.empty()) { own.emplace_back(); Look& l = own.back(); l.part = x.first; l.mesh.set(x.second); l.hash = hashOf(x.second); l.shape = std::move(x.second); }
+            for (auto& l : own) { drop(l.mesh.vb); drop(l.shellMesh.vb); }
+            own.clear(); for (auto& x : limbsFrom(p, all.mesh, nullptr, false, &pieces)) if (!x.second.empty()) { own.emplace_back(); Look& l = own.back(); l.part = x.first; l.mesh.set(x.second); l.hash = hashOf(x.second); if (p.head()) giveShell(l, faceOn(x.second, faceFor(p, nullptr, world ? world->face : FaceMap()))); l.shape = std::move(x.second); }
         }
         settled = ImGui::GetTime() - since > .25; for (int k = 0; k < limbs::LIMBS; k++) if (e.pool == limbs::kLimbs[k].pool) for (auto& n : piecesOf(k)) dress[n].hidden = true;
     }
-    std::vector<Drawn> things = bodyDrawn(dress); for (auto& l : g_hero.looks) if (!e.limb() || l->part < 0 || e.pool != limbs::kLimbs[l->part].pool) Dressed::add(things, *l);
-    if (e.limb()) { if (!e.shape.empty()) for (auto& l : own) { ID3D11ShaderResourceView* t = e.more.empty() ? e.texture : e.made; const float g = t ? 1.f : .78f; Drawn d{&l.mesh, scaleBy(1), {g, g, g}, t, .25f, -1}; d.print = true; d.bone = "Spine2"; if (!g_pose.empty()) d.soft = bendingLimb(l.shape, l.hash, l.part, settled); things.push_back(d); } }
+    const bool head = e.limb() && e.pool == "Head Front"; const Look* theirs = head ? nullptr : g_hero.head(); std::vector<Drawn> things = bodyDrawn(dress, (head && !e.shape.empty()) || theirs); for (auto& l : g_hero.looks) if (!e.limb() || l->part < 0 || e.pool != limbs::kLimbs[l->part].pool) Dressed::add(things, *l); if (theirs) Dressed::addFace(things, *theirs, dress);
+    if (e.limb()) { if (!e.shape.empty()) for (auto& l : own) { ID3D11ShaderResourceView* t = e.more.empty() ? e.texture : e.made; const float g = t ? 1.f : .78f; Drawn d{&l.mesh, scaleBy(1), {g, g, g}, t, .25f, -1}; d.print = true; d.bone = limbs::kLimbs[l.part].bone; if (!g_pose.empty()) d.soft = bendingLimb(l.shape, l.hash, l.part, settled); things.push_back(d); if (l.part == limbs::HEAD) Dressed::addFace(things, l, dress, settled); } }
     else if (!e.flat()) addItem(things, true);
     addSample(things);
     view(things); ImGui::EndChild();

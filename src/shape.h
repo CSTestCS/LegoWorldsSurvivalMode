@@ -13,7 +13,7 @@ struct Piece { gsc::Mesh mesh; int texture = -1; bool glass = false; };  // text
 class File {
     const Bytes& d_;
     struct Buf { size_t at = 0, count = 0; gsc::Stream s; bool index = false, little = true; };
-    struct Part { std::vector<uint32_t> vb; uint32_t ib = 0, first = 0, count = 0, base = 0; };
+    struct Part { std::vector<uint32_t> vb; uint32_t ib = 0, first = 0, count = 0, base = 0; bool bones = false; };
     struct Item { int material; size_t part; };
     struct Object { std::string name; float m[16]; size_t first, levels; };
     std::map<uint32_t, Buf> bufs_; std::vector<Part> parts_; std::vector<std::vector<Item>> groups_; std::vector<Object> objects_; std::vector<std::pair<size_t, size_t>> materials_;
@@ -42,7 +42,7 @@ class File {
             if (t & 0xC0000000) { a.ib = t & 0xFFFFFF; p += 8; }
             else { Buf b; b.little = u32(p + 4) & 0x100; b.count = u32(p + 8); if (u32(p + 12) != 2) throw Bad("unexpected index data"); b.index = true; b.at = p + 16; p += 16 + b.count * 2; u32(p); a.ib = ++id; bufs_[id] = b; }
             a.first = u32(p); a.count = u32(p + 4); a.base = u32(p + 8); uint32_t c = u32(p + 22); if (c > 256 || p + 70 + c > d_.size()) throw Bad("unexpected mesh");
-            if (c) id++;
+            if (c) { id++; a.bones = true; }
             p += 70 + c; parts_.push_back(a);
         }
         return p;
@@ -106,10 +106,14 @@ public:
         try { readObjects(end); } catch (Bad&) { groups_.clear(); objects_.clear(); }  // an unusual file: the most detailed part is used instead
         readMaterials(end);
     }
+    gsc::Mesh meshOf(size_t part) const { return mesh(parts_.at(part), nullptr); }
     std::vector<std::string> objects() const { std::vector<std::string> v; for (auto& o : objects_) v.push_back(o.name); return v; }
 
     // Every mesh part drawn for an object, near and far.
     std::vector<size_t> partsOf(const std::string& object) const { std::set<size_t> v; for (auto& o : objects_) if (upper(o.name) == upper(object)) for (size_t k = 0; k < o.levels && o.first + k < groups_.size(); k++) for (auto& i : groups_[o.first + k]) v.insert(i.part); return {v.begin(), v.end()}; }
+    // How the game draws one of them. plain: from one buffer, without bones.
+    struct Raw { uint32_t first, count, base; gsc::Stream layout; bool plain; };
+    Raw raw(size_t part) const { const Part& a = parts_.at(part); auto b = a.vb.empty() ? bufs_.end() : bufs_.find(a.vb[0]); Raw r{a.first, a.count, a.base, {}, false}; if (b != bufs_.end() && !b->second.index) { r.layout = b->second.s; r.plain = a.vb.size() == 1 && !a.bones; } return r; }
     // Everything that is drawn, by object, from near to far: one entry for each mesh part of each level.
     struct Used { std::string object; size_t group, material, part; };
     std::vector<Used> uses() const { std::vector<Used> v; std::set<size_t> seen; for (auto& o : objects_) for (size_t k = 0; k < o.levels && o.first + k < groups_.size(); k++) if (seen.insert(o.first + k).second) for (auto& i : groups_[o.first + k]) v.push_back({upper(o.name), o.first + k, size_t(i.material), i.part}); return v; }

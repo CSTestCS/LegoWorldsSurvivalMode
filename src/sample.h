@@ -13,7 +13,7 @@ struct SampleChoice { std::string key, name, kind; int slot; };      // slot: wh
 static int slotOfBone(const std::string& b) { return b == "Head" ? int(sm::HEAD) : b == "Spine2" ? int(sm::TORSO) : b == "RightHand" || b == "LeftHand" ? int(sm::WEAPON) : int(sm::LEGS); }
 static int slotOfPool(const std::string& pool) {
     if (const content::Spot* s = content::spotFor(pool)) return slotOfBone(boneFor(pool, s->locator));
-    return pool == "Hips" || pool == "Right Leg" ? int(sm::LEGS) : pool == "Right Hand" ? int(sm::WEAPON) : int(sm::TORSO);
+    return pool == "Head Front" ? int(sm::HEAD) : pool == "Hips" || pool == "Right Leg" ? int(sm::LEGS) : pool == "Right Hand" ? int(sm::WEAPON) : int(sm::TORSO);
 }
 static const struct { const char* name; int slot; std::vector<const char*> pieces; } kBodyPieces[] = {
     {"Head", sm::HEAD, {"Head Front", "Head Back"}}, {"Torso", sm::TORSO, {"Body Front", "Body Back"}}, {"Arms", sm::TORSO, {"Right Arm", "Left Arm"}}, {"Hands", sm::WEAPON, {"Right Hand", "Left Hand"}}, {"Hips", sm::LEGS, {"Hips"}}, {"Legs", sm::LEGS, {"Right Leg", "Left Leg"}},

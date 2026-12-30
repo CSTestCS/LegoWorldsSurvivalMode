@@ -47,7 +47,7 @@ inline float skinTone(int k) { return k == 0 ? .95f : k == 1 ? .78f : .2f; }
 // Someone being dressed, from the game's own files and what the player made.
 class Figure {
     const World& w_; const std::vector<content::Built>& built_;
-    struct Paint { tex::Image im; bool colored = false, hidden = false; float color[3] = {1, 1, 1}; }; std::map<std::string, Paint> paint_; std::vector<Layer> on_; tex::Image face_; std::map<std::string, Layer> shape_;  // shape: pieces of the body with another shape
+    struct Paint { tex::Image im; bool colored = false, hidden = false; float color[3] = {1, 1, 1}; }; std::map<std::string, Paint> paint_; std::vector<Layer> on_; tex::Image face_; std::map<std::string, Layer> shape_; std::optional<Mesh> shell_;  // shape: pieces of the body with another shape. shell: what a face is on, with a head of another shape
     static std::string other(const std::string& pool) { static const std::map<std::string, std::string> m = {{"Body Front", "Body Back"}, {"Head Front", "Head Back"}, {"Right Arm", "Left Arm"}, {"Right Hand", "Left Hand"}, {"Right Leg", "Left Leg"}}; auto it = m.find(pool); return it == m.end() ? "" : it->second; }
     static tex::Image oneFace(const tex::Image& im) { if (content::isSheet(im)) return im; tex::Image one = tex::resize(im, 256, 256), o; o.w = o.h = 1024; o.px.assign(1024 * 1024 * 4, 0); for (size_t y = 0; y < 256; y++) memcpy(&o.px[y * 4096], &one.px[y * 1024], 1024); return o; }
     void back(const tex::Image& front, const tex::Image& own) { Paint& b = paint_["Body Back"]; b = {}; b.im = own; b.colored = true; cd::Color c = content::plainBack(front, w_.catalog.seam); b.color[0] = c.r; b.color[1] = c.g; b.color[2] = c.b; }
@@ -61,7 +61,8 @@ public:
     void own(const content::Built& b) {
         const std::string& pool = b.part.pool; if (!b.mesh.verts.empty()) { hang(b); return; }
         if (pool == "FaceTex") { face_ = oneFace(b.picture); return; }
-        for (auto& x : b.limbs) for (auto& n : piecesOf(x.first)) { Layer l; if (n != "Body Back") l.mesh = toMesh(x.second); l.im = b.picture; l.print = true; if (!l.im.w) std::fill_n(l.color, 3, .78f); shape_[n] = std::move(l); }
+        for (auto& x : b.limbs) if (x.first == limbs::LIMBS) shell_ = toMesh(x.second);
+        for (auto& x : b.limbs) for (auto& n : piecesOf(x.first)) { Layer l; if (n != "Body Back" && n != "Head Back") l.mesh = toMesh(x.second); l.im = b.picture; l.print = true; if (!l.im.w) std::fill_n(l.color, 3, .78f); shape_[n] = std::move(l); }
         if (!b.limbs.empty()) return;
         Paint& p = paint_[pool]; p.im = b.picture; if (pool == "Body Front") back(b.picture, b.back); else if (const std::string o = other(pool); !o.empty()) paint_[o].im = b.picture;
     }
@@ -97,12 +98,12 @@ public:
         std::vector<Layer> v = on_; bool head = false;
         for (auto& b : w_.body) {
             const std::string n = b.pool; if (!only.empty() && !only.count(n)) continue;
-            if (auto x = shape_.find(n); x != shape_.end()) { if (!x->second.mesh.empty()) v.push_back(x->second); continue; }
+            if (auto x = shape_.find(n); x != shape_.end()) { head = head || n.find("Head") != n.npos; if (!x->second.mesh.empty()) v.push_back(x->second); continue; }
             Layer l; l.mesh = toMesh(b.mesh); l.print = true; const bool skin = n.find("Head") != n.npos || n.find("Hand") != n.npos, legs = n == "Hips" || n.find("Leg") != n.npos; head = head || n.find("Head") != n.npos;
             for (int k = 0; k < 3; k++) l.color[k] = skin ? skinTone(k) : legs ? k == 0 ? .12f : k == 1 ? .25f : .6f : k == 0 ? .75f : .15f;
             if (auto p = paint_.find(n); p != paint_.end()) { l.im = p->second.im; if (p->second.colored) std::copy_n(p->second.color, 3, l.color); } v.push_back(std::move(l));
         }
-        if (head && face_.w) { Layer l; faceShell(l.mesh); l.im = face_; l.face = true; v.push_back(std::move(l)); }
+        if (head && face_.w) { Layer l; if (shell_) l.mesh = *shell_; else faceShell(l.mesh); l.im = face_; l.face = true; v.push_back(std::move(l)); }
         return v;
     }
 };

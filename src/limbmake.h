@@ -1,11 +1,11 @@
-// Turning the player's models into bodies, arms, hands, hips and legs for the game (limbs.h). Included by studio.h.
+// Turning the player's models into heads, bodies, arms, hands, hips and legs for the game (limbs.h). Included by studio.h.
 #pragma once
 
 namespace studio {
 // Where each of them is on the mannequin, and how big the game's own is. With both sides in one model that is the pair.
 struct Room { Vec middle, size; };
 inline Room roomFor(const std::string& pool, bool both) {
-    Room r = pool == "Right Arm" ? Room{{-.864f, 2.594f, .133f}, {1.095f, 1.25f, .857f}} : pool == "Right Hand" ? Room{{-1.32f, 1.96f, .617f}, {.651f, .737f, .742f}} : pool == "Right Leg" ? Room{{-.462f, .837f, .049f}, {.82f, 1.675f, .895f}} : pool == "Hips" ? Room{{0, 1.355f, 0}, {1.622f, .945f, .876f}} : Room{{0, 2.561f, 0}, {1.756f, 1.467f, .896f}};
+    Room r = pool == "Right Arm" ? Room{{-.864f, 2.594f, .133f}, {1.095f, 1.25f, .857f}} : pool == "Right Hand" ? Room{{-1.32f, 1.96f, .617f}, {.651f, .737f, .742f}} : pool == "Right Leg" ? Room{{-.462f, .837f, .049f}, {.82f, 1.675f, .895f}} : pool == "Hips" ? Room{{0, 1.355f, 0}, {1.622f, .945f, .876f}} : pool == "Head Front" ? Room{{0, 3.955f, 0}, {1.164f, 1.313f, 1.164f}} : Room{{0, 2.561f, 0}, {1.756f, 1.467f, .896f}};
     if (both && limbs::paired(pool)) { r.size.x -= 2 * r.middle.x; r.middle.x = 0; } return r;
 }
 inline float limbScale(const std::string& pool, bool both, Vec size) {  // as tall as the game's own, unless that makes it far too wide or deep
@@ -33,14 +33,16 @@ inline Mesh mirrored(Mesh m) { for (auto& v : m) { v.p.x = -v.p.x; v.n.x = -v.n.
 inline std::vector<std::pair<int, Mesh>> limbsFrom(const content::NewPart& p, const Mesh& model, const content::Choice* c = nullptr, bool leftOnly = false, const std::vector<size_t>* pieces = nullptr) {
     auto moved = [](Mesh m, const Mat& at) { for (auto& v : m) { v.p = apply(at, v.p); v.n = turn(at, v.n); } return m; }; const Vec middle = roomFor(p.pool, false).middle;
     Mesh m = moved(model, placeAt(roomFor(p.pool, p.both).middle, p.pos, p.rot, p.scale)); const Mat own = c ? adjusted(*c, middle) : scaleBy(1);
-    if (!limbs::paired(p.pool)) return {{p.pool == "Hips" ? limbs::HIPS : limbs::TORSO, moved(std::move(m), own)}};
+    if (!limbs::paired(p.pool)) return {{p.pool == "Hips" ? limbs::HIPS : p.pool == "Head Front" ? limbs::HEAD : limbs::TORSO, moved(std::move(m), own)}};
     const int right = p.pool == "Right Arm" ? limbs::RIGHT_ARM : p.pool == "Right Hand" ? limbs::RIGHT_HAND : limbs::RIGHT_LEG; Mesh side[2];
     if (p.both) halves(m, pieces ? *pieces : connected(model), side); else { side[1] = mirrored(m); side[0] = std::move(m); }
     if (c) side[1] = leftOnly ? moved(std::move(side[1]), adjusted(*c, {-middle.x, middle.y, middle.z})) : mirrored(moved(mirrored(std::move(side[1])), own));
     std::vector<std::pair<int, Mesh>> v; v.push_back({right, moved(std::move(side[0]), own)}); v.push_back({right - 1, std::move(side[1])}); return v;
 }
 // Which pieces of the game's body each of them takes the place of.
-inline std::vector<std::string> piecesOf(int limb) { static const char* const n[] = {"Body Front", "Left Arm", "Right Arm", "Left Hand", "Right Hand", "Hips", "Left Leg", "Right Leg"}; std::vector<std::string> v{n[limb]}; if (limb == limbs::TORSO) v.push_back("Body Back"); return v; }
+inline std::vector<std::string> piecesOf(int limb) { static const char* const n[] = {"Body Front", "Left Arm", "Right Arm", "Left Hand", "Right Hand", "Hips", "Left Leg", "Right Leg", "Head Front"}; if (limb < 0 || limb >= limbs::LIMBS) return {}; std::vector<std::string> v{n[limb]}; if (limb == limbs::TORSO) v.push_back("Body Back"); if (limb == limbs::HEAD) v.push_back("Head Back"); return v; }
+
+#include "facewrap.h"
 
 // The surface of one of the game's own draws, with the weights by the numbers the draw gives its bones, or by the skeleton's.
 inline rig::Skin surfaceOf(const body::Limb& l, const rig::Skeleton& s, bool slots) {
@@ -61,7 +63,7 @@ inline std::vector<rig::Weight> weighAll(const gsc::Mesh& m, const rig::Skin& s)
 }
 inline std::vector<Vertex> readied(const Mesh& m, int limb, const rig::Skeleton& s) {  // in the game's space, with edges at the joints
     rig::Soup o; o.reserve(m.size()); for (auto& v : m) { const Vec p = v.p * kUnit; o.push_back({{p.x, p.y, -p.z}, {v.n.x, v.n.y, -v.n.z}, v.u, v.v}); }
-    if (limb != limbs::HIPS) o = rig::withLoops(std::move(o), s, limb >= limbs::HIPS ? rig::ON_LEGS : rig::ON_TORSO);
+    if (limb != limbs::HIPS && limb != limbs::HEAD) o = rig::withLoops(std::move(o), s, limb >= limbs::HIPS ? rig::ON_LEGS : rig::ON_TORSO);
     std::vector<Vertex> t; t.reserve(o.size()); for (auto& c : o) t.push_back({{float(c.p.x), float(c.p.y), float(c.p.z)}, {float(c.n.x), float(c.n.y), float(c.n.z)}, c.u, c.v}); return t;
 }
 // How it bends in the preview.
@@ -72,12 +74,19 @@ inline Bent bentLimb(const Mesh& m, int limb, const std::vector<body::Limb>& bod
     return o;
 }
 // What the game gets: for everything it draws of these limbs, the model in the same form.
-inline limbs::Model limbModel(const std::vector<std::pair<int, Mesh>>& mine, const std::vector<body::Limb>& body, const rig::Skeleton& s, bool flip) {
+inline limbs::Model limbModel(const std::vector<std::pair<int, Mesh>>& mine, const std::vector<body::Limb>& body, const rig::Skeleton& s, bool flip, const FaceOn& face = {}) {
     limbs::Model o; o.use.assign(body.size(), limbs::AS_IT_IS); content::Template way; way.flip = flip;
     for (auto& [limb, mesh] : mine) {
         const std::vector<Vertex> soup = readied(mesh, limb, s); std::map<size_t, gsc::Mesh> sizes; std::map<std::vector<int>, int32_t> have;
         for (size_t i = 0; i < body.size(); i++) {
             const body::Limb& l = body[i]; if (l.draw.limb != limb) continue;
+            if (l.draw.role == limbs::FACE) {  // on the same shape as the head has at that distance, a little further out the further away it is
+                o.use[i] = limbs::NOTHING; if (!face.on || soup.empty()) continue;
+                static constexpr struct { size_t most; float out; } steps[] = {{30000, .007f}, {9000, .01f}, {2500, .016f}, {700, .025f}}; auto& k = steps[std::clamp(l.draw.level, 0, 3)]; gsc::Mesh& g = sizes[k.most]; if (g.verts.empty()) { g = weld(soup, k.most); way.orient(g); }
+                const int h = s.find("Head"); gsc::Mesh f = toGame(faceOn(toMesh(g), face, k.out), scaleBy(1), h < 0 ? locator(11) : Vec{float(s.bones[size_t(h)].pos.x), float(s.bones[size_t(h)].pos.y), float(s.bones[size_t(h)].pos.z)}); if (f.idx.empty()) continue;
+                content::Template own; own.flip = l.turned; own.orient(f); limbs::Packed q = limbs::pack(f, {}, l.layout, l.plain); if (!q.verts || q.idx.empty()) continue;
+                o.use[i] = int32_t(o.meshes.size()); o.meshes.push_back(std::move(q)); continue;
+            }
             const bool broken = l.draw.role == limbs::BROKEN; bool first = true; if (broken) for (auto& x : body) if (x.draw.limb == limb && x.draw.role == limbs::BROKEN && x.draw.count > l.draw.count) first = false;
             if (broken && (!l.fits || !first)) { bool stay = !l.fits; for (auto& x : body) if (x.draw.limb == limb && x.draw.role == limbs::BROKEN && x.draw.count > l.draw.count) stay = !x.fits; o.use[i] = stay ? limbs::AS_IT_IS : limbs::NOTHING; continue; }
             if (l.draw.role == limbs::REST || soup.empty()) { o.use[i] = limbs::NOTHING; continue; }

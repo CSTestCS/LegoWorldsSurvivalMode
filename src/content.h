@@ -247,7 +247,9 @@ struct NewPart {
     std::string id, name = "New part", pool = "Hat"; float pos[3] = {}, rot[3] = {}, scale = 1;  // pictures: across, up and size, like on a character
     int back = BACK_PLAIN; float backPos[2] = {}, backScale = 1; bool behind = false; float base[3] = {1, 1, 1};
     std::vector<sm::Extra> extras;  // more models on it
-    bool model = false, both = false;  // model: a body, arms, hands, hips or legs with a shape of their own. both: it has the left and the right one; otherwise the left is a mirror image
+    bool model = false, both = false;  // model: a head, a body, arms, hands, hips or legs with a shape of their own. both: it has the left and the right one; otherwise the left is a mirror image
+    bool head() const { return model && pool == "Head Front"; }
+    bool face = true; float facePos[2] = {}, faceScale = 1;  // on a head of its own: whether the face of the character that has it goes on, and where
     // behind: a chosen color shows where the picture doesn't reach or is see-through
 };
 
@@ -328,12 +330,14 @@ inline NewCharacter characterFromText(const std::string& id, const std::string& 
     if (!said) c.unlock.kind = c.price > 0 ? sm::Unlock::STUDS : sm::Unlock::FIND;  // from before there was more to choose from
     return c;
 }
-inline std::string toText(const NewPart& p) { std::ostringstream o; o << "name=" << p.name << "\npool=" << p.pool << "\nposition=" << p.pos[0] << ' ' << p.pos[1] << ' ' << p.pos[2] << "\nrotation=" << p.rot[0] << ' ' << p.rot[1] << ' ' << p.rot[2] << "\nscale=" << p.scale << "\n"; if (p.back) o << "back=" << kBackIds[p.back] << "\nback_position=" << p.backPos[0] << ' ' << p.backPos[1] << "\nback_scale=" << p.backScale << "\n"; if (p.behind) o << "behind=" << p.base[0] << ' ' << p.base[1] << ' ' << p.base[2] << "\n"; if (p.model) o << "model=" << (p.both ? "both" : "one") << "\n"; return o.str() + sm::extrasToText(p.extras); }
+inline std::string toText(const NewPart& p) { std::ostringstream o; o << "name=" << p.name << "\npool=" << p.pool << "\nposition=" << p.pos[0] << ' ' << p.pos[1] << ' ' << p.pos[2] << "\nrotation=" << p.rot[0] << ' ' << p.rot[1] << ' ' << p.rot[2] << "\nscale=" << p.scale << "\n"; if (p.back) o << "back=" << kBackIds[p.back] << "\nback_position=" << p.backPos[0] << ' ' << p.backPos[1] << "\nback_scale=" << p.backScale << "\n"; if (p.behind) o << "behind=" << p.base[0] << ' ' << p.base[1] << ' ' << p.base[2] << "\n"; if (p.model) o << "model=" << (p.both ? "both" : "one") << "\n"; if (p.head()) o << "face=" << p.face << ' ' << p.facePos[0] << ' ' << p.facePos[1] << ' ' << p.faceScale << "\n"; return o.str() + sm::extrasToText(p.extras); }
 inline NewPart partFromText(const std::string& id, const std::string& t) {
     NewPart p; p.id = id;
-    for (auto& l : lines(t)) { size_t e = l.find('='); if (e == l.npos) continue; std::string k = l.substr(0, e), v = l.substr(e + 1); std::istringstream s(v); if (sm::extraLine(p.extras, k, v)) continue; if (k == "name") p.name = v; else if (k == "pool") p.pool = v; else if (k == "position") s >> p.pos[0] >> p.pos[1] >> p.pos[2]; else if (k == "rotation") s >> p.rot[0] >> p.rot[1] >> p.rot[2]; else if (k == "scale") s >> p.scale; else if (k == "back") { for (int i = 0; i < 3; i++) if (v == kBackIds[i]) p.back = i; } else if (k == "back_position") s >> p.backPos[0] >> p.backPos[1]; else if (k == "back_scale") s >> p.backScale; else if (k == "model") { p.model = true; p.both = v == "both"; } else if (k == "behind") p.behind = bool(s >> p.base[0] >> p.base[1] >> p.base[2]); }
+    for (auto& l : lines(t)) { size_t e = l.find('='); if (e == l.npos) continue; std::string k = l.substr(0, e), v = l.substr(e + 1); std::istringstream s(v); if (sm::extraLine(p.extras, k, v)) continue; if (k == "name") p.name = v; else if (k == "pool") p.pool = v; else if (k == "position") s >> p.pos[0] >> p.pos[1] >> p.pos[2]; else if (k == "rotation") s >> p.rot[0] >> p.rot[1] >> p.rot[2]; else if (k == "scale") s >> p.scale; else if (k == "back") { for (int i = 0; i < 3; i++) if (v == kBackIds[i]) p.back = i; } else if (k == "back_position") s >> p.backPos[0] >> p.backPos[1]; else if (k == "back_scale") s >> p.backScale; else if (k == "model") { p.model = true; p.both = v == "both"; } else if (k == "face") { s >> p.face >> p.facePos[0] >> p.facePos[1] >> p.faceScale; } else if (k == "behind") p.behind = bool(s >> p.base[0] >> p.base[1] >> p.base[2]); }
     for (float& x : p.backPos) x = sm::finite(x, -20, 20, 0);
     for (float& x : p.base) x = sm::finite(x, 0, 1, 1);
+    for (float& x : p.facePos) x = sm::finite(x, -20, 20, 0);
+    p.faceScale = sm::finite(p.faceScale, .05f, 20, 1);
     p.backScale = p.backScale > 0 ? sm::finite(p.backScale, .0001f, 1000, 1) : 1;
     for (float& x : p.pos) x = sm::finite(x, -20, 20, 0);
     for (float& x : p.rot) x = sm::finite(x, -360, 360, 0);
@@ -388,7 +392,7 @@ inline const Spot* spotFor(const std::string& pool) {
     for (auto& x : s) if (pool == x.pool) return &x;
     return nullptr;
 }
-inline const char* pictureDir(const std::string& pool) { return pool == "Body Front" ? "Body" : pool == "Right Arm" ? "Arm" : pool == "Right Hand" ? "Hand" : pool == "Hips" ? "Hip" : pool == "Right Leg" ? "Leg" : pool == "FaceTex" ? "FaceTex" : nullptr; }
+inline const char* pictureDir(const std::string& pool) { return pool == "Body Front" ? "Body" : pool == "Head Front" ? "Head" : pool == "Right Arm" ? "Arm" : pool == "Right Hand" ? "Hand" : pool == "Hips" ? "Hip" : pool == "Right Leg" ? "Leg" : pool == "FaceTex" ? "FaceTex" : nullptr; }
 
 struct Result { capes::List worn; std::string places; dat::Writer files; std::vector<std::string> notes; std::vector<std::string> added; int items = 0; };
 

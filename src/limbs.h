@@ -1,4 +1,4 @@
-// Bodies, arms, hands, hips and legs from the player's own models.
+// Heads, bodies, arms, hands, hips and legs from the player's own models.
 //
 // The game draws its minifigure in pieces, each at several levels of detail and again for its shadow. For every one of those the
 // app packs the player's model the way the game has its own: the same layout of the corners, moved by the same bones. The in-game
@@ -10,23 +10,24 @@
 #include "rig.h"
 
 namespace limbs {
-enum Limb { TORSO, LEFT_ARM, RIGHT_ARM, LEFT_HAND, RIGHT_HAND, HIPS, LEFT_LEG, RIGHT_LEG, LIMBS };
+enum Limb { TORSO, LEFT_ARM, RIGHT_ARM, LEFT_HAND, RIGHT_HAND, HIPS, LEFT_LEG, RIGHT_LEG, HEAD, LIMBS };
 struct Kind { const char *object, *pool, *bone; };  // what the game's file calls it, the list it is in in the character editor, and the bone it is known by
-inline constexpr Kind kLimbs[LIMBS] = {{"BODY", "Body Front", "Spine2"}, {"LEFTARM", "Right Arm", "LeftArm"}, {"RIGHTARM", "Right Arm", "RightArm"}, {"LEFTHAND", "Right Hand", "LeftHand"}, {"RIGHTHAND", "Right Hand", "RightHand"}, {"HIPS", "Hips", "Pelvis"}, {"LEFTLEG", "Right Leg", "LeftUpLeg"}, {"RIGHTLEG", "Right Leg", "RightUpLeg"}};
+inline constexpr Kind kLimbs[LIMBS] = {{"BODY", "Body Front", "Spine2"}, {"LEFTARM", "Right Arm", "LeftArm"}, {"RIGHTARM", "Right Arm", "RightArm"}, {"LEFTHAND", "Right Hand", "LeftHand"}, {"RIGHTHAND", "Right Hand", "RightHand"}, {"HIPS", "Hips", "Pelvis"}, {"LEFTLEG", "Right Leg", "LeftUpLeg"}, {"RIGHTLEG", "Right Leg", "RightUpLeg"}, {"HEAD", "Head Front", "Head"}};
 inline bool isPool(const std::string& pool) { for (auto& k : kLimbs) if (pool == k.pool) return true; return false; }
 inline bool paired(const std::string& pool) { return pool == "Right Arm" || pool == "Right Hand" || pool == "Right Leg"; }
 inline bool isLeft(int limb) { return limb == LEFT_ARM || limb == LEFT_HAND || limb == LEFT_LEG; }
 
 // MAIN: what is seen of it. REST: more of the same, like the back of the torso. SHADOW: its shape alone. BROKEN: the piece that flies off.
-enum Role { MAIN, REST, SHADOW, BROKEN };
+// FACE: the thin shell in front of the head that the game shows a face on. It is a model of its own, so its numbers can be anyone's.
+enum Role { MAIN, REST, SHADOW, BROKEN, FACE };
 // One thing the game draws of a body. slot: which of its bones it is known by, -1 without bones; spot: that bone in the resting body.
-struct Draw { int limb = 0, role = MAIN, level = 0; uint32_t first = 0, count = 0; int32_t base = 0; int slot = -1; rig::P3 spot; };
+struct Draw { int limb = 0, role = MAIN, level = 0; uint32_t first = 0, count = 0; int32_t base = 0; int slot = -1; rig::P3 spot; int stride = 0; };  // stride: bytes for each corner, 0 if it isn't known
 inline std::string toText(const std::vector<Draw>& v) {
-    std::ostringstream o; o.precision(9); for (auto& d : v) o << "limb " << d.limb << ' ' << d.role << ' ' << d.level << ' ' << d.first << ' ' << d.count << ' ' << d.base << ' ' << d.slot << ' ' << d.spot.x << ' ' << d.spot.y << ' ' << d.spot.z << "\n"; return o.str();
+    std::ostringstream o; o.precision(9); for (auto& d : v) o << "limb " << d.limb << ' ' << d.role << ' ' << d.level << ' ' << d.first << ' ' << d.count << ' ' << d.base << ' ' << d.slot << ' ' << d.spot.x << ' ' << d.spot.y << ' ' << d.spot.z << ' ' << d.stride << "\n"; return o.str();
 }
 inline std::vector<Draw> fromText(const std::string& t) {
     std::vector<Draw> v; std::istringstream in(t);
-    for (std::string l, k; std::getline(in, l);) { std::istringstream s(l); Draw d; if (s >> k >> d.limb >> d.role >> d.level >> d.first >> d.count >> d.base >> d.slot >> d.spot.x >> d.spot.y >> d.spot.z && k == "limb" && d.limb >= 0 && d.limb < LIMBS && d.slot < 52) v.push_back(d); else return {}; }
+    for (std::string l, k; std::getline(in, l);) { std::istringstream s(l); Draw d; if (s >> k >> d.limb >> d.role >> d.level >> d.first >> d.count >> d.base >> d.slot >> d.spot.x >> d.spot.y >> d.spot.z && k == "limb" && d.limb >= 0 && d.limb < LIMBS && d.slot < 52) { if (!(s >> d.stride)) d.stride = 0; v.push_back(d); } else return {}; }
     return v;
 }
 
@@ -74,9 +75,13 @@ public:
     bool empty() const { return all_.empty(); } const Draw& operator[](int i) const { return all_[size_t(i)]; } size_t size() const { return all_.size(); }
     int find(uint32_t count, uint32_t first, int32_t base, bool sure) const {  // sure: it has a picture of ours on, so it can't be anything else
         auto it = by_.find(count); if (it == by_.end()) return -1; const uint64_t off = off_; int one = -1, n = 0;
-        for (int i : it->second) { const Draw& d = all_[size_t(i)]; if (d.first == first && d.base == base) return i; if (off && first - d.first == uint32_t(off >> 32) && uint32_t(base - d.base) == uint32_t(off)) return i; one = i; n++; }
+        for (int i : it->second) { const Draw& d = all_[size_t(i)]; if (d.role == FACE) continue; if (d.first == first && d.base == base) return i; if (off && first - d.first == uint32_t(off >> 32) && uint32_t(base - d.base) == uint32_t(off)) return i; one = i; n++; }
         if (n != 1 || off || !sure) return -1;
         const Draw& d = all_[size_t(one)]; off_ = uint64_t(first - d.first) << 32 | uint32_t(base - d.base); return one;
+    }
+    // The shell of a face, by its size alone. Whether it is one shows in where it is (scene.cpp).
+    int face(uint32_t count, uint32_t first, int32_t base) const {
+        auto it = by_.find(count); if (it == by_.end()) return -1; int any = -1; for (int i : it->second) { const Draw& d = all_[size_t(i)]; if (d.role != FACE) continue; if (d.first == first && d.base == base) return i; if (any < 0) any = i; } return any;
     }
 };
 // Shadows have no picture to be known by, so they go by where they are: whose limb was drawn there a moment ago.

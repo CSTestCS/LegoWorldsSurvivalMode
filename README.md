@@ -95,13 +95,15 @@ own weapons and tools go back to being its own (see below).
   game's character editor. Set a print's position, size and the color behind it here, and it looks the same everywhere it is used.
   Each has its own icon there, and so does every character. A part is only in the game once one of your characters has it on.
   A torso print only shows on the front, unless you give the back its own picture or the same one.
-- **Bodies, arms, hands, hips and legs** can be models of your own. The app gives them the character's own bones, like armor that bends,
+- **Heads, bodies, arms, hands, hips and legs** can be models of your own. The app gives them the character's own bones, like armor that bends,
   and the mod draws them in place of the game's. Model one arm, hand or leg and
   the app mirrors it for the other side, or turn on "The model has both sides".
+- **Heads** take the place of the game's own, front and back. The character's face is laid over the front of yours and follows its shape, and you
+  can move it and change its size. If your head already has a face in its picture, turn the other one off.
 - **Left and right** arms, hands and legs of a character can be different ones.
 - **Characters:** start from one of the game's or one of your own, and combine any part in the game with yours. Give each part one of the game's own colors or any other,
   and type or drag its position, rotation and size. Choose how the character moves, which of the game's weapons, tools and
-  items it carries (as it is, or made of any material), which of your armor it wears and what that is made of, whether it is friendly or attacks you, where it lives, and what
+  items it carries (each as it is, or made of any material, also food and other things that aren't gear for the player), which of your armor it wears and what that is made of, whether it is friendly or attacks you, where it lives, and what
   has to be done to unlock it: finding it, paying studs, defeating it or others, getting an item, collecting bricks, unlocking
   someone else, eating, or surviving for a while.
 - **Random gear:** a character can have lists of weapons, helmets, chestplates and leggings. Each time it appears, each kind has a 25%
@@ -171,7 +173,7 @@ own weapons and tools go back to being its own (see below).
 - `src/native.cpp`: the backpack, chests, building tools, characters and what they wear. `src/look.h`: how materials are drawn.
 - `src/materials.h`: the materials. `src/loader.cpp`: makes sure the game loads the mod.
 - `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`, `rig.h`, `shape.h`, `gameitems.h`: the game's file formats. `src/content.h`, `studio.h`, `wardrobe.h`, `pile.h`, `limbmake.h`: what gets built from them. `src/finished.h`: what was fitted and drawn before, so only changes are done again.
-- `src/biome.h`, `land.h`, `biometab.h`: biomes and the sample world. `src/trades.h`: the trader and characters who trade. `src/limbs.h`: own bodies and limbs in the game.
+- `src/biome.h`, `land.h`, `biometab.h`: biomes and the sample world. `src/trades.h`: the trader and characters who trade. `src/limbs.h`: own heads, bodies and limbs in the game. `src/facewrap.h`: faces on own heads.
 - `src/perks.h`: abilities, unlocking, random gear and food. `src/survive.h`, `surprise.h`, `customizer.h`, `outfits.h`: the same in the game, and its character editor.
 - `src/forge.cpp`: the app.
 

@@ -10,8 +10,8 @@
 
 namespace body {
 struct Piece { const char* pool; gsc::Mesh mesh; std::vector<rig::Weight> weights; };  // pool: the customizer's name for that part of the body. Game space.
-// One draw of a body, arm, hand, leg or the hips, with all that is needed to put another model in its place.
-struct Limb { limbs::Draw draw; gsc::Stream layout; std::vector<uint8_t> slots; gsc::Mesh mesh; std::vector<rig::Weight> weights; std::vector<std::array<float, 2>> wrap; float plain[2] = {.5f, .5f}; rig::M34 from; bool fits = true; };  // weights: by slot. wrap: the second set of picture coordinates. from: where a piece that flies off is measured from; fits: whether that is known
+// One draw of a head, body, arm, hand, leg or the hips, with all that is needed to put another model in its place.
+struct Limb { limbs::Draw draw; gsc::Stream layout; std::vector<uint8_t> slots; gsc::Mesh mesh; std::vector<rig::Weight> weights; std::vector<std::array<float, 2>> wrap; float plain[2] = {.5f, .5f}; rig::M34 from; bool fits = true, turned = false; };  // weights: by slot. wrap: the second set of picture coordinates. from: where a piece that flies off is measured from; fits: whether that is known. turned: which way round its triangles are, for a face
 struct Body { std::vector<Piece> pieces; rig::Skeleton skeleton; std::vector<Limb> limbs; };  // no bones when they are laid out in an unknown way
 
 // The turn and move that puts points a onto points b (Horn's way), and how far off the worst one is.
@@ -31,9 +31,9 @@ inline double fitPoints(const std::vector<rig::P3>& a, const std::vector<rig::P3
 template <class F> std::vector<Limb> limbsOf(const gsc::Bytes& d, const rig::Skeleton& s, F&& fill) {
     std::vector<Limb> v; const shape::File f(d); std::map<int, std::vector<size_t>> levels; std::set<size_t> had; if (s.bones.empty()) return v;
     for (auto& u : f.uses()) for (int k = 0; k < limbs::LIMBS; k++) {
-        const std::string n = limbs::kLimbs[k].object; const bool broken = u.object == n + "_BREAKUP"; if ((!broken && u.object != n + "_MESH") || !had.insert(u.part).second) continue;
+        const std::string n = limbs::kLimbs[k].object; const bool broken = u.object == n + "_BREAKUP", ahead = u.object == "Z" + n + "_MESH", shade = u.object == n + "_SHADOW_MESH"; if ((!broken && !ahead && !shade && u.object != n + "_MESH") || !had.insert(u.part).second) continue;  // the head is drawn into the depth ahead of everything, and has a shadow of its own
         Limb l; fill(u.part, l); l.draw.limb = k; bool uv = false, wrap = false; for (auto& a : l.layout.attrs) { uv = uv || a.use == 5; wrap = wrap || a.use == 7; }
-        auto& g = levels[broken ? 100 + k : k]; if (std::find(g.begin(), g.end(), u.group) == g.end()) g.push_back(u.group); l.draw.level = broken ? 0 : int(std::find(g.begin(), g.end(), u.group) - g.begin()); l.draw.role = broken ? limbs::BROKEN : uv ? limbs::REST : limbs::SHADOW;
+        auto& g = levels[(broken ? 100 : ahead ? 200 : shade ? 300 : 0) + k]; if (std::find(g.begin(), g.end(), u.group) == g.end()) g.push_back(u.group); l.draw.level = broken ? 0 : int(std::find(g.begin(), g.end(), u.group) - g.begin()); l.draw.role = broken ? limbs::BROKEN : uv && !ahead && !shade ? limbs::REST : limbs::SHADOW; l.draw.stride = l.layout.stride;
         if (!l.slots.empty()) { const int b = s.find(limbs::kLimbs[k].bone); if (const auto i = std::find(l.slots.begin(), l.slots.end(), uint8_t(b)); b >= 0 && i != l.slots.end()) { l.draw.slot = int(i - l.slots.begin()); l.draw.spot = s.bones[size_t(b)].pos; } else l.draw.slot = 0; }
         v.push_back(std::move(l));
     }

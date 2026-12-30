@@ -327,7 +327,7 @@ static bool drawMine(Ctx* c, const Shape& m, ID3D11Buffer** vb, const Shown& w, 
     return true;
 }
 
-// --- Bodies, arms, hands, hips and legs of the player's own ---------------------------------------------------------------------
+// --- Heads, bodies, arms, hands, hips and legs of the player's own ---------------------------------------------------------------------
 // The game draws the limb as always, with its own shaders and bones: only the buffers are different.
 struct Limbs { std::vector<int32_t> use; struct One { ID3D11Buffer *vb = nullptr, *ib = nullptr; UINT stride = 0, count = 0; }; std::vector<One> meshes; };
 static std::atomic<const Limbs*> g_limbs[1 << 16];
@@ -350,18 +350,7 @@ static bool limbAt(Ctx* c, const limbs::Draw& d, rig::P3& at) {
     at = d.spot; if (d.slot >= 0) { const float* bones = t.bones ? numbersAt(c, s, t.bones - 1u, 2496) : nullptr; if (!bones) return false; at = rig::at(at, rig::fromBone(bones + d.slot * 12)); }
     at = rig::at(at, rig::fromPlace(place)); return true;
 }
-static bool drawLimb(Ctx* c, int number, UINT count, UINT start, INT base, UINT instances, UINT firstInstance) {
-    const int i = g_finder.find(count, start, base, number != 0); if (i < 0) { static bool told; if (number && !told) { told = true; logLine("a limb of the player's own is on something unknown: %u from %u at %d", count, start, base); } return false; }
-    const limbs::Draw& d = g_finder[i]; rig::P3 at; const bool known = limbAt(c, d, at);
-    if (number) { g_bodyFrame = g_frame.load(); if (known && d.role != limbs::BROKEN) g_places.saw(g_frame, d.limb, number, at); }
-    else {
-        if (!known || d.role == limbs::BROKEN) return false;
-        if (d.role == limbs::MAIN) {  // with a picture that isn't ours it is someone else
-            ID3D11PixelShader* ps = nullptr; c->PSGetShader(&ps, nullptr, nullptr); shader::Pixel p; if (ps) { UINT n = sizeof p; if (FAILED(ps->GetPrivateData(kSlots, &n, &p)) || n != sizeof p) p = {}; ps->Release(); }
-            if (p.kind != shader::OTHER) { g_places.saw(g_frame, d.limb, 0, at); return false; }
-        }
-        number = g_places.at(g_frame, d.limb, at, .2); if (!number) return false;
-    }
+static bool swapLimb(Ctx* c, int i, int number, UINT instances, UINT firstInstance) {
     const Limbs* l = g_limbs[number]; if (!l || size_t(i) >= l->use.size() || l->use[size_t(i)] == limbs::AS_IT_IS) return false;
     if (l->use[size_t(i)] == limbs::NOTHING) return true;
     const Limbs::One& m = l->meshes[size_t(l->use[size_t(i)])]; ID3D11Buffer *vb = nullptr, *ib = nullptr; UINT stride = 0, offset = 0, io = 0; DXGI_FORMAT f; c->IAGetVertexBuffers(0, 1, &vb, &stride, &offset); bool ok = vb && stride == m.stride;
@@ -372,6 +361,27 @@ static bool drawLimb(Ctx* c, int number, UINT count, UINT start, INT base, UINT 
         static bool told; if (!told) { told = true; logLine("a limb of the player's own is drawn in place of the game's"); }
     } else { static bool told; if (!told) { told = true; logLine("the game's body has %u bytes a corner, not %u", stride, m.stride); } }
     drop(vb); return ok;
+}
+static bool drawLimb(Ctx* c, int number, UINT count, UINT start, INT base, UINT instances, UINT firstInstance) {
+    int i = g_finder.find(count, start, base, number != 0);
+    if (i < 0 && !number && (i = g_finder.face(count, start, base)) >= 0) {  // the shell a face is on: a model of that size, right where someone has a head of the player's
+        const limbs::Draw& d = g_finder[i]; rig::P3 at; if (!limbAt(c, d, at) || !(number = g_places.at(g_frame, limbs::HEAD, at, .2))) return false;
+        ID3D11Buffer* b = nullptr; UINT stride = 0, offset = 0; c->IAGetVertexBuffers(0, 1, &b, &stride, &offset); drop(b); if (int(stride) != d.stride) return false;
+        static bool told; if (!told) { told = true; logLine("a face is on a head of the player's own"); }
+        return swapLimb(c, i, number, instances, firstInstance);
+    }
+    if (i < 0) { static bool told; if (number && !told) { told = true; logLine("a limb of the player's own is on something unknown: %u from %u at %d", count, start, base); } return false; }
+    const limbs::Draw& d = g_finder[i]; rig::P3 at; const bool known = limbAt(c, d, at);
+    if (number) { g_bodyFrame = g_frame.load(); if (known && d.role != limbs::BROKEN) g_places.saw(g_frame, d.limb, number, at); }
+    else {
+        if (!known || d.role == limbs::BROKEN) return false;
+        if (d.role == limbs::MAIN) {  // with a picture that isn't ours it is someone else
+            ID3D11PixelShader* ps = nullptr; c->PSGetShader(&ps, nullptr, nullptr); shader::Pixel p; if (ps) { UINT n = sizeof p; if (FAILED(ps->GetPrivateData(kSlots, &n, &p)) || n != sizeof p) p = {}; ps->Release(); }
+            if (p.kind != shader::OTHER) { g_places.saw(g_frame, d.limb, 0, at); return false; }
+        }
+        number = g_places.at(g_frame, d.limb, at, .2); if (!number) return false;
+    }
+    return swapLimb(c, i, number, instances, firstInstance);
 }
 // Returns true if the draw was handled here.
 static bool drawPiece(Ctx* c, UINT count, UINT start, INT base, UINT instances, UINT firstInstance, bool& limb) {  // limb: it was a part of someone's body
