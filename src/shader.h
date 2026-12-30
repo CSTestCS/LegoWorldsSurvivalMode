@@ -50,10 +50,12 @@ inline bool solidOutputs(const void* code, size_t size) {
 
 // What a pixel shader is used for, and where it finds the light. Packed into one number: kind, then slot + 1 of each.
 enum Kind { OTHER, SOLID, PLAIN };  // SOLID: writes color, direction and surface for the lighting that follows. PLAIN: writes finished colors
-struct Pixel { uint8_t kind = OTHER, material = 0, lights = 0, misc = 0, sky = 0, fresh = 0; uint16_t textures = 0; };
+struct Pixel { uint8_t kind = OTHER, material = 0, lights = 0, misc = 0, sky = 0, fresh = 0; uint16_t textures = 0, bumps = 0; uint8_t shine = 0, spare = 0; };  // bumps: the slots of the pictures that tilt the surface, one bit each. shine: slot + 1 of how glossy each spot is
 inline Pixel pixel(const void* code, size_t size) {
     Pixel p; auto at = [&](const char* n, uint32_t kind = 0) { int s = slotOf(code, size, n, kind); return uint8_t(s >= 0 && s < 14 ? s + 1 : 0); };
-    p.lights = at("g_LightsPS_CB"); p.misc = at("g_MiscGroupPS_CB"); p.sky = at("sceneEnvmap_samplerCube", 2); p.material = at("g_MaterialPS_CB"); p.textures = textures(code, size); const int n = outputs(code, size);
+    p.lights = at("g_LightsPS_CB"); p.misc = at("g_MiscGroupPS_CB"); p.sky = at("sceneEnvmap_samplerCube", 2); p.material = at("g_MaterialPS_CB"); p.textures = textures(code, size); p.shine = at("specular_sampler", 2);
+    for (const char* n : {"surface_sampler", "surface2_sampler", "surface3_sampler", "surface4_sampler"}) if (const int s = slotOf(code, size, n, 2); s >= 0 && s < 16) p.bumps |= uint16_t(1 << s);
+    const int n = outputs(code, size);
     if (p.lights && p.misc && (n == 3 || n == 1)) p.kind = n == 3 ? SOLID : PLAIN;
     return p;
 }

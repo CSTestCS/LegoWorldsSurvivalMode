@@ -394,7 +394,7 @@ inline const Spot* spotFor(const std::string& pool) {
 }
 inline const char* pictureDir(const std::string& pool) { return pool == "Body Front" ? "Body" : pool == "Head Front" ? "Head" : pool == "Right Arm" ? "Arm" : pool == "Right Hand" ? "Hand" : pool == "Hips" ? "Hip" : pool == "Right Leg" ? "Leg" : pool == "FaceTex" ? "FaceTex" : nullptr; }
 
-struct Result { capes::List worn; std::string places; dat::Writer files; std::vector<std::string> notes; std::vector<std::string> added; int items = 0; };
+struct Result { capes::List worn; std::string places; dat::Writer files; std::vector<std::string> notes; std::vector<std::string> added; int items = 0; std::string folder; };  // folder: where the game has the models of its items
 
 // Shades of the part's main color become shades of the new one; printed details in other colors stay.
 inline std::function<void(int*)> shadesOf(const tex::Image& im, const float* to) {
@@ -516,6 +516,7 @@ private:
     const Files& f_; const Catalog& c_; Result r_; std::map<std::string, std::string> text_; std::vector<Built> built_; NewItems items_;
     std::string newXml_, collect_, spawns_, csv_, abilities_; std::vector<cd::Entry> minifigs_, faces_; std::map<std::string, std::vector<cd::Entry>> copies_;
     struct Link { std::vector<int> who; bool open = false; }; std::map<std::string, std::map<size_t, Link>> linked_;  // xml file -> where the entry of a part ends -> who has it on besides, and whether it is the player's from the start
+    std::string faceFrom_; std::map<std::string, std::vector<int>> faceOwners_;  // one of the game's faces to start from, and who shares each of the player's own
     std::map<std::string, std::string> fresh_;                          // pool -> new <resource> elements
     std::map<std::string, std::vector<Spawn>> spawnIn_; std::vector<std::string> themes_;
     std::optional<Template> base_; std::string object_; int serial_ = 0;
@@ -652,10 +653,23 @@ private:
     static void moveBy(cd::Attachment& a, const float* by) { float m[16]; std::copy_n(a.offset, 16, m); for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { float x = 0; for (int k = 0; k < 4; k++) x += m[i * 4 + k] * by[k * 4 + j]; a.offset[i * 4 + j] = x; } }
     static bool seeThrough(const tex::Image& im) { for (size_t i = 3; i < im.px.size(); i += 4) if (im.px[i] < 250) return true; return false; }
     // Every face is a small character of its own whose picture is a sheet of 4 x 4 expressions. from: the face to start from.
-    void addFace(const std::string& from, const std::string& name, const tex::Image& sheet) {
+    void addFace(const std::string& from, const std::string& name, const tex::Image& sheet) { r_.files.add(std::string(kTex) + "FaceTex\\" + name + "_DX11.TEX", tex::encodeDds(sheet, true)); addFace(from, name, name); }
+    void addFace(const std::string& from, const std::string& name, const std::string& picture) {
         cd::File x(f_.read(from)); auto* l = x.list("Texture"); if (!l || l->empty()) throw Problem("Faces in this game version have an unexpected layout.");
-        cd::Texture t = cd::readTexture((*l)[0]); l->clear(); t.slot = 0; t.path = std::string(kTex) + "FaceTex\\" + name; l->push_back(cd::make(t));
-        r_.files.add(t.path + "_DX11.TEX", tex::encodeDds(sheet, true)); r_.files.add("CHARS\\SUPER_CHARACTER\\FACETEX\\FACETEX_" + upper(name) + ".CD", x.build()); faces_.push_back({"chars\\SUPER_CHARACTER\\facetex\\", "FaceTex_" + name});
+        cd::Texture t = cd::readTexture((*l)[0]); l->clear(); t.slot = 0; t.path = std::string(kTex) + "FaceTex\\" + picture; l->push_back(cd::make(t));
+        r_.files.add("CHARS\\SUPER_CHARACTER\\FACETEX\\FACETEX_" + upper(name) + ".CD", x.build()); faces_.push_back({"chars\\SUPER_CHARACTER\\facetex\\", "FaceTex_" + name});
+    }
+    // Whenever a face is put on someone in the character editor, the game puts on the head of the first character that the face belongs to as
+    // well. So a face is only shared by characters that have the very same head. Everyone else has it as a face of their own, and as that has
+    // only the lines, it is right on a head of any color.
+    static std::string headOf(const NewCharacter& n) {
+        auto h = n.parts.find("Head Front"); if (h == n.parts.end() || h->second.key.empty()) return ""; const Choice& c = h->second; std::ostringstream o; o << c.key;
+        if (c.recolor) for (float v : c.color) o << ' ' << v; if (c.moved()) { o << " at " << c.scale; for (int i = 0; i < 3; i++) o << ' ' << c.pos[i] << ' ' << c.rot[i]; } return o.str();
+    }
+    bool needsOwnFace(const Part& p, const NewCharacter& n) const {
+        if (c_.pools[size_t(p.pool)].name != "FaceTex") return false;
+        auto h = n.parts.find("Head Front"); const Part* q = h == n.parts.end() || h->second.recolor || h->second.moved() ? nullptr : c_.part(h->second.key); if (!q || p.owners.empty()) return true;
+        return std::any_of(p.owners.begin(), p.owners.end(), [&](int o) { return std::find(q->owners.begin(), q->owners.end(), o) == q->owners.end(); });
     }
     std::string recolorFace(const Part& p, const Choice& ch, Use& u, const std::string& name, int hash) {
         Spot s{"", p.locator >= 0 ? p.locator : 11, p.layer >= 0 ? p.layer : 5, 0, ""}; std::string from = "CHARS\\SUPER_CHARACTER\\FACETEX\\" + upper(stem(p.main.path)) + ".CD", up = "LWSM_" + name + "_" + std::to_string(++serial_);
@@ -724,7 +738,7 @@ private:
             bool sheet = b.picture.w >= 1024 && b.picture.w == b.picture.h; tex::Image out;
             if (sheet) out = tex::resize(b.picture, 1024, 1024);
             else { tex::Image one = tex::resize(b.picture, 256, 256); out.w = out.h = 1024; out.px.resize(1024 * 1024 * 4); for (int y = 0; y < 1024; y++) for (int q = 0; q < 4; q++) memcpy(&out.px[size_t(y * 1024 + q * 256) * 4], &one.px[size_t(y % 256) * 1024], 1024); }
-            addFace(from, up, out); Spot s{"", 11, 5, 0, ""};
+            addFace(from, up, out); faceFrom_ = from; faceOwners_[b.part.id] = owners; Spot s{"", 11, 5, 0, ""};
             if (!owners.empty()) fresh_["FaceTex"] += resource("FaceTex_" + up, &s, "", nullptr, icon, {}, owners, open); return;
         }
         const PrintSize s = printSize(b.part.pool); std::string p = pathOf(b); auto save = [&](const std::string& to, const tex::Image& im) { r_.files.add(kTex + to + "_DX11.TEX", tex::encodeDds(tex::resize(im, s.w, s.h), false)); }; save(p, b.picture);
@@ -762,7 +776,7 @@ private:
         // The places share one empty picture. The in-game mod puts that of the item in while the game reads it (copies.h).
         if (!items_.places.empty()) r_.files.add("ICONS\\LWSM\\I_DX11.TEX", tex::encodeDds(clear, true));
         for (auto& p : items_.places) add += c_.items.variant(*items_.usual, p.type, items_.models[0].file, object_, "Survival Mode", "LWSM\\I", 0);
-        edit(c_.items.main, "") += add; r_.items = int(items_.places.size()); 
+        edit(c_.items.main, "") += add; r_.items = int(items_.places.size()); r_.folder = dir;
         std::string path = "COLLECTABLES\\COLLECTABLES.CFG"; for (auto& n : f_.names) if (ends(n, "\\COLLECTABLES.CFG") && n.find("ADDITIONALCONTENT") == n.npos) { path = n; break; }
         makeRoom(edit(path, ""), int(items_.places.size() + items_.patterns.size() + items_.weapons.size()));
     }
@@ -795,8 +809,13 @@ public:
         cd::File d = *definition(*base); const cd::Rec like = d.list("Attachment")->front();
         d.list("Texture")->clear(); d.list("Material")->clear(); d.list("Attachment")->clear(); if (auto* k = d.list("Krawly Texture")) k->clear();
         auto put = [&](const Use& u) { for (auto& t : u.tex) d.list("Texture")->push_back(cd::make(t)); for (auto& m : u.mat) d.list("Material")->push_back(cd::make(m)); for (auto& a : u.att) d.list("Attachment")->push_back(cd::make(a, like)); };
-        for (auto& p : picks) { Use u = useOf(*p.first); if (p.second.recolor || p.second.moved()) { std::string entry = recolor(*p.first, p.second, u, n.id, hash); if (n.hero()) open(entry); if (n.shown()) fresh_[c_.pools[size_t(p.first->pool)].name] += entry; } else if (n.shown()) { own(*p.first, hash); if (n.hero()) linked_[p.first->xml][p.first->end].open = true; } put(u); }
-        for (auto* b : mine) { put(useOf(*b)); if (!n.shown()) continue; std::string& x = fresh_[b->part.pool]; size_t at = x.find("\"" + pathOf(*b) + "\""), e = at == x.npos ? at : x.find("    </resource>", at); if (e != x.npos && x.substr(at, e - at).find("\"" + std::to_string(hash) + "\"") == x.npos) x.insert(e, "        <character name=\"" + std::to_string(hash) + "\" />\r\n"); }
+        for (auto& p : picks) { Use u = useOf(*p.first); if (p.second.recolor || p.second.moved() || needsOwnFace(*p.first, n)) { std::string entry = recolor(*p.first, p.second, u, n.id, hash); if (n.hero()) open(entry); if (n.shown()) fresh_[c_.pools[size_t(p.first->pool)].name] += entry; } else if (n.shown()) { own(*p.first, hash); if (n.hero()) linked_[p.first->xml][p.first->end].open = true; } put(u); }
+        for (auto* b : mine) {
+            Use u = useOf(*b); if (b->part.pool == "FaceTex" && n.shown() && !faceFrom_.empty()) if (auto o = faceOwners_.find(b->part.id); o != faceOwners_.end() && std::find(o->second.begin(), o->second.end(), hash) == o->second.end()) {
+                const std::string up = "LWSM_" + b->part.id + "_" + n.id + "_" + std::to_string(++serial_), icon = "LWSM_part." + b->part.id; addFace(faceFrom_, up, "LWSM_" + b->part.id); for (auto& a : u.att) a.file = "FaceTex_" + up;
+                Spot s{"", 11, 5, 0, ""}; const bool has = std::any_of(icons_.begin(), icons_.end(), [&](auto& i) { return std::find(i.names.begin(), i.names.end(), icon) != i.names.end(); }); fresh_["FaceTex"] += resource("FaceTex_" + up, &s, "", nullptr, has ? icon : "", {}, {hash}, n.hero()); put(u); continue;
+            }
+            put(u); if (!n.shown()) continue; std::string& x = fresh_[b->part.pool]; size_t at = x.find("\"" + pathOf(*b) + "\""), e = at == x.npos ? at : x.find("    </resource>", at); if (e != x.npos && x.substr(at, e - at).find("\"" + std::to_string(hash) + "\"") == x.npos) x.insert(e, "        <character name=\"" + std::to_string(hash) + "\" />\r\n"); }
         for (auto& pool : uneven) {
             const Pool* q = nullptr; for (auto& x : c_.pools) if (x.name == pool) q = &x; if (!q || q->materials.size() < 2) { note(n.name + ": the left and the right one have to be the same in this version of the game."); continue; }
             Use u[2]; Lines l[2]; std::string icon; bool have[2] = {};
@@ -880,7 +899,7 @@ public:
         // A new part belongs to the characters that have it and that the player can meet, and is locked until one of them is unlocked. What
         // the Survivor has on is the player's from the start. A part that nobody has isn't in the character editor at all.
         auto add = [&](const Built& b) {
-            std::vector<int> who; bool open = false; for (auto& p : people) { if (!p.shown()) continue; bool has = (!p.hero() && std::find(b.wornBy.begin(), b.wornBy.end(), p.id) != b.wornBy.end()); for (auto& c : p.parts) has = has || c.second.key == "lwsm:" + b.part.id; if (has) who.push_back(cd::nameHash("LWSM_" + p.id)); open = open || (has && p.hero()); }
+            std::vector<int> who; bool open = false, face = b.part.pool == "FaceTex"; std::string head; for (auto& p : people) { if (!p.shown()) continue; bool has = (!p.hero() && std::find(b.wornBy.begin(), b.wornBy.end(), p.id) != b.wornBy.end()); for (auto& c : p.parts) has = has || c.second.key == "lwsm:" + b.part.id; if (has && face) { if (who.empty()) head = headOf(p); else if (headOf(p) != head) continue; } if (has) who.push_back(cd::nameHash("LWSM_" + p.id)); open = open || (has && p.hero()); }
             addPart(b, who, open);
         };
         themes_ = c_.themes; addBiomes();
@@ -901,7 +920,7 @@ public:
         for (auto& s : spawnIn_) {
             std::string& t = edit("STUFF\\TERRAFORM\\THEMES\\" + upper(s.first) + ".TXT", ""); size_t at = std::string::npos, p = 0;
             for (auto& l : lines(t)) { size_t next = std::min(t.find('\n', p), t.size() - 1) + 1; if (at == t.npos && same(noComment(l), "Characters")) at = next; else if (at == p && noComment(l) == "{") { at = next; std::string add = spawnText(s.second, usualWeight(t)); t.insert(at, add); at = 0; break; } else if (at == p && noComment(l).empty()) at = next; p = next; }
-            if (at != 0) note("New characters can't be placed in " + pretty(s.first) + ": its file has an unexpected layout.");
+            if (at != 0 && std::any_of(s.second.begin(), s.second.end(), [](auto& x) { return x.chosen; })) note("New characters can't be placed in " + pretty(s.first) + ": its file has an unexpected layout.");
         }
         for (auto& x : capes) try { const cd::Attachment a = capeOf(x.second); capes::Cape k; k.owner = x.first; k.file = a.file; k.locator = a.locator; k.layer = a.layer; k.same = x.second.same; std::copy_n(a.offset, 16, k.offset); r_.worn.all.push_back(k); } catch (std::exception& e) { note("A cape: " + std::string(e.what()) + "."); }
         if (!minifigs_.empty()) list("CHARS\\BADGER_MINIFIG.CPJ", minifigs_);

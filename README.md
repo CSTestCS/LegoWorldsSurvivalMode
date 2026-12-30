@@ -27,7 +27,8 @@ own weapons and tools go back to being its own (see below).
   hand; pick a piece of armor to put it on, and again to take it off. When it breaks, it is gone from the backpack.
 - **Chests** can hold gear, made of any material, like the other things in them.
 - **The trader** sells finished gear for studs, in the game's own shop. **Friendly characters** who ask for an item may give gear
-  for it instead of one of the game's things. In the F8 workshop gear is only made, from bricks, and repaired.
+  for it instead of one of the game's things. The game's own weapons and tools cost 1,000 times what the game asks for them, unless
+  you give them another price in the app. In the F8 workshop gear is only made, from bricks, and repaired.
 - **Loot** in the F8 menu sets how often gear and bricks turn up: from enemies, digging, studs, chests, the trader and characters who
   trade, how many bricks terrain gives and what studs are worth.
 - **Health** doesn't come back by itself. Eat food: hold it and attack, or use the Food page in the F8 menu. Enemies and creatures
@@ -52,7 +53,8 @@ own weapons and tools go back to being its own (see below).
 - **Collecting:** whatever destroys terrain makes its bricks drop right there: the Landscape and Build Tools, spades, pickaxes,
   pneumatic hammers, explosions, things that dig where they land, and vehicles that dig, drill or flatten. They look like Gold
   Bricks made of that material, fall and bounce like studs, and are yours once you walk or drive over them. Like studs they blink and
-  disappear when nobody picks them up, here after two and a half minutes. A big dig drops a few bricks that are worth more each. The mod
+  disappear when nobody picks them up, here after two and a half minutes. Nothing you find is handed to you directly: what is in a
+  chest falls out of it too. A big dig drops a few bricks that are worth more each. The mod
   reads what was removed from the game's own terrain, so it is always the exact amount.
 - **Spending:** building, painting, placing copies and raising land use up exactly the bricks you put down. When a material runs
   out, the build stops there. Undo gives the bricks back. What vehicles and paint bolts leave behind is free.

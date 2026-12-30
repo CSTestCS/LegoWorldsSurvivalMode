@@ -3,6 +3,8 @@
 #include <random>
 #include "../src/copies.h"
 #include "../src/studio.h"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 using namespace content;
 static int failed = 0;
 #define CHECK(x) do { if (!(x)) { failed++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
@@ -161,6 +163,43 @@ static void capesTest() {
     } catch (std::exception& e) { CHECK(!"no exception"); printf("  %s\n", e.what()); }
     std::error_code ec; fs::remove_all(dir, ec);
 }
+// The game puts the head of the first character that a face belongs to on whoever gets that face. Here that is always their own.
+static void facesTest() {
+    const fs::path dir = fs::temp_directory_path() / ("lwsm_faces_test_" + std::to_string(std::random_device{}())), mod = dir / "SurvivalMode"; for (const char* n : {"characters", "parts", "items"}) fs::create_directories(mod / n); writeGame(dir); auto quiet = [](const std::string&) {};
+    {   // some of the game's characters are from before attachments had classes
+        cd::Attachment a; a.locator = 11; a.layer = 5; a.file = "FaceTex_Knight"; const cd::Rec now = attachment(a); cd::Rec old = now; old.body.erase(old.body.begin() + 8, old.body.begin() + 12); const auto b = cd::readAttachment(old), c = cd::readAttachment(now);
+        CHECK(b.old && b.type == 4 && b.locator == 11 && b.layer == 5 && b.file == "FaceTex_Knight" && cd::make(b, old).body == old.body && !c.old && c.file == b.file && cd::make(c, now).body == now.body);
+    }
+    try {
+        {   // a face without anything see-through: a yellow square with a black line
+            dat::Writer w; Files f; f.open(dir); const std::string owner = "        <character name=\"" + std::to_string(cd::nameHash("Cowboy")) + "\" />\r\n    </resource>\r\n";
+            w.add(Catalog::kMainXml, f.readText(Catalog::kMainXml) + "<resource_pool name=\"FaceTex\">\r\n    <resource path=\"FaceTex_Grin\" locator_id=\"11\" layer_id=\"5\" icon_path=\"grin\" unlocked_by_default=\"false\">\r\n" + owner + "</resource_pool>\r\n");
+            cd::File x(definition(kLists)); x.fields = settings(12); x.list("Texture")->push_back(cd::make(cd::Texture{1, 0, "Chars\\Super_Character_Texture\\FaceTex\\Grin"})); w.add("chars\\super_character\\facetex\\facetex_grin.cd", x.build());
+            tex::Image im = flat(256, 250, 200, 20); for (int y = 100; y < 110; y++) for (int q = 60; q < 200; q++) for (size_t c = 0; c < 3; c++) im.px[(size_t(y) * 256 + size_t(q)) * 4 + c] = 0; w.add("chars\\super_character_texture\\facetex\\grin_dx11.tex", tex::encodeDds(im, false));
+            Bytes b = w.build("x"); std::fill(b.begin() + 8, b.begin() + 12, 0); sm::writeFile(dir / "PATCH.DAT", text(b));
+        }
+        for (const char* n : {"bear", "smile"}) { sm::writeFile(mod / "parts" / (std::string(n) + ".txt"), std::string("name=") + n + "\npool=" + (*n == 'b' ? "Head Front" : "FaceTex") + "\n"); const tex::Image im = flat(64, 90, 60, 30); int size = 0; uint8_t* png = stbi_write_png_to_mem(im.px.data(), 256, 64, 64, 4, &size); sm::writeFile(mod / "parts" / (std::string(n) + ".png"), std::string((char*)png, size_t(size))); free(png); }
+        auto w = studio::openWorld(dir, quiet); const Catalog& c = w->catalog; std::string grin, head; for (auto& p : c.parts) { if (p.main.path == "FaceTex_Grin") grin = p.key; if (c.pools[size_t(p.pool)].name == "Head Front") head = p.key; } CHECK(!grin.empty() && !head.empty());
+        auto someone = [&](const char* id, const std::string& h, const std::string& f, bool white = false) { NewCharacter n; n.id = id; n.name = id; n.moves = "COWBOY"; n.spawns = true; if (!h.empty()) n.parts["Head Front"] = {h, white, {1, 1, 1}}; n.parts["FaceTex"] = {f}; sm::writeFile(mod / "characters" / (std::string(id) + ".txt"), toText(n)); };
+        someone("bear", "lwsm:bear", grin); someone("same", head, grin); someone("pale", head, grin, true); someone("none", "", grin); someone("cub", "lwsm:bear", "lwsm:smile"); someone("cub2", "lwsm:bear", "lwsm:smile"); someone("man", head, "lwsm:smile"); someone("ghost", "lwsm:bear", "lwsm:smile", true);
+        const auto rep = studio::rebuild(dir, *w, quiet, true); for (auto& n : rep.notes) printf("  note: %s\n", n.c_str()); CHECK(rep.notes.empty()); dat::Archive p((dir / rep.file).string(), true); const std::string x = text(p.read(Catalog::kMainXml));
+        struct Entry { std::string pool, path, tint; std::vector<int> who; }; std::vector<Entry> all; std::string pool; auto attr = [](const std::string& e, const char* k) { const std::string t = std::string(" ") + k + "=\""; size_t a = e.find(t); return a == e.npos ? std::string() : e.substr(a + t.size(), e.find('"', a + t.size()) - a - t.size()); };
+        for (size_t a = 0; (a = x.find('<', a)) != x.npos; a++) { const std::string e = x.substr(a, x.find('>', a) - a); if (!e.compare(0, 14, "<resource_pool")) pool = attr(e, "name"); else if (!e.compare(0, 10, "<resource ")) all.push_back({pool, attr(e, "path"), attr(e, "tint"), {}}); else if (!e.compare(0, 11, "<character ") && !all.empty()) all.back().who.push_back(atoi(attr(e, "name").c_str())); }
+        auto of = [&](const char* pool, int who) { std::vector<const Entry*> v; for (auto& e : all) if (e.pool == pool && std::count(e.who.begin(), e.who.end(), who)) v.push_back(&e); return v; }; std::set<std::string> faces;
+        for (const char* id : {"bear", "same", "pale", "none", "cub", "cub2", "man", "ghost", "survivor"}) {
+            const int me = cd::nameHash(std::string("LWSM_") + id); auto f = of("FaceTex", me); CHECK(f.size() == 1); if (f.size() != 1) continue; if (!strcmp(id, "survivor")) printf("the Survivor's face: %s, with %zu others\n", f[0]->path.c_str(), f[0]->who.size() - 1);
+            auto mine = of("Head Front", me), gets = of("Head Front", f[0]->who[0]); CHECK(mine.size() == (strcmp(id, "none") ? 1 : 0) && gets.size() == mine.size() && (mine.empty() || (mine[0]->path == gets[0]->path && mine[0]->tint == gets[0]->tint))); faces.insert(f[0]->path);
+            cd::File d(p.read(std::string("chars\\minifig\\lwsm\\lwsm_") + id + ".cd")); int on = 0; for (auto& r : *d.list("Attachment")) if (auto a = cd::readAttachment(r); a.locator == 11) { on++; CHECK(a.file == f[0]->path); } CHECK(on == 1);
+            if (!strcmp(id, "same") || !strcmp(id, "survivor")) { CHECK(f[0]->path == "FaceTex_Grin" && f[0]->who[0] == cd::nameHash("Cowboy"));  // the same head, so the game's own face is as it should be
+                continue; } CHECK(f[0]->path.find("FaceTex_LWSM_") == 0);
+            cd::File s(p.read("chars\\super_character\\facetex\\" + f[0]->path + ".cd")); const cd::Texture t = cd::readTexture(s.list("Texture")->at(0)); tex::Image im; CHECK(tex::decode(p.read(t.path + "_dx11.tex"), im)); if (strstr(t.path.c_str(), "smile")) continue;
+            CHECK(im.px[3] < 5 && im.px[(105 * size_t(im.w) + 130) * 4 + 3] > 250 && im.px[(105 * size_t(im.w) + 130) * 4] < 10);  // only the line is left, so a head of any color shows around it
+        }
+        CHECK(faces.size() == 7); cd::File l(p.read("chars\\badger_facetex.cpj")); std::set<std::string> listed; for (auto& r : *l.list("Char Def Files")) listed.insert(cd::readEntry(r).name); for (auto& f : faces) CHECK(f == "FaceTex_Grin" || listed.count(f));
+    } catch (std::exception& e) { CHECK(!"no exception"); printf("  %s\n", e.what()); }
+    std::error_code ec; fs::remove_all(dir, ec);
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) { fs::create_directories(argv[1]); writeGame(argv[1]); return 0; }  // only the made-up game, to look at the app with
     {   // compression
@@ -468,7 +507,7 @@ int main(int argc, char** argv) {
         }
         std::string mark; {   // every weapon and piece of armor is an item of the game's own
             auto in = sm::standinsFromText(sm::readFile(dir / "SurvivalMode" / "standins.txt")); CHECK(in.stands.size() == 900 && in.looks.size() == 5 && in.like.size() == 13 && in.shapes.size() == 14 && in.shapes.back().def == sm::kLooseBrick); const std::string list = get("chars\\items.txt"); std::set<int> seen; std::set<std::string> known; for (size_t at = 0; (at = list.find("item_type ", at)) != list.npos; at += 10) known.insert(list.substr(at + 10, list.find_first_of(" \r\n", at + 10) - at - 10));
-            for (auto& i : in.stands) { seen.insert(i.number); CHECK(known.count(i.type)); } for (auto& m : in.shapes) { seen.insert(m.number); CHECK(m.number < sm::kCopies && p.has("chars\\misc\\items\\" + m.file + "_dx11.gsc")); if (m.def == "custom_blade") mark = m.file.substr(5); } for (auto& m : in.shapes) {  // a copy of a model is told apart by what the mod changes in it, and still fits together
+            for (auto& i : in.stands) { seen.insert(i.number); CHECK(known.count(i.type)); } for (auto& m : in.shapes) { seen.insert(m.number); CHECK(m.number < sm::kCopies && p.has("chars\\misc\\items\\" + m.file + "_dx11.gsc") && p.has(in.folder + m.file + "_DX11.GSC")); if (m.def == "custom_blade") mark = m.file.substr(5); } for (auto& m : in.shapes) {  // a copy of a model is told apart by what the mod changes in it, and still fits together
                 Bytes a = p.read("chars\\misc\\items\\" + m.file + "_dx11.gsc"), b = p.read("chars\\misc\\items\\" + m.file + "_dx11.nxg_textures"); CHECK(!m.sceneIds.empty() && m.textureIds.size() == 1 && m.marks.size() >= 3 && m.marks[1] - m.marks[0] == size_t(models::kSkin * models::kSkin / 2) && !memcmp(&a[m.sceneIds[0]], &b[m.textureIds[0]], 16) && a[m.sceneIds[0] + 2] == 0); if (m.sceneIds.empty() || m.textureIds.empty()) continue;
                 copies::Name n; const std::string path = "x\\" + m.file + "_9001_DX11."; CHECK(copies::parse((path + "GSC").c_str(), n) && n.model == m.number && n.copy == 9001); copies::fill(m, n, 0, a.data(), a.size()); CHECK(copies::parse((path + "NXG_TEXTURES").c_str(), n)); copies::fill(m, n, 0, b.data(), b.size());
                 gsc::Model(a).firstMesh(); gsc::Textures t(b); CHECK(gameReads(a, 48) && models::findMark(&t.d[t.list[0].dds + 128]) == 9001 && !memcmp(&a[m.sceneIds[0]], &b[m.textureIds[0]], 16) && a[m.sceneIds[0] + 2] == 1);
@@ -508,7 +547,7 @@ int main(int argc, char** argv) {
     } catch (std::exception& e) { CHECK(!"no exception"); printf("  %s\n", e.what()); }
     try { studio::removePatch(dir); } catch (std::exception&) { CHECK(!"patch removal"); }
     CHECK(!fs::exists(dir / "PATCH0.DAT") && sm::readFile(dir / "PATCH.DAT") == theirs); std::error_code ec; fs::remove_all(dir, ec);
-    capesTest();
+    capesTest(); facesTest();
     if (failed) printf("%d FAILED\n", failed); else printf("content: all passed\n");
     return failed != 0;
 }

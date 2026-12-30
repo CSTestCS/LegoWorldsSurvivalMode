@@ -35,17 +35,24 @@ static void* makeItem(void* m, void* world, ItemType* t, void* d, uint8_t e, con
 static void* bodyOf(Item3* i) { return i; }
 static void push(Item3* b, Item3* i, const float* v) { FINE(b == i && v[1] > 0); i->pushed = true; }
 static void moment(float);
+// A chest: whoever opens it holds up what is in it, and then it is theirs.
+struct Chest { alignas(16) uint8_t b[0x70]; int amount[0x50 / 4]; }; static int sprayed, handed;
+static void spray(uint8_t* e, int lo, int hi, int n, bool) { FINE(lo == 10 && hi == 20 && n == 100 && of<void*>(e, 0x38) == who); sprayed++; }
+static void hand(uint8_t* e) { sprayed++; handed++; void* nobody[4] = {}; collect(&owned, of<ItemType*>(e, 0x50), nobody, 0); }
+static void openChest(ItemType* what) { Chest c{}; of<void*>(c.b, 0x28) = c.amount; of<void*>(c.b, 0x38) = who; of<void*>(c.b, 0x50) = what; c.amount[0x48 / 4] = 10; c.amount[0x4C / 4] = 20; ((void (*)(uint8_t*))(image + 0xB9E3F0))(c.b); }
 
 static void buildPickups() {
     const std::pair<uint32_t, void*> all[] = {{0x44F600, (void*)makeRequest}, {0x450440, (void*)endRequest}, {0x455C90, (void*)askFor}, {0x453E40, (void*)isLoaded}, {0x453AB0, (void*)sceneOf}, {0x4522C0, (void*)letFileGo}, {0x1F5710, (void*)findShape}, {0x1F5650, (void*)isShape},
         {0xE450B0, (void*)newParams}, {0xE4ADE0, (void*)fromKind}, {0xE4DE60, (void*)dropPart}, {0x58E6C0, (void*)endParams}, {0xE76020, (void*)removePart}, {0x796310, (void*)worldOf}, {0x7B2CC0, (void*)frameTime}, {0x7D6FB0, (void*)playSound}, {0xC8E520, (void*)bodyOf}, {0xC8EAF0, (void*)push}};
     for (auto& f : all) plant(f.first, {}, {}, f.second);
+    plant(0xB9E720, {}, {}, (void*)spray);
+    plant(0xB9E3F0, {0x40, 0x57, 0x48, 0x83, 0xEC, 0x60, 0x48, 0xC7, 0x44, 0x24, 0x30, 0xFE, 0xFF, 0xFF, 0xFF}, {0x48, 0x83, 0xC4, 0x60, 0x5F}, (void*)hand);
     auto put = [](void* to, void* p) { memcpy(to, &p, 8); }; put(image + 0x2A8D2D8, disk); put(image + 0x2B06B48, partKinds); put(image + 0x2B06208, loose); *(int*)(image + 0x28E3A0C) = kRoom; put(image + 0x2A98F58, sounds); *(int16_t*)(image + 0x2114704) = 321; put(land + 0x1C0, land + 0x100);
     passing = moment; static void* ways[0x200 / 8]; ways[0x1A8 / 8] = (void*)makeItem; put(image + 0x30000, ways); put(image + 0x2AA19D8, image + 0x30000);
 }
 // A moment passes: files arrive, and what is loose falls to the ground, gets older and disappears in the end.
 static void moment(float dt) {
-    for (size_t i = 0; i < loading.size();) { Handle* h = loading[i]; if (h->job && --h->job->wait <= 0) { h->file = missing ? nullptr : h->job; if (h->file) loadedFiles.insert(h->file->path); h->job = nullptr; loading.erase(loading.begin() + long(i)); } else i++; }
+    for (size_t i = 0; i < loading.size();) { Handle* h = loading[i]; if (h->job && --h->job->wait <= 0) { std::string at = h->job->path; for (char& c : at) c = c == '\\' ? '/' : char(tolower(c)); h->file = missing || at.compare(0, 17, "chars/misc/lwsm/m") ? nullptr : h->job; if (h->file) loadedFiles.insert(h->file->path); h->job = nullptr; loading.erase(loading.begin() + long(i)); } else i++; }
     for (auto& x : loose) if (of<void*>(x, 0x28)) { of<float>(x, 0xE8) += dt; if ((of<float>(x, 0xEC) -= dt) <= 0) removePart(x, 0, 0); }
 }
 static int lyingBricks() { int n = 0; for (auto& x : loose) n += of<void*>(x, 0x28) != nullptr; return n; }

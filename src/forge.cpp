@@ -1106,7 +1106,7 @@ static void itemsTab() {
         size_t i; if (pick("Works like", shown, v.size() + 1, [&](size_t k) { return k ? v[k - 1]->name : std::string("Automatic"); }, i)) { d.like = i ? v[i - 1]->source : ""; ch = true; } ImGui::SetItemTooltip("The way you use it in the game: swinging, shooting, digging and so on");
     }
     ch |= amount("Durability", d.durability, 1, 500, "%d");
-    ch |= ImGui::InputInt("Price", &d.price, 50, 500);
+    ch |= ImGui::InputInt("Price", &d.price, d.game ? 10000 : 50, d.game ? 100000 : 500);
     ImGui::PopItemWidth();
     if (d.slot < sm::WEAPON && !d.game) perksUi(d.perks, ch);
     ImGui::SeparatorText("Look");
@@ -1130,7 +1130,7 @@ static void itemsTab() {
             ImGui::ColorButton("##c", {mat.rgb[0], mat.rgb[1], mat.rgb[2], 1}, ImGuiColorEditFlags_NoTooltip, {ImGui::GetTextLineHeight(), ImGui::GetTextLineHeight()}); ImGui::SameLine();
             if (ImGui::Selectable(mat.name.c_str(), g_gear.material == m, ImGuiSelectableFlags_SpanAllColumns)) g_gear.material = m;
             ImGui::SetItemTooltip("%s", sm::effectText(mat).c_str());
-            ImGui::TableNextColumn(); ImGui::Text("%d%%", s.power); ImGui::TableNextColumn(); ImGui::Text("%d", s.durability); ImGui::TableNextColumn(); ImGui::Text("%d", s.price); ImGui::PopID();
+            ImGui::TableNextColumn(); ImGui::Text("%d%%", s.power); ImGui::TableNextColumn(); ImGui::Text("%d", s.durability); ImGui::TableNextColumn(); ImGui::TextUnformatted(sm::grouped(s.price).c_str()); ImGui::PopID();
         }
         ImGui::EndTable();
     }

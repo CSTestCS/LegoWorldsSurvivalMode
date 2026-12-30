@@ -72,6 +72,7 @@ static uint8_t* findPlayer() {
 }
 static std::unordered_map<std::string, uint8_t*> g_types;  // game thread only. Items stay where they are once the game has read its list
 static uint8_t* typeOf(const std::string& name) { auto it = g_types.find(name); if (it != g_types.end()) return it->second; uint8_t* t = global(kItems) ? call<uint8_t*>(0x522300, global(kItems), name.c_str()) : nullptr; if (t) g_types[name] = t; return t; }
+static std::string nameOf(const uint8_t* type) { char n[33] = {}; for (size_t i = 0; type && i < 32; i++) if (!(n[i] = look<char>(type, 0x10 + i))) break; return n; }
 // How the player stands with an item or character: 0 unknown, 1 discovered, 2 owned, 3 owned and new.
 static int stateOf(uint8_t* list, const char* name, uint8_t** entry = nullptr) { uint8_t* e = call<uint8_t*>(0x6958E0, list, name); if (entry) *entry = e; return e ? call<int>(0x6A74D0, e, 0) : 0; }
 static uint8_t* carried(uint8_t* who, uint8_t* type) { uint8_t* m = at<uint8_t*>(who, 0x780); return m ? call<uint8_t*>(0x696870, m, at<int>(type, 0x448), 0, uintptr_t(1), uintptr_t(0)) : nullptr; }
@@ -337,7 +338,7 @@ static uintptr_t hkTake(uint8_t* who, uint8_t* type, uintptr_t keep) {
 // A chest asks for something the player doesn't have yet.
 typedef uint8_t* (*LootFn)(uint8_t*, uintptr_t, uintptr_t, uintptr_t); static LootFn g_loot;
 static uint8_t* hkLoot(uint8_t* list, uintptr_t b, uintptr_t c, uintptr_t d) {
-    uint8_t* theirs = g_loot(list, b, c, d); if (!g_on) return theirs;
+    uint8_t* theirs = g_loot(list, b, c, d); if (!g_on) return theirs; drops::g_inside = nameOf(theirs);
     const std::string name = theirs ? std::string((const char*)theirs + 0x10, strnlen((const char*)theirs + 0x10, 32)) : ""; std::string type, label, like, model;
     {
         std::lock_guard<std::mutex> l(g_lock); bool gear = false; for (auto& x : g_game.defs) gear = gear || (x.game && x.source == name);
@@ -346,7 +347,7 @@ static uint8_t* hkLoot(uint8_t* list, uintptr_t b, uintptr_t c, uintptr_t d) {
         const sm::Stand* s = g_game.standOf(n); type = s->type; const sm::Owned& o = g_game.waiting.back(); label = g_game.label(o); like = g_game.like[o.def]; model = g_game.modelOf(o);
     }
     uint8_t* mine = nullptr; safely("A chest", [&] { mine = typeOf(type); if (!mine) return; takeAway(list, player(), mine); if (!become(mine, like, model)) { mine = nullptr; return; } show(mine, label); });
-    static int told; if (mine && told < 10) { told++; logLine("a chest gives a %s", label.c_str()); }
+    static int told; if (mine && told < 10) { told++; logLine("a chest has a %s in it", label.c_str()); }
     return mine ? mine : theirs;
 }
 

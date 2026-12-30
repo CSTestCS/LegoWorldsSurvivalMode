@@ -149,7 +149,7 @@ inline Body read(const gsc::Bytes& d) {
         std::map<uint32_t, uint32_t> seen; bool lit = false; for (uint32_t k = 0; k < a.count; k++) {
             const uint8_t* q = &d[ib.at + size_t(a.first + k) * 2]; const uint32_t v = a.base + uint32_t(q[0] | q[1] << 8); if (v >= b.count) throw Bad("unexpected mesh"); auto f = seen.emplace(v, uint32_t(l.mesh.verts.size())); l.mesh.idx.push_back(f.first->second); if (!f.second) continue;
             const uint8_t* e = &d[b.at + size_t(v) * size_t(b.s.stride)]; auto h = [&](const gsc::Attr* x, int n) { return gsc::fromHalf(uint16_t(e[x->offset + n * 2] | e[x->offset + n * 2 + 1] << 8)); }; gsc::Vert o; o.p = {h(po, 0), h(po, 1), h(po, 2)}; if (uo && (uo->type == 5 || uo->type == 6)) { o.u = h(uo, 0); o.v = h(uo, 1); } l.mesh.verts.push_back(o);
-            std::array<float, 2> w{}; if (wr && wr->type == 4) memcpy(w.data(), e + wr->offset, 8); else if (wr && (wr->type == 5 || wr->type == 6)) w = {h(wr, 0), h(wr, 1)}; l.wrap.push_back(w); if (wr && !lit && (!co || e[co->offset] == 255)) { lit = true; l.plain[0] = w[0]; l.plain[1] = w[1]; }
+            std::array<float, 2> w{}; if (wr && (wr->type == 2 || wr->type == 4)) memcpy(w.data(), e + wr->offset, 8); else if (wr && (wr->type == 5 || wr->type == 6)) w = {h(wr, 0), h(wr, 1)}; l.wrap.push_back(w); if (wr && !lit && (!co || e[co->offset] == 255)) { lit = true; l.plain[0] = w[0]; l.plain[1] = w[1]; }
             rig::Weight x; if (!a.slots.empty()) for (int n = 0; n < 4; n++) if (e[bo->offset + n] < a.slots.size()) { x.bone[n] = e[bo->offset + n]; x.w[n] = e[wo->offset + n] / 255.f; } l.weights.push_back(x);
         }
     }); } catch (std::exception&) { out.limbs.clear(); }

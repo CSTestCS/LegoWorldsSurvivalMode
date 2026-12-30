@@ -130,7 +130,7 @@ inline std::vector<sm::ItemDef> gearOf(const content::Catalog& c, const content:
         d.power = thing ? 5 : tool ? 15 : int(30 + 120 * std::sqrt(float(i.damage) / most)) + (i.blast ? 40 : 0) + (heavy ? 15 : 0); d.durability = tool || thing ? 110 : gun ? 60 : heavy ? 100 : 80;
         if (has({"PICKAXE", "PICK_AXE", "PICK AXE", "SHOVEL", "SPADE"})) d.dig = 60; else if (has({"JACKHAMMER", "JACK_HAMMER", "PNEUMATIC", "DRILL"})) d.dig = 100;
         d.uses = !d.dig && (gun || tool || thing);
-        d.price = i.price > 0 ? std::clamp(i.price, 100, 20000) : 300 + 6 * d.power + 5 * d.dig; sm::sanitize(d); if (models) (*models)[d.id] = file; v.push_back(d);
+        d.price = (i.price > 0 ? std::clamp(i.price, 100, 20000) : 300 + 6 * d.power + 5 * d.dig) * sm::kGamePrice; sm::sanitize(d); if (models) (*models)[d.id] = file; v.push_back(d);
     }
     return v;
 }

@@ -52,12 +52,16 @@ inline bool fromFile(const std::string& s, Model& m) {
     return p == s.size();
 }
 // weights: the numbers of the draw's own bones. plain: what the game's second set of picture coordinates says where nothing is worn or dirty.
-inline Packed pack(const gsc::Mesh& g, const std::vector<rig::Weight>& w, const gsc::Stream& s, const float plain[2]) {
+// shade: how much of the light around gets to each corner, like the game has it in the color of the corners.
+inline Packed pack(const gsc::Mesh& g, const std::vector<rig::Weight>& w, const gsc::Stream& s, const float plain[2], const std::vector<uint8_t>& shade = {}) {
     Packed p; if (g.verts.empty() || g.verts.size() > 65535) return p;
     p.verts = uint32_t(g.verts.size()); p.stride = uint32_t(s.stride); gsc::Stream known; known.stride = s.stride; for (auto& a : s.attrs) if (a.use <= 3 || a.use == 5) known.attrs.push_back(a); p.data = gsc::packStream(g, known);
     for (size_t i = 0; i < g.verts.size(); i++) for (auto& a : s.attrs) {
         uint8_t* q = &p.data[i * size_t(s.stride) + a.offset];
-        if (a.use == 7 && a.type == 4) { const float f[4] = {plain[0], plain[1], g.verts[i].u, g.verts[i].v}; memcpy(q, f, 16); }
+        if (a.use == 2 && gsc::typeSize(a.type) == 4 && i < shade.size()) q[0] = q[1] = q[2] = shade[i];
+        else if (a.use == 7 && a.type == 2) memcpy(q, plain, 8);
+        else if (a.use == 7 && a.type == 5) for (int k = 0; k < 2; k++) { const uint16_t h = gsc::toHalf(plain[k]); memcpy(q + k * 2, &h, 2); }
+        else if (a.use == 7 && a.type == 4) { const float f[4] = {plain[0], plain[1], g.verts[i].u, g.verts[i].v}; memcpy(q, f, 16); }
         else if (a.use == 7 && a.type == 6) { const float f[4] = {plain[0], plain[1], g.verts[i].u, g.verts[i].v}; for (int k = 0; k < 4; k++) { const uint16_t h = gsc::toHalf(f[k]); memcpy(q + k * 2, &h, 2); } }
         else if (a.use == 9 && gsc::typeSize(a.type) == 4 && i < w.size()) for (int k = 0; k < 4; k++) q[k] = w[i].w[k] > 0 ? w[i].bone[k] : 0;
         else if (a.use == 10 && gsc::typeSize(a.type) == 4 && i < w.size()) { int left = 255; for (int k = 3; k > 0; k--) { q[k] = uint8_t(std::clamp(std::lround(w[i].w[k] * 255), 0L, long(left))); left -= q[k]; } q[0] = uint8_t(left); }  // the first is the heaviest and takes what rounding leaves

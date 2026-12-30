@@ -350,13 +350,39 @@ static bool limbAt(Ctx* c, const limbs::Draw& d, rig::P3& at) {
     at = d.spot; if (d.slot >= 0) { const float* bones = t.bones ? numbersAt(c, s, t.bones - 1u, 2496) : nullptr; if (!bones) return false; at = rig::at(at, rig::fromBone(bones + d.slot * 12)); }
     at = rig::at(at, rig::fromPlace(place)); return true;
 }
+// The game's body has pictures of how its surface is tilted and how glossy it is, made for the game's own shapes. On another shape they would
+// tilt it any which way, and it would catch the green light from the ground where it shouldn't. So another shape is drawn with an even
+// surface, and as glossy as the game's is on average.
+struct Even {
+    Ctx* c; ID3D11ShaderResourceView* had[16] = {}; uint16_t slots = 0; void set(UINT s, ID3D11ShaderResourceView* v) { if (!v || (slots >> s & 1)) return; c->PSGetShaderResources(s, 1, &had[s]); slots |= uint16_t(1 << s); g_orig.PSSetShaderResources(c, s, 1, &v); }
+    static ID3D11ShaderResourceView* flat(ID3D11Device* dev) {
+        static ID3D11ShaderResourceView* v = nullptr; static bool tried = false; if (tried) return v;
+        tried = true; const float px[4] = {.5f, .5f, 1, .5f}; const D3D11_TEXTURE2D_DESC d{1, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0}; const D3D11_SUBRESOURCE_DATA r{px, 16, 0};
+        ID3D11Texture2D* t = nullptr; if (SUCCEEDED(g_createTexture(dev, &d, &r, &t)) && t) { g_createSrv(dev, t, nullptr, &v); t->Release(); } return v;
+    }
+    static ID3D11ShaderResourceView* average(ID3D11Device* dev, ID3D11ShaderResourceView* of) {  // the smallest size of the same picture, kept with it
+        static const GUID kAverage = {0x2d94c1ab, 0x77e3, 0x4f06, {0x8a, 0x51, 0x0b, 0x9c, 0xe4, 0x36, 0x7d, 0x12}}; ID3D11ShaderResourceView* v = nullptr; UINT n = sizeof v; if (SUCCEEDED(of->GetPrivateData(kAverage, &n, &v)) && v) return v;
+        D3D11_SHADER_RESOURCE_VIEW_DESC d; of->GetDesc(&d); if (d.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) return nullptr;
+        ID3D11Resource* r = nullptr; of->GetResource(&r); if (!r) return nullptr; ID3D11Texture2D* t = nullptr; r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t); r->Release(); if (!t) return nullptr;
+        D3D11_TEXTURE2D_DESC x; t->GetDesc(&x); if (x.MipLevels > 1) { d.Texture2D.MostDetailedMip = x.MipLevels - 1; d.Texture2D.MipLevels = 1; g_createSrv(dev, t, &d, &v); } t->Release();
+        if (v) { of->SetPrivateDataInterface(kAverage, v); v->AddRef(); } return v;
+    }
+    explicit Even(Ctx* ctx) : c(ctx) {
+        ID3D11PixelShader* ps = nullptr; c->PSGetShader(&ps, nullptr, nullptr); if (!ps) return; shader::Pixel p; UINT n = sizeof p; const bool known = SUCCEEDED(ps->GetPrivateData(kSlots, &n, &p)) && n == sizeof p; ps->Release(); if (!known || (!p.bumps && !p.shine)) return;
+        ID3D11Device* dev = nullptr; c->GetDevice(&dev); if (!dev) return;
+        for (UINT s = 0; s < 16; s++) if (p.bumps >> s & 1) set(s, flat(dev));
+        if (p.shine) { ID3D11ShaderResourceView* v = nullptr; c->PSGetShaderResources(p.shine - 1u, 1, &v); if (v) { ID3D11ShaderResourceView* a = average(dev, v); set(p.shine - 1u, a); drop(a); v->Release(); } }
+        dev->Release(); static bool told; if (!told && slots) { told = true; logLine("the player's own limbs have an even surface (pictures %x)", unsigned(slots)); }
+    }
+    ~Even() { for (UINT s = 0; s < 16; s++) if (slots >> s & 1) { g_orig.PSSetShaderResources(c, s, 1, &had[s]); drop(had[s]); } }
+};
 static bool swapLimb(Ctx* c, int i, int number, UINT instances, UINT firstInstance) {
     const Limbs* l = g_limbs[number]; if (!l || size_t(i) >= l->use.size() || l->use[size_t(i)] == limbs::AS_IT_IS) return false;
     if (l->use[size_t(i)] == limbs::NOTHING) return true;
     const Limbs::One& m = l->meshes[size_t(l->use[size_t(i)])]; ID3D11Buffer *vb = nullptr, *ib = nullptr; UINT stride = 0, offset = 0, io = 0; DXGI_FORMAT f; c->IAGetVertexBuffers(0, 1, &vb, &stride, &offset); bool ok = vb && stride == m.stride;
     if (ok) {
         const UINT zero = 0; c->IAGetIndexBuffer(&ib, &f, &io); c->IASetVertexBuffers(0, 1, &m.vb, &m.stride, &zero); c->IASetIndexBuffer(m.ib, DXGI_FORMAT_R16_UINT, 0);
-        if (instances) g_orig.DrawIndexedInstanced(c, m.count, instances, 0, 0, firstInstance); else g_orig.DrawIndexed(c, m.count, 0, 0);
+        { const Even even(c); if (instances) g_orig.DrawIndexedInstanced(c, m.count, instances, 0, 0, firstInstance); else g_orig.DrawIndexed(c, m.count, 0, 0); }
         c->IASetVertexBuffers(0, 1, &vb, &stride, &offset); c->IASetIndexBuffer(ib, f, io); drop(ib);
         static bool told; if (!told) { told = true; logLine("a limb of the player's own is drawn in place of the game's"); }
     } else { static bool told; if (!told) { told = true; logLine("the game's body has %u bytes a corner, not %u", stride, m.stride); } }

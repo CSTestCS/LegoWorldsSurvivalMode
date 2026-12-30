@@ -110,16 +110,17 @@ struct Material { int material = 0, source = 0; std::string file, name; Color ti
 inline Material readMaterial(const Rec& r) { Reader x{r.body}; Material m; m.material = x.i(); m.source = x.i(); m.file = x.s(); m.name = x.s(); for (Color& c : m.tint) c = {x.f(), x.f(), x.f()}; return m; }
 inline Rec make(const Material& m) { Rec r{"Character Material", {}}; put(r.body, 0); put(r.body, uint32_t(m.material)); put(r.body, uint32_t(m.source)); putS(r.body, m.file); putS(r.body, m.name); for (auto& c : m.tint) { putF(r.body, c.r); putF(r.body, c.g); putF(r.body, c.b); } return r; }
 
-struct Attachment { int id = 0, classes = int(0xF0000000), type = 4, locator = 0, layer = 0; Color tint; float offset[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; uint8_t parentAlpha = 1; std::string file; uint8_t filter = 0; std::string object; size_t rest = 0; };
-inline Attachment readAttachment(const Rec& r) {
-    Reader x{r.body}; Attachment a; a.id = x.i(); a.classes = x.i(); a.type = x.i(); a.locator = x.c(); a.layer = x.i(); a.tint = {x.f(), x.f(), x.f()};
+struct Attachment { int id = 0, classes = int(0xF0000000), type = 4, locator = 0, layer = 0; Color tint; float offset[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; uint8_t parentAlpha = 1; std::string file; uint8_t filter = 0; std::string object; size_t rest = 0; bool old = false; };  // old: from before there were classes, which some of the game's characters still are
+inline Attachment readAttachment(const Rec& r, bool old) {
+    Reader x{r.body}; Attachment a; a.old = old; a.id = x.i(); if (!old) a.classes = x.i(); a.type = x.i(); a.locator = x.c(); a.layer = x.i(); a.tint = {x.f(), x.f(), x.f()};
     for (float& f : a.offset) f = x.f();
     a.parentAlpha = x.c(); a.file = x.s(); a.filter = x.c(); a.object = x.s(); a.rest = x.p; return a;
 }
+inline Attachment readAttachment(const Rec& r) { try { return readAttachment(r, false); } catch (Bad&) { return readAttachment(r, true); } }
 // The fields after the object name (collision, light, ...) are taken from an existing record, which must be an attachment.
 inline Rec make(const Attachment& a, const Rec& like) {
-    size_t rest = readAttachment(like).rest; Rec r{like.cls, {}}; Bytes& b = r.body;
-    put(b, 0); put(b, uint32_t(a.id)); put(b, uint32_t(a.classes)); put(b, uint32_t(a.type)); b.push_back(uint8_t(a.locator)); put(b, uint32_t(a.layer)); putF(b, a.tint.r); putF(b, a.tint.g); putF(b, a.tint.b);
+    const Attachment was = readAttachment(like); const size_t rest = was.rest; Rec r{like.cls, {}}; Bytes& b = r.body;
+    put(b, 0); put(b, uint32_t(a.id)); if (!was.old) put(b, uint32_t(a.classes)); put(b, uint32_t(a.type)); b.push_back(uint8_t(a.locator)); put(b, uint32_t(a.layer)); putF(b, a.tint.r); putF(b, a.tint.g); putF(b, a.tint.b);
     for (float f : a.offset) putF(b, f);
     b.push_back(a.parentAlpha); putS(b, a.file); b.push_back(a.filter); putS(b, a.object); b.insert(b.end(), like.body.begin() + long(rest), like.body.end()); return r;
 }

@@ -8,6 +8,20 @@ static int failed = 0;
 static int M(const char* id) { return findMaterial(id); }
 #define B(t, id) t.bricks(M(id))
 
+// What the game asks for its own weapons is a thousandth of what they cost here. Making and fixing them isn't any dearer.
+static void prices() {
+    ItemDef d; d.id = "game_sword"; d.name = "Sword"; d.slot = WEAPON; d.game = true; d.power = 50; d.durability = 100; d.price = 900 * kGamePrice; sanitize(d); ItemDef own = d; own.game = false; own.custom = true; own.id = "own"; own.price = 900; int plain = -1; for (int i = 0; i < materialCount(); i++) if (gMaterials[size_t(i)].price == 1) plain = i; if (plain < 0) plain = 0;
+    const Stats a = statsFor(d, plain), b = statsFor(own, plain); CHECK(a.price >= 999 * b.price && a.price <= 1001 * b.price && a.bricks == b.bricks && d.price == 900000);
+    Survival t; t.defs.push_back(d); t.defs.push_back(own); Owned x{"game_sword", plain, 50}, y{"own", plain, 50}; CHECK(std::abs(t.repairPrice(x) - t.repairPrice(y)) <= 1 && t.repairBricks(x) == t.repairBricks(y) && t.askingPrice(x) == (int64_t(a.price) * 3 + 25) / 50 * 50);
+    t.defs[t.defs.size() - 2].price = kMostPrice; for (int i = 0; i < materialCount(); i++) { x.material = i; CHECK(t.askingPrice(x) > 0 && t.askingPrice(x) <= kMostPrice && statsFor(*t.def("game_sword"), i).price >= 0); }
+    CHECK(gearDef("game_sword", itemToText(d)).price == 900000 && itemToText(d).find("studs=1000") != std::string::npos && itemToText(own).find("studs=") == std::string::npos && grouped(900000) == "900,000" && grouped(1234567) == "1,234,567" && grouped(12) == "12" && grouped(-1000) == "-1,000");
+    // Bricks that can't lie there like studs do lie there as an item, and are bricks again once picked up.
+    std::string s = "folder CHARS\\MISC\\\nlike sword SWORD\n"; for (int i = 1; i <= 30; i++) s += "slot " + std::to_string(i) + " P" + std::to_string(i) + "\n"; s += "model 50 LWSM\\M50 material_brick\n"; const Standins in = standinsFromText(s); CHECK(in.folder == "CHARS\\MISC\\");
+    Survival k; k.places(in); k.setEnabled(true); const int64_t had = k.cells[1]; CHECK(k.looseItem({1, 24}, 10) && k.looseItem({1, 12}, 12) && k.dropped.size() == 1 && k.waiting.size() == 1 && k.toText().find("waiting") == std::string::npos); k.pickedUp(k.waiting[0].stand); CHECK(k.cells[1] == had + 36 && k.waiting.empty()); size_t bag = k.bag.size();
+    int n = 0; for (int i = 0; i < 40; i++) n += k.looseItem({i, 12}, 20); CHECK(n == int(Survival::kBrickItems) && k.bag.size() == bag); k.expire(1000); CHECK(k.waiting.empty());
+    // What a chest had in it lies in front of the player.
+    k.gearDrops = true; k.dropped.clear(); k.defs.push_back(d); k.defs.back().id = "sword"; k.messages.clear(); k.waiting.push_back({"sword", 1, 5, 7}); CHECK(k.outOfChest("P7", {}) && k.dropped.size() == 1 && k.dropped[0].stand == 7 && k.dropped[0].away && k.bag.size() == bag && !k.outOfChest("P8", {}) && !k.outOfChest("Apple", {}));
+}
 static ItemDef gear(const char* id, const char* name, int slot, int power, int lasts, int price) { ItemDef d; d.id = id; d.name = name; d.slot = slot; d.power = power; d.durability = lasts; d.price = price; d.custom = true; return d; }
 // A player who has a wooden set of things made in Forge.
 struct Player : Survival {
@@ -17,6 +31,7 @@ struct Player : Survival {
 };
 
 int main() {
+    prices();
     // Nobody starts with armor, a weapon or bricks. Only the tools are there, because nothing could be built without them.
     { Survival t; t.setEnabled(true); CHECK(t.bag.size() == 5 && t.protection() == 0 && t.weaponBonus() == 0); for (int k = HEAD; k <= WEAPON; k++) CHECK(t.equipped[k] < 0); for (auto c : t.cells) CHECK(c == 0); CHECK(builtinItems().size() == 5); }
     Player s;

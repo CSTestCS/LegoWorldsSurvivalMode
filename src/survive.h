@@ -5,7 +5,7 @@
 namespace survive {
 static std::atomic<bool> g_food{false}, g_mend{false}, g_lava{false}, g_speed{false}, g_jump{false}, g_gifts{false}, g_locks{false};
 static thread_local bool t_lava;
-static constexpr uint32_t kHealth = 0xEAF8D0, kMost = 0xEAFF40, kSetHealth = 0xEBB8F0, kButtons = 0xEB0170, kSpeed = 0xEB5AA0, kNames = 0x2A995E8, kNumber = 0x60DBB0, kFind = 0xC884C0, kUnlock = 0xC86BE0, kGifts = 0x2A98F48;
+static constexpr uint32_t kHealth = 0xEAF8D0, kMost = 0xEAFF40, kSetHealth = 0xEBB8F0, kButtons = 0xEB0170, kSpeed = 0xEB5AA0, kNames = 0x2A995E8, kNumber = 0x60DBB0, kFind = 0xC884C0, kGifts = 0x2A98F48;
 static constexpr uint32_t kHits[] = {0x33D0168, 0x33D0170, 0x2AAB818};                   // the buttons that swing what is in hand
 static int health(uint8_t* who) { return int8_t(call<char>(kHealth, who)); }
 static int most(uint8_t* who) { return int8_t(call<char>(kMost, who)); }
@@ -13,7 +13,6 @@ static void heal(uint8_t* who, int to) { call(kSetHealth, who, uintptr_t(uint8_t
 
 // --- Food -------------------------------------------------------------------------------------------------------------------------
 static std::mutex g_m; static std::string g_wanted;                                      // what the player chose in the menu. g_m guards it
-static std::string nameOf(const uint8_t* type) { char n[33] = {}; for (size_t i = 0; type && i < 32; i++) if (!(n[i] = look<char>(type, 0x10 + i))) break; return n; }
 // "APPLE_GREEN" and "AppleGreen" are "Apple green".
 static std::string spoken(const std::string& id) {
     std::string o; for (size_t i = 0; i < id.size(); i++) { const char c = id[i]; const bool big = c >= 'A' && c <= 'Z'; if (c == '_' || c == '-' || c == ' ') { if (!o.empty() && o.back() != ' ') o += ' '; continue; } if (big && i && id[i - 1] >= 'a' && id[i - 1] <= 'z') o += ' '; o += char(o.empty() ? toupper(uint8_t(c)) : tolower(uint8_t(c))); } return o;
@@ -189,12 +188,18 @@ static void numbers() {
     std::map<std::string, std::string> all; { std::lock_guard<std::mutex> l(g_lock); all = g_game.names; } uint8_t* names = global(kNames); if (!names) return;
     for (auto& n : all) if (const int i = call<int>(kNumber, names, n.first.c_str()); i >= 0) g_numbers[i] = n.first;
 }
+// Finding or unlocking someone is something the game says to everyone who listens, and the list of who is unlocked is one of those.
+static constexpr uint32_t kSay = 0x0FF150, kFound = 0x2AC5630, kFoundData = 0x17E56F0;
+static void say(int number, int what) {                                                   // what: 0 found, 1 unlocked
+    struct alignas(16) { void* table; int from, a; int number, what; uint8_t always, b[7]; void* nobody[3]; void* c; } data = {g_base + kFoundData, -1, 0, number, what, 1, {}, {}, nullptr}; static_assert(sizeof data == 0x40 && offsetof(decltype(data), number) == 0x10 && offsetof(decltype(data), always) == 0x18 && offsetof(decltype(data), nobody) == 0x20);
+    call(kSay, g_base + kFound, uintptr_t(0), (void*)&data);
+}
 static void people() {
     uint8_t* folk = global(kPeople); if (!folk) return;
     numbers(); std::set<std::string> met, theirs; std::vector<std::pair<int, bool>> give;
     std::map<std::string, sm::Locked> locks; std::set<std::string> earned, seen; { std::lock_guard<std::mutex> l(g_lock); locks = g_game.locks; earned = g_game.earned; seen = g_game.met; }
     for (auto& n : g_numbers) { const int s = stateOf(folk, n.second.c_str()); if (s >= 1) met.insert(n.second); if (s >= 2) theirs.insert(n.second); auto k = locks.find(n.second); if (s < 2 && k != locks.end() && earned.count(n.second) && (s == 1 || seen.count(n.second) || !k->second.how.find)) give.push_back({n.first, s == 0}); }
-    for (auto& g : give) { alignas(16) uint8_t nobody[0x20] = {}; if (g.second) call(kFind, folk, g.first, 1, (void*)nobody); memset(nobody, 0, sizeof nobody); const std::string& id = g_numbers[g.first]; if (stateOf(folk, id.c_str()) < 2) call(kUnlock, folk, g.first, 1, (void*)nobody); const int now = stateOf(folk, id.c_str()); static std::set<std::string> told; if (now >= 2) theirs.insert(id); if (told.insert(id).second) logLine(now >= 2 ? "%s is unlocked" : "%s should be unlocked, but the game says no (%d)", id.c_str(), now); }
+    for (auto& g : give) { const std::string& id = g_numbers[g.first]; if (g.second) say(g.first, 0); if (stateOf(folk, id.c_str()) < 2) say(g.first, 1); const int now = stateOf(folk, id.c_str()); static std::set<std::string> told; if (now >= 2) theirs.insert(id); if (told.insert(id).second) logLine(now >= 2 ? "%s is unlocked" : "%s should be unlocked, but the game says no (%d)", id.c_str(), now); }
     std::lock_guard<std::mutex> l(g_lock); for (auto& m : met) if (g_game.met.insert(m).second) g_game.dirty = true;
     for (auto& t : theirs) g_game.unlocked.insert(t);
 }
@@ -214,13 +219,9 @@ static uintptr_t hkEvent(uint8_t* folk, void*** event, uint8_t* data) {
 // --- The first world --------------------------------------------------------------------------------------------------------------------
 // Its quests can't go on without a pig, a chicken and the Discovery Tool. Should one of them be nowhere to be found, the player can get it
 // from the menu. A creature is found the way the game does it: everything that waits for that, quests too, hears of it.
-static constexpr uint32_t kSay = 0x0FF150, kFound = 0x2AC5630, kFoundData = 0x17E56F0; static const char kDiscoveryTool[] = "ModelCannon"; static std::atomic<bool> g_first{false};
+static const char kDiscoveryTool[] = "ModelCannon"; static std::atomic<bool> g_first{false};
 static constexpr struct { const char *id, *name; } kCreatures[] = {{"Pig", "Pig"}, {"Chicken", "Chicken"}};
 static std::vector<std::pair<std::string, std::string>> g_lacking; static std::vector<std::string> g_find;    // g_m guards them
-static void say(int number, int what) {                                                   // what: 0 found, 1 unlocked
-    struct alignas(16) { void* table; int from, a; int number, what; uint8_t always, b[7]; void* nobody[3]; void* c; } data = {g_base + kFoundData, -1, 0, number, what, 1, {}, {}, nullptr}; static_assert(sizeof data == 0x40 && offsetof(decltype(data), number) == 0x10 && offsetof(decltype(data), always) == 0x18 && offsetof(decltype(data), nobody) == 0x20);
-    call(kSay, g_base + kFound, uintptr_t(0), (void*)&data);
-}
 static void first(uint8_t* who) {
     uint8_t *folk = global(kPeople), *names = global(kNames), *list = global(kOwned); if (!folk || !names || !list) return;
     std::vector<std::string> all; { std::lock_guard<std::mutex> l(g_m); all.swap(g_find); }
@@ -273,8 +274,8 @@ static void install(bool test) {
         {kAsks, {0x40, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x81, 0xF0, 0, 0, 0}, (void*)hkAsks, (void**)&g_asks}, {kTakes, {0x4C, 0x89, 0x44, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56}, (void*)hkTakes, (void**)&g_takes}}, "item swap");
     g_rules = fits({{kApply, {0x40, 0x53, 0x48, 0x83, 0xEC}}}, "special hearts") && patch::put(g_base, {{kHurts, {0x40, 0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x45, 0x33, 0xE4}, (void*)hkHurts, (void**)&g_hurts}}, "special hearts");
     g_gifts = fits({{0xD8C080, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0xEA9290, {0x48, 0x89, 0x54, 0x24, 0x10}}, {0xD79710, {0x40, 0x57, 0x48, 0x83, 0xEC}}}, "abilities");
-    static void* was; patch::put(g_base, {{0xC859C0, {0x4D, 0x85, 0xC0, 0x74, 0x35, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0x49, 0x8B, 0xD8}, (void*)lwsm_aimedStub, &was}}, "Discovery Tool");
+    static void* was; patch::put(g_base, {{0xC859C0, {0x4D, 0x85, 0xC0, 0x74, 0x32, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0x49, 0x8B, 0xD8}, (void*)lwsm_aimedStub, &was}}, "Discovery Tool");
     g_first = fits({{kNumber, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kFind, {0x48, 0x8B, 0xC4, 0x4C, 0x89}}, {kSay, {0x40, 0x55, 0x56, 0x57, 0x41}}}, "help with the first world");
-    g_locks = fits({{kNumber, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kFind, {0x48, 0x8B, 0xC4, 0x4C, 0x89}}, {kUnlock, {0x4C, 0x89, 0x4C, 0x24, 0x20}}}, "unlocking") && patch::put(g_base, {{0xC86F30, {0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57, 0x48, 0x83, 0xEC, 0x40}, (void*)hkEvent, (void**)&g_event}}, "unlocking");
+    g_locks = fits({{kNumber, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kFind, {0x48, 0x8B, 0xC4, 0x4C, 0x89}}, {kSay, {0x40, 0x55, 0x56, 0x57, 0x41}}}, "unlocking") && patch::put(g_base, {{0xC86F30, {0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57, 0x48, 0x83, 0xEC, 0x40}, (void*)hkEvent, (void**)&g_event}}, "unlocking");
 }
 }  // namespace survive

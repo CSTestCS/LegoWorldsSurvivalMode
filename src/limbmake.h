@@ -73,11 +73,37 @@ inline Bent bentLimb(const Mesh& m, int limb, const std::vector<body::Limb>& bod
     for (auto& l : body) if (l.draw.limb == limb && l.draw.role == limbs::MAIN && !l.draw.level) { o.weights = weighAll(o.mesh, surfaceOf(l, s, false)); break; }
     return o;
 }
+// How much of the light around gets to each corner, 255 for all of it. Cracks and the inside of joints are darker, as they are on the game's
+// own figures. Without that they show the color of the ground, however white the model is.
+inline std::vector<uint8_t> shadeOf(const gsc::Mesh& g) {
+    std::vector<uint8_t> out(g.verts.size(), 255); if (g.idx.empty()) return out;
+    constexpr int N = 72; float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f}; auto at = [](const gsc::V3& p, int k) { return k == 0 ? p.x : k == 1 ? p.y : p.z; };
+    for (auto& v : g.verts) for (int k = 0; k < 3; k++) { lo[k] = std::min(lo[k], at(v.p, k)); hi[k] = std::max(hi[k], at(v.p, k)); }
+    const float side = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}); if (!(side > 1e-6f) || side > 1e6f) return out; const float cell = side / float(N - 2);
+    std::vector<uint8_t> full(size_t(N) * N * N); auto index = [&](const float* p) { size_t i = 0; for (int k = 0; k < 3; k++) { const int c = int(std::floor((p[k] - lo[k]) / cell)) + 1; if (c < 0 || c >= N) return size_t(-1); i = i * N + size_t(c); } return i; };
+    for (size_t t = 0; t + 2 < g.idx.size(); t += 3) {  // the space the surface goes through
+        const gsc::V3 &a = g.verts[g.idx[t]].p, &b = g.verts[g.idx[t + 1]].p, &c = g.verts[g.idx[t + 2]].p; float most = 0; for (int k = 0; k < 3; k++) most = std::max({most, std::fabs(at(b, k) - at(a, k)), std::fabs(at(c, k) - at(a, k)), std::fabs(at(c, k) - at(b, k))});
+        const int n = std::clamp(int(most / cell * 1.5f) + 1, 1, 2 * N); for (int i = 0; i <= n; i++) for (int j = 0; i + j <= n; j++) { float p[3]; for (int k = 0; k < 3; k++) p[k] = at(a, k) + (at(b, k) - at(a, k)) * float(i) / float(n) + (at(c, k) - at(a, k)) * float(j) / float(n); if (const size_t x = index(p); x != size_t(-1)) full[x] = 1; }
+    }
+    static const auto ways = [] { std::array<std::array<float, 3>, 48> w; for (size_t i = 0; i < w.size(); i++) { const float y = 1 - 2 * (float(i) + .5f) / float(w.size()), r = std::sqrt(1 - y * y), a = 2.39996f * float(i); w[i] = {r * std::cos(a), y, r * std::sin(a)}; } return w; }();
+    const int far_ = N / 3; std::map<std::array<float, 3>, std::pair<float, int>> same; std::vector<float> open(g.verts.size(), 1);
+    for (size_t v = 0; v < g.verts.size(); v++) {
+        const gsc::Vert& x = g.verts[v]; const float n[3] = {x.n.x, x.n.y, x.n.z}, p[3] = {x.p.x, x.p.y, x.p.z}; float all = 0, free = 0;
+        for (auto& w : ways) {
+            const float lean = w[0] * n[0] + w[1] * n[1] + w[2] * n[2]; if (lean < .15f) continue;
+            all += lean; float got = 1; for (int s = 1; s <= far_; s++) { float q[3]; for (int k = 0; k < 3; k++) q[k] = p[k] + cell * (n[k] * 1.8f + w[size_t(k)] * float(s)); const size_t c = index(q); if (c == size_t(-1)) break; if (full[c]) { got = float(s) / float(far_ + 1); break; } } free += lean * got;
+        }
+        if (all > 0) open[v] = free / all; auto& s = same[{x.p.x, x.p.y, x.p.z}]; s.first += open[v]; s.second++;
+    }
+    for (size_t v = 0; v < g.verts.size(); v++) { const gsc::V3& p = g.verts[v].p; const auto& s = same[{p.x, p.y, p.z}]; open[v] = s.first / float(s.second); }
+    for (int round = 0; round < 2; round++) { std::vector<float> sum = open, n(open.size(), 1); for (size_t t = 0; t + 2 < g.idx.size(); t += 3) for (size_t k = 0; k < 3; k++) for (size_t j = 1; j < 3; j++) { sum[g.idx[t + k]] += open[g.idx[t + (k + j) % 3]]; n[g.idx[t + k]]++; } for (size_t v = 0; v < open.size(); v++) open[v] = sum[v] / n[v]; }
+    for (size_t v = 0; v < open.size(); v++) out[v] = uint8_t(std::lround(255 * (.4f + .6f * std::clamp(open[v] * 1.08f, 0.f, 1.f)))); return out;
+}
 // What the game gets: for everything it draws of these limbs, the model in the same form.
 inline limbs::Model limbModel(const std::vector<std::pair<int, Mesh>>& mine, const std::vector<body::Limb>& body, const rig::Skeleton& s, bool flip, const FaceOn& face = {}) {
     limbs::Model o; o.use.assign(body.size(), limbs::AS_IT_IS); content::Template way; way.flip = flip;
     for (auto& [limb, mesh] : mine) {
-        const std::vector<Vertex> soup = readied(mesh, limb, s); std::map<size_t, gsc::Mesh> sizes; std::map<std::vector<int>, int32_t> have;
+        const std::vector<Vertex> soup = readied(mesh, limb, s); std::map<size_t, gsc::Mesh> sizes; std::map<size_t, std::vector<uint8_t>> shades; std::map<std::vector<int>, int32_t> have;
         for (size_t i = 0; i < body.size(); i++) {
             const body::Limb& l = body[i]; if (l.draw.limb != limb) continue;
             if (l.draw.role == limbs::FACE) {  // on the same shape as the head has at that distance, a little further out the further away it is
@@ -92,8 +118,9 @@ inline limbs::Model limbModel(const std::vector<std::pair<int, Mesh>>& mine, con
             if (l.draw.role == limbs::REST || soup.empty()) { o.use[i] = limbs::NOTHING; continue; }
             const size_t most = l.draw.level > 2 ? 700 : l.draw.level == 2 ? 2500 : l.draw.level == 1 || l.draw.role == limbs::SHADOW ? 9000 : 30000; gsc::Mesh& g = sizes[most]; if (g.verts.empty()) { g = weld(soup, most); way.orient(g); }
             std::vector<int> key{int(most), l.layout.stride, broken}; for (uint8_t b : l.slots) key.push_back(b); if (auto h = have.find(key); h != have.end()) { o.use[i] = h->second; continue; }
+            std::vector<uint8_t>& shade = shades[most]; if (shade.empty()) shade = shadeOf(g);
             gsc::Mesh put = g; if (l.slots.empty()) for (auto& v : put.verts) { rig::P3 p{v.p.x, v.p.y, v.p.z}, n{v.n.x, v.n.y, v.n.z}; if (limb == limbs::HIPS) p.y -= .1131; if (broken) { p = rig::at(p, l.from); n = rig::turn(n, l.from); } v.p = {float(p.x), float(p.y), float(p.z)}; v.n = {float(n.x), float(n.y), float(n.z)}; }
-            limbs::Packed q = limbs::pack(put, l.slots.empty() ? std::vector<rig::Weight>() : weighAll(g, surfaceOf(l, s, true)), l.layout, l.plain); if (!q.verts || q.idx.empty()) continue;
+            limbs::Packed q = limbs::pack(put, l.slots.empty() ? std::vector<rig::Weight>() : weighAll(g, surfaceOf(l, s, true)), l.layout, l.plain, shade); if (!q.verts || q.idx.empty()) continue;
             o.use[i] = have[key] = int32_t(o.meshes.size()); o.meshes.push_back(std::move(q));
         }
     }
