@@ -112,9 +112,10 @@ static uintptr_t hkPerform(void* palette, uint8_t* params, void* locks) {
     const Cause* direct = find(kDirect, std::size(kDirect), __builtin_return_address(0)); Cause cause{}; bool ours = direct; if (direct) cause = *direct;
     else { std::lock_guard<std::mutex> l(g_mutex); auto it = g_jobs.find(params - 0x48); if (it != g_jobs.end()) { ours = true; cause = it->second; } }
     if (!ours || t_change || !realGround(params)) return g_perform(palette, params, locks);
+    { std::unique_lock<std::mutex> l(g_lock); if (!g_game.enabled) { l.unlock(); return g_perform(palette, params, locks); } }  // the game's own business, and it takes a while
     Change c{cause, false, {}, {}, {}}; c.params = params; bool free = false;
     {
-        std::lock_guard<std::mutex> l(g_lock); if (!g_game.enabled) return g_perform(palette, params, locks);
+        std::lock_guard<std::mutex> l(g_lock);
         readTypes(); size_t n = sm::gMaterials.size(); c.dug.resize(n); c.laid.resize(n); c.left = g_game.cells;
         // With other people in the world, everyone's copy has to stay the same, so there a change is never cut short.
         uint8_t* session = read<uint8_t*>(g_base, kSession); free = g_game.worksForFree(native::usedTool(), rand() % 100); c.strict = cause == sm::BY_TOOL && !free && !(session && session[0x5A18]);

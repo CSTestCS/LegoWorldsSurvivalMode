@@ -58,8 +58,10 @@ with the app, switch to another one first.
   light, metals mirror the surroundings, neon glows.
 - **Props and creatures:** the Discovery Tool only places as many things as you picked up with it (12 at most). What you take out of your backpack is
   always yours to place. In the three small worlds a new game begins in, whose quests have you put things down, it works freely.
-- **Stuck in the first world?** Its quests need a pig and a chicken. If you can't find one, F8 > Settings discovers it for you, and gets the
-  Discovery Tool back should it be missing. The buttons are gone once you have them.
+- **Stuck in the first world?** Its quests only go on once you know both the pig and the chicken. F8 > Settings discovers both with one
+  press, and gets the Discovery Tool into your hand, also when you don't have it. The buttons are gone once they aren't needed.
+- **While Survival Mode is off**, the game's tools are as they always were: unlimited uses, no bricks needed, nothing slowed down. The menu
+  says so too.
 - **Armor** for head, torso and legs shows on your character and reduces damage. A helmet hides hair and hats, chest armor hides
   capes and things on the back, until you take it off or it breaks. **Weapons** add damage. Everything
   breaks at zero durability and then disappears from your character.

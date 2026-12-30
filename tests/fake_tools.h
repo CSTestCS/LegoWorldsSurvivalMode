@@ -6,7 +6,8 @@ namespace fake {
 struct Tool { uint8_t b[0x900]; int& doing() { return *(int*)(b + 0x838); } };
 static uint8_t manager[0x8500], elsewhere[0x100]; static Tool lifter, builder, things, copier; static int acts, putDowns, pickUps, flights; static bool room = true, firstWorld = false, loadingWorld = false;
 static void* managerOf(uint8_t* part) { return part == who + 0x378 ? manager : nullptr; }
-static uint8_t act(Tool*, int, uint8_t) { acts++; return 1; }
+static void (*meanwhile)();  // what else the game does while a tool is at work
+static uint8_t act(Tool*, int, uint8_t) { acts++; if (meanwhile) meanwhile(); return 1; }
 static uintptr_t place(Tool*, uint8_t* answer, uintptr_t, uintptr_t) { if (room) { putDowns++; answer[0] = 1; } return 1; }
 static uint8_t removeThing(Tool*, void*, void*, uintptr_t) { pickUps++; return 1; }
 static uintptr_t takeOff(void*, void*) { flights++; return 1; }

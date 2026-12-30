@@ -162,6 +162,8 @@ static void cover(uint8_t* who, bool head, bool back) {
     hidden = still;
 }
 
+static int kindNow();  // which building tool is out, by the game's own number
+
 // --- A few times a second ---------------------------------------------------------------------------------------------------------
 struct Item { int number, state; std::string type, label, like, model; };  // state: 0 not there, 1 in a chest or in the world, 2 owned
 static void tick(uint8_t* who) {
@@ -178,6 +180,7 @@ static void tick(uint8_t* who) {
     }
     uint8_t *list = global(kOwned), *folk = global(kPeople); if (!list) return;
     uint8_t* hand = inHand(who);
+    { static std::string last; static int told; const std::string now = hand ? std::string((const char*)hand + 0x10, strnlen((const char*)hand + 0x10, 32)) : ""; if (now != last) { last = now; if (told < 40 && sm::gamesTool(now)) { told++; logLine("the player holds %s, building tool %d", now.c_str(), kindNow()); } } }
     for (auto& i : items) {
         uint8_t* type = typeOf(i.type); if (!type) continue;
         there++; if (!i.state) { takeAway(list, who, type); uint8_t* entry = nullptr; stateOf(list, (const char*)type + 0x10, &entry); keepOut(entry); continue; }
@@ -211,6 +214,7 @@ static constexpr struct { uint32_t at; int slot; } kTools[] = {  // where the ma
     {0x8390, sm::BUILD}, {0x83A8, sm::DISCOVER}, {0x83C0, sm::BUILD}, {0x83D8, sm::COPY}, {0x83F0, sm::PAINT}, {0x8408, sm::BUILD}};
 static int kindOut(uint8_t* manager) { const int k = manager ? look<int>(manager, 0x120) : -1; return k >= 0 && k < int(std::size(kTools)) ? k : -1; }
 static uint8_t* toolOut(uint8_t* manager, int kind) { return kind < 0 ? nullptr : look(manager, kTools[kind].at); }
+static int kindNow() { return kindOut(g_manager); }
 // What the tool for things is doing: 0 puts down something new from the discoveries, 1 moves what is there. The rest is for what
 // the player takes out of the backpack, which isn't the Discovery Tool as far as the player is concerned.
 static int doing(uint8_t* tool) { return look<int>(tool, 0x838); }
@@ -222,16 +226,25 @@ static void followTools(uint8_t* who) {
 // The slot of a tool, if it is the one in the player's hands. Other people in the world have tools too.
 static int slotOf(uint8_t* tool) { if (!g_on || !g_tools) return -1; uint8_t* m = g_manager; const int kind = kindOut(m); return kind >= 0 && tool && toolOut(m, kind) == tool ? kTools[kind].slot : -1; }
 static void refuse(const std::string& why) { static double next; const double now = seconds(); if (now >= next) { next = now + 2; g_game.messages.push_back(why); } }  // g_lock held
+// With survival mode off, every tool goes straight to the game: nothing is asked, counted or slowed down. g_lock is never held while the
+// game works: it has other threads change the ground, and those come by the mod as well.
+static bool surviving() { std::lock_guard<std::mutex> l(g_lock); return g_game.enabled; }
+// For the log: what each tool answers, once for every different answer.
+static uint8_t answered(uint8_t* tool, int what, uint8_t done, bool on) {
+    static std::set<int> told; const int kind = kindOut(g_manager), how = kind == 8 ? doing(tool) & 7 : 0, key = ((kind + 1) * 8 + (what & 7)) * 64 + how * 4 + !!done * 2 + on;
+    if (told.size() < 60 && told.insert(key).second) logLine("tool %d (%d) is used for %d: %s, survival mode is %s", kind, how, what, done ? "it works" : "nothing happens", on ? "on" : "off");
+    return done;
+}
 typedef uint8_t (*UseFn)(uint8_t*, int, uint8_t); static UseFn g_use;
 static uint8_t hkUse(uint8_t* tool, int what, uint8_t hold) {  // what: 0 does the work, 2 ends it. Asked again every frame while the button is held
-    const int slot = slotOf(tool); if (slot < 0 || slot == sm::DISCOVER) return g_use(tool, what, hold);
+    const int slot = slotOf(tool); if (slot < 0) return g_use(tool, what, hold);
+    const bool on = surviving(); if (!on || slot == sm::DISCOVER) return answered(tool, what, g_use(tool, what, hold), on);
     static double asked = -9, ready; const double now = seconds();
     {
-        std::lock_guard<std::mutex> l(g_lock); if (!g_game.enabled) return g_use(tool, what, hold);
-        std::string why; if (what != 2 && !g_game.hasTool(slot, why)) { refuse(why); return 0; }
+        std::lock_guard<std::mutex> l(g_lock); std::string why; if (what != 2 && !g_game.hasTool(slot, why)) { refuse(why); return 0; }
         if (what == 0) { const bool held = now - asked < .12; asked = now; if (held && now < ready) return 0; }  // a new click always counts
     }
-    g_used = slot; g_usedAt = now; const uint8_t done = g_use(tool, what, hold);
+    g_used = slot; g_usedAt = now; const uint8_t done = answered(tool, what, g_use(tool, what, hold), true);
     if (done && what == 0) { std::lock_guard<std::mutex> l(g_lock); ready = now + g_game.toolDelay(slot); if (slot == sm::COPY) g_game.wearTool(slot, now, rand() % 100); }
     return done;
 }
@@ -245,21 +258,24 @@ static bool firstWorld() {
 }
 typedef uintptr_t (*PlaceFn)(uint8_t*, uint8_t*, uintptr_t, uintptr_t); static PlaceFn g_place;
 static uintptr_t hkPlace(uint8_t* tool, uint8_t* answer, uintptr_t c, uintptr_t d) {
-    if (slotOf(tool) != sm::DISCOVER || doing(tool) != 0 || firstWorld()) return g_place(tool, answer, c, d);
+    if (slotOf(tool) != sm::DISCOVER || doing(tool) != 0 || !surviving() || firstWorld()) return g_place(tool, answer, c, d);
     { std::lock_guard<std::mutex> l(g_lock); std::string why; if (!g_game.canPlace(why)) { refuse(why); answer[2] = 0; return 0; } }
     const uintptr_t r = g_place(tool, answer, c, d); if (answer[0]) { std::lock_guard<std::mutex> l(g_lock); g_game.moved(false, seconds(), rand() % 100); }
     return r;
 }
 typedef uint8_t (*RemoveFn)(uint8_t*, uintptr_t, uintptr_t, uintptr_t); static RemoveFn g_remove;
 static uint8_t hkRemove(uint8_t* tool, uintptr_t b, uintptr_t thing, uintptr_t d) {
-    if (slotOf(tool) != sm::DISCOVER || firstWorld()) return g_remove(tool, b, thing, d);
+    if (slotOf(tool) != sm::DISCOVER || !surviving() || firstWorld()) return g_remove(tool, b, thing, d);
     { std::lock_guard<std::mutex> l(g_lock); std::string why; if (!g_game.canPickUp(why)) { refuse(why); return 0; } }
     const uint8_t done = g_remove(tool, b, thing, d); if (done) { std::lock_guard<std::mutex> l(g_lock); g_game.moved(true, seconds(), rand() % 100); }
     return done;
 }
 // The game asks whether a character takes off. Mounts and everyone else still do.
 typedef uintptr_t (*FlyFn)(void*, uint8_t*); static FlyFn g_fly;
-static uintptr_t hkFly(void* system, uint8_t* who) { if (g_on && who && who == player()) { std::lock_guard<std::mutex> l(g_lock); if (g_game.enabled) return 0; } return g_fly(system, who); }
+static uintptr_t hkFly(void* system, uint8_t* who) {
+    if (g_on && who && who == player() && surviving()) return 0;
+    return g_fly(system, who);
+}
 static void installTools(bool test) {
     const uint8_t loading[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x89, 0xA0}, first[] = {0x8B, 0x89, 0x4C, 0x01, 0, 0, 0xE9}; g_firsts = test || (patch::same(g_base + kLoading, loading, sizeof loading) && patch::same(g_base + kFirst, first, sizeof first)); if (!g_firsts) logLine("the first worlds: the game's code is different, so they are like the others");
     const uint8_t manager[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0xFF, 0x90, 0xE8, 0, 0, 0};
@@ -400,7 +416,7 @@ bool friendsTrade() { return g_on && trades::g_friends; }
 void hold(int stand) { g_request = stand; }
 void eat(const std::string& type) { std::lock_guard<std::mutex> l(survive::g_m); survive::g_wanted = type; }
 std::vector<std::pair<std::string, std::string>> lacking() { std::lock_guard<std::mutex> l(survive::g_m); return survive::g_lacking; }
-void find(const std::string& id) { std::lock_guard<std::mutex> l(survive::g_m); survive::g_find = id; }
+void find(const std::vector<std::string>& ids) { std::lock_guard<std::mutex> l(survive::g_m); survive::g_find = ids; }
 bool eats() { return g_on && survive::g_food; }
 bool mends() { return g_on && survive::g_mend; }
 bool inLava() { return survive::t_lava; }

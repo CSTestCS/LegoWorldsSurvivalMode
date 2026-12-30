@@ -126,22 +126,23 @@ static uintptr_t hkEvent(uint8_t* folk, void*** event, uint8_t* data) {
 // from the menu. A creature is found the way the game does it: everything that waits for that, quests too, hears of it.
 static constexpr uint32_t kSay = 0x0FF150, kFound = 0x2AC5630, kFoundData = 0x17E56F0; static const char kDiscoveryTool[] = "ModelCannon"; static std::atomic<bool> g_first{false};
 static constexpr struct { const char *id, *name; } kCreatures[] = {{"Pig", "Pig"}, {"Chicken", "Chicken"}};
-static std::vector<std::pair<std::string, std::string>> g_lacking; static std::string g_find;    // g_m guards them
+static std::vector<std::pair<std::string, std::string>> g_lacking; static std::vector<std::string> g_find;    // g_m guards them
 static void say(int number, int what) {                                                   // what: 0 found, 1 unlocked
     struct alignas(16) { void* table; int from, a; int number, what; uint8_t always, b[7]; void* nobody[3]; void* c; } data = {g_base + kFoundData, -1, 0, number, what, 1, {}, {}, nullptr}; static_assert(sizeof data == 0x40 && offsetof(decltype(data), number) == 0x10 && offsetof(decltype(data), always) == 0x18 && offsetof(decltype(data), nobody) == 0x20);
     call(kSay, g_base + kFound, uintptr_t(0), (void*)&data);
 }
 static void first(uint8_t* who) {
     uint8_t *folk = global(kPeople), *names = global(kNames), *list = global(kOwned); if (!folk || !names || !list) return;
-    std::string want; { std::lock_guard<std::mutex> l(g_m); want.swap(g_find); }
-    if (want == kDiscoveryTool) { if (uint8_t* type = typeOf(want); type && stateOf(list, want.c_str()) < 2) { alignas(16) uint8_t nobody[0x20] = {}; call(0x138F9B0, list, type, (void*)nobody, uintptr_t(0)); call(0x1392200, list, type); const int now = stateOf(list, want.c_str()); logLine("the player gets the Discovery Tool: %d", now); std::lock_guard<std::mutex> l(g_lock); g_game.messages.push_back(now >= 2 ? "The Discovery Tool is in your backpack" : "The game didn't take the Discovery Tool"); } }
-    else if (!want.empty()) for (auto& c : kCreatures) if (want == c.id) if (const int n = call<int>(kNumber, names, c.id); n >= 0) {
+    std::vector<std::string> all; { std::lock_guard<std::mutex> l(g_m); all.swap(g_find); }
+    for (auto& want : all) if (want == kDiscoveryTool) { if (uint8_t* type = typeOf(want); type && stateOf(list, want.c_str()) < 2) { alignas(16) uint8_t nobody[0x20] = {}; call(0x138F9B0, list, type, (void*)nobody, uintptr_t(0)); call(0x1392200, list, type); const int now = stateOf(list, want.c_str()); logLine("the player gets the Discovery Tool: %d", now); std::lock_guard<std::mutex> l(g_lock); g_game.messages.push_back(now >= 2 ? "The Discovery Tool is in your backpack" : "The game didn't take the Discovery Tool"); }
+        if (uint8_t* type = typeOf(want); who && type && inHand(who) != type && stateOf(list, want.c_str()) >= 2) { ((void (*)(void*, void*, uintptr_t))(g_base + 0xB7EF40))(who, type, 1); logLine("the player takes out the Discovery Tool from the menu"); } }
+    else for (auto& c : kCreatures) if (want == c.id) if (const int n = call<int>(kNumber, names, c.id); n >= 0) {
         const int was = stateOf(folk, c.id); if (was < 1) say(n, 0); alignas(16) uint8_t nobody[0x20] = {}; if (stateOf(folk, c.id) < 1) call(kFind, folk, n, 1, (void*)nobody);
         const int found = stateOf(folk, c.id); if (found < 2) say(n, 1);                  // the quest has the player put some down, and that takes more than having seen one
         const int now = stateOf(folk, c.id); logLine("the player finds a %s from the menu: %d, %d, now %d", c.id, was, found, now); std::lock_guard<std::mutex> l(g_lock); g_game.messages.push_back(now >= 1 ? "Discovered: " + std::string(c.name) : "The game didn't take the " + std::string(c.name));
     }
     std::vector<std::pair<std::string, std::string>> lacks; for (auto& c : kCreatures) if (call<int>(kNumber, names, c.id) >= 0 && stateOf(folk, c.id) < 2) lacks.push_back({c.id, c.name});
-    if (who && typeOf(kDiscoveryTool) && stateOf(list, kDiscoveryTool) < 2) lacks.push_back({kDiscoveryTool, "Discovery Tool"});
+    if (uint8_t* type = who ? typeOf(kDiscoveryTool) : nullptr; type && (stateOf(list, kDiscoveryTool) < 2 || (inHand(who) != type && firstWorld()))) lacks.push_back({kDiscoveryTool, "Discovery Tool"});
     std::lock_guard<std::mutex> l(g_m); g_lacking = std::move(lacks);
 }
 

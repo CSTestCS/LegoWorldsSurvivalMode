@@ -333,8 +333,12 @@ static void settingsTab() {
     ImGui::PushTextWrapPos(); ImGui::TextDisabled("When this is off, being defeated makes you drop %d random things you have where it happened. Up to %d bricks of a material count as one. Pick them up again before you leave, or they are gone.", sm::Survival::kLost, sm::Survival::kStack);
     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
     if (const auto lacks = native::lacking(); !lacks.empty()) {
-        ImGui::TextUnformatted("Stuck in the first world?"); for (auto& x : lacks) { const bool tool = x.second.find(' ') != std::string::npos; if (&x != &lacks[0]) ImGui::SameLine(); if (ImGui::Button(((tool ? "Get the " : "Discover the ") + x.second).c_str())) { logLine("the player asks for the %s", x.second.c_str()); native::find(x.first); } }
-        ImGui::TextDisabled("Its quests need a pig and a chicken. This discovers and unlocks them for you if you can't find one. The game counts it as if you had."); ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+        ImGui::TextUnformatted("Stuck in the first world?"); std::vector<std::string> animals, tool; std::string names;
+        for (auto& x : lacks) if (x.second.find(' ') != std::string::npos) tool.push_back(x.first); else { animals.push_back(x.first); names += (names.empty() ? "the " : " and the ") + x.second; }
+        if (!animals.empty() && ImGui::Button(("Discover " + names).c_str())) { logLine("the player asks for %s", names.c_str()); native::find(animals); }
+        if (!animals.empty() && !tool.empty()) ImGui::SameLine();
+        if (!tool.empty() && ImGui::Button("Get the Discovery Tool out")) { logLine("the player asks for the Discovery Tool"); native::find(tool); }
+        ImGui::TextDisabled("Its quests only go on once you know both the pig and the chicken. This discovers and unlocks them for you, and the game counts it as if you had. The Discovery Tool goes into your backpack if you don't have it yet, and into your hand."); ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
     }
     if (saves::g_now == saves::NEW) ImGui::TextUnformatted("This is a new game. What you have here is kept once the game has saved it."); else if (saves::g_now != saves::SINGLE) ImGui::Text("This belongs to saved game %d. The others have their own.", saves::g_now + 1); else ImGui::TextUnformatted("This game version is different, so all saved games share one survival mode.");
     if (ImGui::Button("Start survival over...")) ImGui::OpenPopup("Start over?");
@@ -353,10 +357,11 @@ static void drawMenu() {
     ImGui::Begin("Survival Mode", &open, ImGuiWindowFlags_NoCollapse);
     if (!saves::known()) { ImGui::TextWrapped("Load a saved game or start a new one. Each saved game has its own survival mode, so there is nothing to show until you are in one."); ImGui::End(); if (!open) g_menuOpen = false; return; }
     bool on = g_game.enabled;
-    if (ImGui::Checkbox("Survival Mode is on", &on)) g_game.setEnabled(on);
+    if (ImGui::Checkbox("Survival Mode is on", &on)) { g_game.setEnabled(on); logLine("the player switches survival mode %s", on ? "on" : "off"); }
     ImGui::SameLine(0, 30);
     if (g_studs >= 0) ImGui::Text("Studs: %lld", (long long)g_studs); else ImGui::TextDisabled("Pick up a few studs to use the workshop");
-    ImGui::TextDisabled("Armor %d%% less damage   Weapon +%d%% damage   Carrying %d of %d", g_game.protection(), g_game.weaponBonus(), g_game.carried, sm::Survival::kMaxCarried);
+    if (!on) ImGui::TextColored({.4f, .9f, .4f, 1}, "Survival Mode is off: tools, building and flying have no limits.");
+    else ImGui::TextDisabled("Armor %d%% less damage   Weapon +%d%% damage   Carrying %d of %d", g_game.protection(), g_game.weaponBonus(), g_game.carried, sm::Survival::kMaxCarried);
     if (ImGui::BeginTabBar("tabs")) {
         if (ImGui::BeginTabItem("My gear")) {
             ImGui::BeginChild("list");
@@ -443,12 +448,13 @@ static void drawMenu() {
         if (ImGui::BeginTabItem("Tools")) {
             const int now = native::tool();
             ImGui::Text("In your hands: %s", now < 0 ? "no building tool" : sm::kSlotNames[now]); ImGui::Spacing();
-            for (int slot = sm::BUILD; slot < sm::SLOT_COUNT; slot++) {
+            if (!on) ImGui::TextWrapped("Survival Mode is off, so nothing here counts. The game's own tools have unlimited uses, building costs no bricks, and the Discovery Tool places everything you have discovered.");
+            else for (int slot = sm::BUILD; slot < sm::SLOT_COUNT; slot++) {
                 const int i = g_game.equipped[slot]; ImGui::TextDisabled("%s", sm::kSlotNames[slot]); ImGui::SameLine(170);
                 if (i < 0) ImGui::TextUnformatted("none. Make one in the Workshop"); else ImGui::Text("%s, %d uses left", g_game.label(g_game.bag[size_t(i)]).c_str(), g_game.bag[size_t(i)].durability);
             }
             ImGui::Spacing();
-            ImGui::TextWrapped("Building, painting and raising land use up bricks of the material you put down. Whatever breaks terrain makes its bricks drop there for you to pick up: tools, spades, pickaxes, pneumatic hammers, explosions and vehicles. The Discovery Tool only places what you picked up with it, %d things at most. What you take out of your backpack is always yours to use.", sm::Survival::kMaxCarried);
+            if (on) ImGui::TextWrapped("Building, painting and raising land use up bricks of the material you put down. Whatever breaks terrain makes its bricks drop there for you to pick up: tools, spades, pickaxes, pneumatic hammers, explosions and vehicles. The Discovery Tool only places what you picked up with it, %d things at most. What you take out of your backpack is always yours to use.", sm::Survival::kMaxCarried);
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Characters")) { charactersTab(); ImGui::EndTabItem(); }
@@ -477,12 +483,12 @@ static void drawMenu() {
             if (native::hasPlayer()) { row("Bricks", g_game.bricksDrop, "drop where you dig", "go straight to you, because their model isn't there. Press Install in Survival Forge"); row("Found gear", g_game.gearDrops, "drops on the ground", "goes straight to you"); }
             char places[64]; snprintf(places, sizeof places, "room for %zu in the backpack, %zu in use", g_game.stands.size(), size_t(std::count_if(g_game.bag.begin(), g_game.bag.end(), [](const sm::Owned& o) { return o.stand >= 0; }))); row("Items", !g_game.stands.empty(), places, "not added yet. Press Install in Survival Forge again");
             row("Trader", native::traderSells(), "sells gear", "sells only the game's own things, because this game version is different"); row("Characters", native::friendsTrade(), "trade gear", "trade only the game's own things, because this game version is different");
-            row("Food", native::eats(), "can be eaten", "can't be eaten in this game version"); row("Wounds", native::mends(), "only heal with food", "heal by themselves, because this game version is different");
+            row("Food", native::eats(), "can be eaten", "can't be eaten in this game version"); row("Wounds", native::mends(), on ? "only heal with food" : "heal by themselves while survival mode is off", "heal by themselves, because this game version is different");
             row("Item models", scene::armorSeen(), "loaded", "none seen yet. Take something out of your backpack");
             if (g_care) ImGui::TextWrapped("The game crashed while starting, so %s. \"Install again\" in Survival Forge turns everything on again.", crash::kCare[g_care]);
             row("Materials", !sm::gBiomes.empty(), "read from your game", "the built-in list is used. Press Install in Survival Forge again to read your game's own");
-            row("Building tools", native::toolsActive(), "connected to the game's own", "not found in this game version, so they aren't limited");
-            row("Flying", native::flyingActive(), "off", "on. Either you chose that in Survival Forge, or this game version is different");
+            row("Building tools", native::toolsActive(), on ? "limited to what you made" : "unlimited, because survival mode is off", "not found in this game version, so they aren't limited");
+            row("Flying", native::flyingActive(), on ? "off" : "on, because survival mode is off", "on. Either you chose that in Survival Forge, or this game version is different");
             ImGui::TextDisabled("Health changes seen: %d   Stud changes seen: %d", g_healthEvents, g_studEvents);
             ImGui::Spacing();
             ImGui::TextWrapped("If something here stays orange, open Survival Forge and press \"Save problem report\".");

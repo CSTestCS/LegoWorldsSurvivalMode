@@ -371,6 +371,19 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 14; i++) pickUp(things);
         CHECK(pickUps == 13 && carrying() == 12); out(-1);
         CHECK(!flies(who) && !flights && flies(fake::other) && flights == 1);                                                             // the player stays on the ground, everyone else flies
+        // A saved game without survival mode: every tool does what it does without the mod, as often and as fast as the player likes, and with
+        // the game changing the ground from another thread while the tool is at work.
+        sm::writeFile("SurvivalMode/saves/slot2.txt", "enabled 0\nversion 2\ntools 1\nsaved 1\n"); slot(1, 3); { const DWORD end = GetTickCount() + 2500; while (GetTickCount() < end) { CHECK(step()); frame(1); } } CHECK(log().find("survival mode for saved game 2 goes on: it is off") != std::string::npos);
+        static Column plain; static std::atomic<int> dug, late; { std::vector<uint8_t> v(4096, AIR); std::fill(v.begin(), v.begin() + 900, uint8_t(STONE)); store(plain, v); }
+        const std::string kept = sm::readFile("SurvivalMode/saves/slot2.txt"); acts = putDowns = pickUps = flights = 0; int used = 0; Tool* const all[] = {&lifter, &builder, &copier, &things}; const int kinds[] = {0, 7, 10, 8};
+        meanwhile = [] { static int y = 890; const int before = dug; std::thread t([] { change(0, Palette{{&plain, y--, 1, AIR}}); dug++; }); const DWORD end = GetTickCount() + 1000; while (dug == before && GetTickCount() < end) Sleep(1); late += dug == before; t.detach(); };
+        for (int k = 0; k < 4; k++) { things.doing() = 0; out(kinds[k]); for (int i = 0; i < 3; i++, used++) CHECK(use(*all[k], 0, true)); } meanwhile = nullptr; printf("off: %d uses, the ground changed %d times, %d too late\n", acts, int(dug), int(late)); CHECK(acts == used && dug == used && !late);
+        for (size_t k = 0; k < 4; k++) { out(kinds[k]); for (int i = 0; i < 200; i++) CHECK(use(*all[k], 0, true)); }
+        CHECK(acts == used + 800);
+        for (int i = 0; i < 40; i++) CHECK(putDown(things) && pickUp(things));
+        CHECK(putDowns == 40 && pickUps == 40); room = false; CHECK(!putDown(things)); room = true; CHECK(flies(who) && flights == 1);
+        for (int i = 0; i < 30; i++) pickUp(things);
+        frame(130); CHECK(pickUps == 70 && sm::readFile("SurvivalMode/saves/slot2.txt") == kept); CHECK(log().find("tool 0 (0) is used for 0: it works, survival mode is off") != std::string::npos && log().find("tool 10 (0) is used for 0: nothing happens, survival mode is on") == std::string::npos); out(-1);
     }
     if (life) {
         using namespace fake; auto pass = [&](double s) { const DWORD end = GetTickCount() + DWORD(s * 1000); while (GetTickCount() < end) { CHECK(step()); frame(1); } }; auto has = [&](const char* what) { return sm::readFile("SurvivalMode/saves/slot1.txt").find(what) != std::string::npos; };
@@ -404,8 +417,8 @@ int main(int argc, char** argv) {
         CHECK(heard.empty() && people["Pig"].state == 0); { const int n = 104, what = 0; uint8_t d[0x40] = {}; void *t = image + 0x17E56F0; memcpy(d, &t, 8); memset(d + 8, 255, 4); memcpy(d + 0x10, &n, 4); memcpy(d + 0x14, &what, 4); d[0x18] = 1; sayIt(image + 0x2AC5630, 0, d); } CHECK(people["Pig"].state == 1 && heard == "Pig found, "); people.erase("Pig"); heard.clear();  // an animal that is scanned is the game's own business
         {   // Somebody who can't find one gets it from the menu, and everyone who waits for that hears of it.
             auto key = [&] { keybd_event(VK_F8, 0, 0, 0); frame(2); keybd_event(VK_F8, 0, KEYEVENTF_KEYUP, 0); pass(.3); }; auto press = [&](int x, int y) { SetCursorPos(x, y); pass(.2); mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0); pass(.15); mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0); pass(.6); };
-            SetForegroundWindow(w); pass(1.2); key(); press(763, 171); CHECK(heard.empty() && !have("ModelCannon")); press(325, 313); printf("from the menu: %s\n", heard.c_str()); CHECK(heard == "Pig found, Pig unlocked, " && people["Pig"].state == 3 && !people.count("Chicken")); pass(1.1);
-            press(325, 313); CHECK(heard == "Pig found, Pig unlocked, Chicken found, Chicken unlocked, " && people["Chicken"].state == 3); pass(1.1); press(325, 313); CHECK(have("ModelCannon") == 2 && log().find("the player gets the Discovery Tool") != std::string::npos); pass(1.1); const std::string was = heard; press(325, 313); CHECK(heard == was); key(); owned.erase("ModelCannon"); events = 1;
+            SetForegroundWindow(w); pass(1.2); key(); press(763, 171); CHECK(heard.empty() && !have("ModelCannon")); press(325, 313); printf("from the menu: %s\n", heard.c_str()); CHECK(heard == "Pig found, Pig unlocked, Chicken found, Chicken unlocked, " && people["Pig"].state == 3 && people["Chicken"].state == 3); pass(1.1);
+            press(325, 313); CHECK(have("ModelCannon") == 2 && inHand() == "ModelCannon" && log().find("the player gets the Discovery Tool") != std::string::npos); pass(1.1); const std::string was = heard; press(325, 313); CHECK(heard == was); key(); owned.erase("ModelCannon"); events = 1;
         }
         auto beat = [&](int n) { for (int i = 0; i < n; i++) { enemy.hp() = 1; enemy.set(0); } }; beat(2); pass(1.3); CHECK(!finding(101)); beat(1); pass(2.4); CHECK(has("earned LWSM_kai") && !has("earned LWSM_zed") && people["LWSM_kai"].state == 3 && people["LWSM_zed"].state < 1); beat(2); pass(2.4); CHECK(people["LWSM_zed"].state == 3 && unlocks == 2);
         // Others come with something else now and then, made of what is around there or what they usually have.
