@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs every test. The Windows ones need wine and Xvfb.
 cd "$(dirname "$0")/.." || exit 1
-T=$(mktemp -d); trap 'kill $XV 2>/dev/null; rm -rf "$T"' EXIT
+T=$(mktemp -d); trap 'kill $XV $XL 2>/dev/null; rm -rf "$T"' EXIT
 SAN="-std=c++20 -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -isystem third_party/stb -isystem third_party/ufbx"
 (g++ $SAN tests/rules_test.cpp -o "$T/rules" && "$T/rules") > "$T/3" 2>&1 & P=$!
 (g++ -O1 $SAN tests/biome_test.cpp -o "$T/biome" && timeout 100 "$T/biome") > "$T/13" 2>&1 & W=$!
@@ -13,6 +13,8 @@ make -s -j4 build/d3d11.dll build/dinput8.dll build/LEGO_Worlds_DX11.exe build/l
 WINE="env -i PATH=/usr/bin:/bin HOME=$T LANG=C.UTF-8 DISPLAY=:97 WINEDEBUG=-all WINEDLLOVERRIDES=d3d11,dinput8=n,b;mscoree,mshtml= wine"
 Xvfb :97 -screen 0 1280x720x24 >/dev/null 2>&1 & XV=$!
 $WINE wineboot -i >/dev/null 2>&1
+# The one that clicks in the menu has a screen of its own: on the other one the games lie on top of each other.
+${WINE% wine} wineserver -w 2>/dev/null; mkdir -p "$T/own" && cp -a "$T/.wine" "$T/own/"; Xvfb :98 -screen 0 1280x720x24 >/dev/null 2>&1 & XL=$!
 run() {
     local mode=$1 d="$T/LEGO® Worlds $1"; mkdir -p "$d/SurvivalMode"
     cp build/d3d11.dll build/LEGO_Worlds_DX11.exe "$d/"; [ "$mode" = unknown-version ] || cp build/dinput8.dll "$d/"
@@ -26,7 +28,7 @@ run unknown-version > "$T/2" 2>&1 & B=$!
 run chests > "$T/10" 2>&1 & G=$!
 run tools > "$T/11" 2>&1 & U=$!
 run drops > "$T/12" 2>&1 & V=$!
-run life > "$T/14" 2>&1 & L=$!
+(until [ -e /tmp/.X11-unix/X98 ]; do sleep .2; done; WINE="${WINE/HOME=$T/HOME=$T/own}"; WINE="${WINE/:97/:98}"; run life) > "$T/14" 2>&1 & L=$!
 loader() {  # the small file that brings the mod in, in the DirectX 11 game and in the DirectX 9 one
     local d="$T/loader"; mkdir -p "$d"; cp build/d3d11.dll build/dinput8.dll "$d/"; cp build/loader_test.exe "$d/LEGO_Worlds_DX11.exe"; cp build/loader_test.exe "$d/LEGO_Worlds.exe"
     (cd "$d" && timeout 60 $WINE LEGO_Worlds_DX11.exe) && grep -q 'mod file opened' "$d/SurvivalMode/log.txt" || return 1
