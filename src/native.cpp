@@ -9,9 +9,11 @@
 //
 // The places below belong to the last Steam version of the game. If the code there is different, nothing is touched. Should one
 // of the game's functions fail when it is used from here, this part switches itself off and the game goes on.
+#include "capes.h"
 #include "copies.h"
 #include "patch.h"
 #include <map>
+#include <utility>
 #include <unordered_map>
 
 namespace native {
@@ -136,6 +138,7 @@ static int hides(const std::string& place) {  // 1: a helmet, 2: a chestplate, 0
     return has("Hat") || has("Hair") ? 1 : has("Cape") || has("Torso_Attachment") || has("Wings") ? 2 : 0;
 }
 template <class F> static void each(const void* list, size_t head, F&& f) { int left = 200; for (uint8_t* n = look(list, head); n && left--; n = look(n, 0)) if (uint8_t* item = look(n, 0x10)) f(item); }
+#include "wearcape.h"
 static void cover(uint8_t* who, bool head, bool back) {
     static std::set<uint8_t*> hidden; static uint8_t *owner, *pool; static std::map<int, int> places; if (!head && !back && hidden.empty()) return;
     uint8_t* body = look(who, 0x80); if (body != owner) { hidden.clear(); owner = body; pool = nullptr; } if (!body) return;
@@ -145,9 +148,10 @@ static void cover(uint8_t* who, bool head, bool back) {
         static int told; if (told < 5) { told++; logLine("armor covers these places of the character: %s", all.empty() ? "none" : all.c_str()); }
     }
     std::set<uint8_t*> still; each(body, 0x360, [&](uint8_t* p) {
-        auto by = places.find(look<int>(p, 0x84)); if (by == places.end() || look(p, 0x10) == nullptr) return;
-        const uint8_t marks = look<uint8_t>(p, 0xB0); const bool ours = hidden.count(p), hide = by->second == 1 ? head : back;
-        if (hide) { if (!(marks & kHidden)) { p[0xB0] = marks | kHidden; still.insert(p); static int told; if (told < 5) { told++; logLine("hidden under the %s: place %d", by->second == 1 ? "helmet" : "chestplate", by->first); } } else if (ours) still.insert(p); }
+        if (cape::ours(p) || look(p, 0x10) == nullptr) return;
+        const int place = look<int>(p, 0x84); auto by = places.find(place); const int kind = by != places.end() ? by->second : cape::isCape(p) ? 2 : 0; if (!kind) return;
+        const uint8_t marks = look<uint8_t>(p, 0xB0); const bool ours = hidden.count(p), hide = kind == 1 ? head : back;
+        if (hide) { if (!(marks & kHidden)) { p[0xB0] = marks | kHidden; still.insert(p); static int told; if (told < 5) { told++; logLine("hidden under the %s: place %d", kind == 1 ? "helmet" : "chestplate", place); } } else if (ours) still.insert(p); }
         else if (ours) p[0xB0] = marks & uint8_t(~kHidden);
     });
     hidden = still;
@@ -267,10 +271,11 @@ static void hkFrame(float step) {
         static bool told, missed; if (who && !told) { told = true; logLine("the player's character is found"); }
         if (!who && !told && !missed && now - first > 60) { missed = true; uint8_t* all = look(g_base, kPlayers); logLine("the player's character isn't found yet (players %d, first %d, controls %d, characters %d)", !!all, !!look(all, 0xA8), !!look(look(all, 0xA8), 0xD0), !!look(g_base, kCharacters)); }
         if (who != last) { last = who; since = now; if (!who) scene::playerAt(nullptr); }
-        if (who) { bool head, back; { std::lock_guard<std::mutex> l(g_lock); head = g_game.enabled && scene::covered(models::HEAD); back = g_game.enabled && scene::covered(models::TORSO); } cover(who, head, back); }
+        if (who) { bool head, back; { std::lock_guard<std::mutex> l(g_lock); head = g_game.enabled && scene::covered(models::HEAD); back = g_game.enabled && (scene::covered(models::TORSO) || cape::fromArmor()); } cover(who, head, back); }
         if (who) { const float p[3] = {look<float>(who, 0x180), look<float>(who, 0x184), look<float>(who, 0x188)}; scene::playerAt(p); }
         if (who && g_tools) followTools(who); else { g_manager = nullptr; g_tool = -1; }
         if (g_on && who && now - since > 5 && now >= next) { next = now + .25; safely("The backpack", [&] { tick(who); }); }
+        static double cloth; if (cape::g_on && who && now - since > 3 && now >= cloth) { cloth = now + .1; safely("Capes", [&] { cape::tick(who); }, &cape::g_on); }
     }
     drops::frame(g_on ? player() : nullptr, g_riding);
     g_frame(step);
@@ -395,7 +400,7 @@ void install(bool backpack) {
     AddVectoredExceptionHandler(0, onError);
     g_on = patch::put(g_base, {{0xA22FE0, {0x48, 0x8B, 0xC4, 0x55, 0x48, 0x8D, 0x68, 0xA1, 0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00}, (void*)hkFrame, (void**)&g_frame}, {0xB7EF49, frame, (void*)hkTake, (void**)&g_take}, {0x1390840, frame, (void*)hkLoot, (void**)&g_loot},
         {0x1A2940, {0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x53, 0x55, 0x56, 0x41, 0x54}, (void*)hkFind, (void**)&g_find}, {0x1AE900, {0x40, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x28, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkRead, (void**)&g_read}}, "backpack");
-    if (g_on) { installTools(test); drops::install(test); trades::install(test); }
+    if (g_on) { installTools(test); drops::install(test); cape::install(test); trades::install(test); }
     if (g_on && !g_icons.empty()) patch::put(g_base, {{0x52A5F0, {0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x70}, (void*)hkIcon, (void**)&g_icon}, {0x52A3F0, {0x40, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x49, 0x8B, 0xF0, 0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xD9}, (void*)hkSprite, (void**)&g_sprite}}, "icon");
 }
 }  // namespace native

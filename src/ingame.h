@@ -26,6 +26,7 @@ ID3D11ShaderResourceView* iconOf(ID3D11Device* device, const sm::ItemDef& d, int
 tex::Bytes skinFile(const sm::ItemDef& d, int material, int number);  // the picture on its model, for the game to read. Any thread
 tex::Bytes pictureFile(const sm::ItemDef& d, int material);           // the same, as a file for the game. Any thread
 bool armorSeen();
+void capesTagged();                                                  // from now on there may be capes whose tint names a material (capes.h)
 }
 namespace terrain {
 void install();                                                     // once, before a world is loaded

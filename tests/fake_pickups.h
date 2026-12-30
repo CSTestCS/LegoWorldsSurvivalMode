@@ -9,7 +9,7 @@ struct File { std::string path; int wait = 3; }; struct Handle { File* file; Fil
 static void makeRequest(uint8_t* r, const char* path) { FINE(uintptr_t(r) % 16 == 0); strcpy((char*)r + 0x40, path); r[0x19] = 0; r[8] = 0x77; }
 static void endRequest(uint8_t* r) { FINE(r[8] == 0x77); r[8] = 0; }
 static void askFor(void* mgr, void* zero, uint8_t* what, uintptr_t d, void* e, Handle* to) { FINE(mgr == disk && !zero && !d && !e && what[0] == 0x77 && what[0x11] == 0x13 && !to->file && !to->job); asked++; to->job = new File{(char*)what + 0x38}; loading.push_back(to); }
-static uint8_t isLoaded(Handle* h) { return !h->job && h->file; }
+static uint8_t isLoaded(Handle* h) { if (((void**)h)[1] == &reads) return isRead((void**)h); return !h->job && h->file; }
 static void* sceneOf(Handle* h) { return h->file; }
 static void letFileGo(Handle* h) { *h = {}; }
 static uint8_t findShape(File* f, void** out, const char* name, uint8_t zero) { FINE(!out[0] && !out[1] && !zero); if (strcmp(name, "item")) return 0; out[0] = f; out[1] = f; return 1; }

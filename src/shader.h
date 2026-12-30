@@ -35,6 +35,19 @@ inline uint16_t textures(const void* code, size_t size) {
 }
 inline int outputs(const void* code, size_t size) { Code c(code, size); const size_t b = c.chunk("OSGN"); uint32_t n = b ? c.u32(b) : 0; return n < 32 ? int(n) : 0; }
 
+// Whether a vertex shader gives a pixel shader the light around, the spot as seen from the camera and the direction it faces, in the places
+// where the game's solid pass has them.
+inline bool solidOutputs(const void* code, size_t size) {
+    Code c(code, size); const size_t b = c.chunk("OSGN"); if (!b) return false; const uint32_t n = c.u32(b); int found = 0;
+    for (uint32_t k = 0; k < n && k < 32; k++) {  // name, number, special, type, register, mask
+        const size_t e = b + 8 + size_t(k) * 24; const uint32_t at = c.u32(e + 16), mask = c.u32(e + 20) & 255; const bool place = c.named(b + c.u32(e), "SV_Position");
+        if (at == 0 && (!place || mask != 15)) return false;
+        if (at >= 1 && at <= 3 && (!c.named(b + c.u32(e), "TEXCOORD") || c.u32(e + 4) != at - 1 || mask != 7)) return false;
+        found += at <= 3;
+    }
+    return found == 4;
+}
+
 // What a pixel shader is used for, and where it finds the light. Packed into one number: kind, then slot + 1 of each.
 enum Kind { OTHER, SOLID, PLAIN };  // SOLID: writes color, direction and surface for the lighting that follows. PLAIN: writes finished colors
 struct Pixel { uint8_t kind = OTHER, material = 0, lights = 0, misc = 0, sky = 0, fresh = 0; uint16_t textures = 0; };
@@ -44,9 +57,9 @@ inline Pixel pixel(const void* code, size_t size) {
     if (p.lights && p.misc && (n == 3 || n == 1)) p.kind = n == 3 ? SOLID : PLAIN;
     return p;
 }
-struct Vertex { uint8_t camera = 0, place = 0, bones = 0, lights = 0, misc = 0, fresh[3] = {}; };  // slot + 1 of each
+struct Vertex { uint8_t camera = 0, place = 0, bones = 0, lights = 0, misc = 0, solid = 0, fresh[2] = {}; };  // slot + 1 of each. solid: solidOutputs
 inline Vertex vertex(const void* code, size_t size) {
     Vertex v; auto at = [&](const char* n) { int s = slotOf(code, size, n); return uint8_t(s >= 0 && s < 14 ? s + 1 : 0); };
-    v.camera = at("g_CameraVS_CB"); v.place = at("g_InstanceVS_CB"); v.bones = at("g_SkinningVS_CB"); v.lights = at("g_LightsVS_CB"); v.misc = at("g_MiscGroup1VS_Frequent_CB"); return v;
+    v.camera = at("g_CameraVS_CB"); v.place = at("g_InstanceVS_CB"); v.bones = at("g_SkinningVS_CB"); v.lights = at("g_LightsVS_CB"); v.misc = at("g_MiscGroup1VS_Frequent_CB"); v.solid = solidOutputs(code, size); return v;
 }
 }  // namespace shader

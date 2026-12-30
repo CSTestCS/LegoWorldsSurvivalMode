@@ -1,5 +1,8 @@
 // Items and parts of more than one piece: another imported model, or a cape from the game, each with a look of its own. They become
 // one model with one picture, in which every piece has its own square. Included by studio.h.
+//
+// A cape that moves isn't part of that model in the game: there it is the game's own cape, next to it (content.h, capes.h). Here it is
+// only drawn, the way it hangs when nobody moves, and it keeps its square in the picture.
 #pragma once
 
 namespace studio {
@@ -21,16 +24,20 @@ inline Mat extraPlace(const sm::Extra& e, Vec anchor, const Mat& main) { return 
 inline void extraShape(const World* w, const fs::path& dir, const std::string& id, const sm::Extra& e, Vec anchor, Mesh& mesh, tex::Image& picture);
 // The item with its extras, measured like the item alone, so everything that places, bends or draws it needs to know nothing about them.
 // get: the model and picture of one of them.
-template <class F> inline Shaped pile(Mesh&& mesh, tex::Image&& picture, const std::vector<sm::Extra>& extras, Vec anchor, const Mat& main, F&& get) {
+// without: which of them to leave out of the model.
+template <class F> inline Shaped pile(Mesh&& mesh, tex::Image&& picture, const std::vector<sm::Extra>& extras, Vec anchor, const Mat& main, F&& get, const std::set<size_t>& without = {}) {
     Shaped o; o.mesh = std::move(mesh); o.pictures.push_back(std::move(picture)); if (extras.empty()) return o;
     const int side = sm::sideOf(extras.size() + 1); const Mat back = inverseOf(main); tidyPicture(o.mesh, o.pictures[0]); for (auto& v : o.mesh) models::intoSquare(v.u, v.v, 0, side);
     for (size_t i = 0; i < extras.size(); i++) {
-        Mesh m; tex::Image im; get(i, m, im); tidyPicture(m, im); const Mat to = mul(extraPlace(extras[i], anchor, main), back);
+        Mesh m; tex::Image im; get(i, m, im); tidyPicture(m, im); if (without.count(i)) m.clear(); const Mat to = mul(extraPlace(extras[i], anchor, main), back);
         for (auto& v : m) { v.p = apply(to, v.p); v.n = turn(to, v.n); models::intoSquare(v.u, v.v, i + 1, side); } o.mesh.insert(o.mesh.end(), m.begin(), m.end()); o.pictures.push_back(std::move(im));
     }
+    if (o.mesh.empty() && !without.empty()) prism(o.mesh, {}, {.002f, .002f, .002f});  // only a cape: the item still needs something to be
     return o;
 }
-inline Shaped pile(const World* w, const fs::path& dir, const std::string& id, Mesh&& mesh, tex::Image&& picture, const std::vector<sm::Extra>& extras, Vec anchor, const Mat& main) { return pile(std::move(mesh), std::move(picture), extras, anchor, main, [&](size_t i, Mesh& m, tex::Image& im) { extraShape(w, dir, id, extras[i], anchor, m, im); }); }
+// The capes among the extras that move by themselves. Only one can be worn at a time.
+inline std::set<size_t> clothsOf(const World& w, const std::vector<sm::Extra>& extras);
+inline Shaped pile(const World* w, const fs::path& dir, const std::string& id, Mesh&& mesh, tex::Image&& picture, const std::vector<sm::Extra>& extras, Vec anchor, const Mat& main, bool worn = false) { return pile(std::move(mesh), std::move(picture), extras, anchor, main, [&](size_t i, Mesh& m, tex::Image& im) { extraShape(w, dir, id, extras[i], anchor, m, im); }, worn && w ? clothsOf(*w, extras) : std::set<size_t>()); }
 // The one picture of a part of a character. Nothing but it says what the part is made of, so materials are painted on.
 inline tex::Image partPicture(const Shaped& s, const std::vector<sm::Extra>& extras, const std::vector<sm::Material>& materials, const float* color = nullptr) {
     if (extras.empty()) return s.pictures[0];

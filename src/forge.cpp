@@ -935,11 +935,11 @@ static void startGear(const sm::ItemDef& d) {
     try { Mesh m; tex::Image im; gearShape(*g_world, d.id, m, im); setShape(g_gear, m); g_gear.texture = makeTexture(im); } catch (std::exception& e) { say(d.name + ": " + e.what(), true); }
 }
 // Everything the game has a model for can be the look of an item.
-struct GameLook { std::string key, name, kind; int slot; bool cape = false; };
+struct GameLook { std::string key, name, kind; int slot; bool cape = false, moves = false; };
 static const std::vector<GameLook>& gameLooks() {
     static std::vector<GameLook> v; static const void* of; auto w = worldNow(); if (!w || of == w.get()) return v;
     of = w.get(); v.clear(); const auto& c = w->catalog;
-    for (auto& p : c.parts) { auto& pool = c.pools[size_t(p.pool)]; if (pool.body || pool.name == "FaceTex" || p.main.path.empty()) continue; std::string b = boneFor(pool.name, p.locator); v.push_back({"part:" + p.key, p.name.empty() ? "Unnamed" : p.name, pool.title.empty() ? pool.name : pool.title, b == "Head" ? sm::HEAD : b == "Spine2" ? sm::TORSO : b == "RightHand" || b == "LeftHand" ? sm::WEAPON : sm::LEGS, pool.name == "Cape" || content::upper(p.main.path + " " + p.name).find("CAPE") != std::string::npos}); }
+    for (auto& p : c.parts) { auto& pool = c.pools[size_t(p.pool)]; if (pool.body || pool.name == "FaceTex" || p.main.path.empty()) continue; std::string b = boneFor(pool.name, p.locator); v.push_back({"part:" + p.key, p.name.empty() ? "Unnamed" : p.name, pool.title.empty() ? pool.name : pool.title, b == "Head" ? sm::HEAD : b == "Spine2" ? sm::TORSO : b == "RightHand" || b == "LeftHand" ? sm::WEAPON : sm::LEGS, pool.name == "Cape" || content::upper(p.main.path + " " + p.name).find("CAPE") != std::string::npos, isCloth(c, "part:" + p.key)}); }
     for (auto& i : c.items.all) if (i.gear()) v.push_back({"item:" + i.id, i.label, i.kind == content::GameItem::TOOL ? "Tools" : "Weapons", sm::WEAPON});
     return v;
 }
@@ -979,10 +979,16 @@ static void extrasUi(bool& changed) {
     ImGui::SetItemTooltip("Another model on this one, with a material or color of its own.\nTwo models made together in one scene line up by themselves.");
     const bool back = e.pool.empty() ? e.def.slot == sm::TORSO : e.pool == "Torso_Attachment" || e.pool == "SkinnedBeard";
     if (back) {
-        std::vector<const GameLook*> capes; for (auto& l : gameLooks()) if (l.cape) capes.push_back(&l);
-        ImGui::SameLine(); ImGui::BeginDisabled(capes.empty()); size_t i; ImGui::SetNextItemWidth(-1);
-        if (pick("##cape", "Add a cape from the game", capes.size(), [&](size_t k) { return capes[k]->name; }, i)) { sm::Extra x; x.model = capes[i]->key; x.look = sm::Extra::OWN; all.push_back(x); auto a = std::make_unique<Addition>(); a->waiting = x.model; e.more.push_back(std::move(a)); takeCapes(e); changed = true; }
-        ImGui::EndDisabled();
+        std::vector<const GameLook*> capes; for (bool moves : {true, false}) for (auto& l : gameLooks()) if (l.cape && l.moves == moves) capes.push_back(&l);
+        size_t has = all.size(); if (auto w = worldNow()) if (auto c = clothsOf(*w, all); !c.empty()) has = *c.begin();
+        ImGui::EndDisabled(); ImGui::SameLine(); ImGui::BeginDisabled(capes.empty() || (!room && has == all.size())); size_t i; ImGui::SetNextItemWidth(-1);
+        if (pick("##cape", has < all.size() ? "Pick another cape" : "Add a cape from the game", capes.size(), [&](size_t k) { return capes[k]->name + (capes[k]->moves ? "" : " (stiff)"); }, i)) {
+            if (has < all.size() && capes[i]->moves) { all[has].model = capes[i]->key; e.more[has]->waiting = all[has].model; }  // a character has room for one cape
+            else { sm::Extra x; x.model = capes[i]->key; x.look = sm::Extra::OWN; all.push_back(x); auto a = std::make_unique<Addition>(); a->waiting = x.model; e.more.push_back(std::move(a)); }
+            takeCapes(e); changed = true;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The game's own cape, with the cloth it always has: it swings and flutters\nwhen you walk, jump and ride. Here it is shown the way it hangs at rest.");
+        ImGui::EndDisabled(); ImGui::BeginDisabled(!room);
     }
     ImGui::EndDisabled(); int gone = -1, n = 1;
     for (size_t i = 0; i < all.size() && i < e.more.size(); i++) {

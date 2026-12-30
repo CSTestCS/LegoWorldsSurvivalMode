@@ -1,3 +1,4 @@
+#include "../src/capes.h"
 #include "../src/rules.h"
 #include <cstdio>
 using namespace sm;
@@ -70,6 +71,11 @@ int main() {
       CHECK(h.power == 40 && h.durability == 1 && h.scale > 0 && std::isfinite(h.pos[0])); }
     { ItemDef d; d.name = "Kit"; d.slot = TORSO; Extra e; e.number = 3; e.look = Extra::MATERIAL; e.material = "Lava"; e.pos[2] = -.5f; Extra c; c.model = "part:Cape|a b=c"; c.look = Extra::COLOR; c.color[1] = .25f; d.extras = {e, c}; const ItemDef r = itemFromText("x", itemToText(d)); CHECK(r.extras.size() == 2 && r.extras[1].model == c.model && !r.extras[1].along() && r.extras[0].along() && r.extras[0].material == "Lava" && itemToText(r) == itemToText(d));
       CHECK(itemFromText("x", "extra_look=color\nextra=\nextra=0\n").extras.empty()); std::string many; for (int i = 0; i < 40; i++) many += "extra=" + std::to_string(i + 2) + "\nextra_scale=nan\n"; const ItemDef m = itemFromText("x", many); CHECK(m.extras.size() == kExtras && m.extras[3].scale > 0); CHECK(sideOf(1) == 1 && sideOf(2) == 2 && sideOf(4) == 2 && sideOf(5) == 4 && sideOf(16) == 4); }
+    // The tint of a cape says what material it is made of, and nothing the game itself tints a cape with does.
+    { const capes::Tags t(gMaterials); for (size_t i = 0; i < gMaterials.size(); i++) { auto c = capes::tintOf(gMaterials[i]); CHECK(t.find(c.data()) == int(i)); for (float k : {.5f, .8f, 1.3f}) { const float dim[3] = {c[0] * k, c[1] * k, c[2] * k}; CHECK(t.find(dim) == int(i)); } for (int k = 0; k < 3; k++) CHECK(std::fabs(c[size_t(k)] - std::clamp((gMaterials[i].rgb[k] + gMaterials[i].rgb2[k]) / 2, .06f, .98f)) < .009f); }
+      int hits = 0; for (int r = 0; r < 256; r += 5) for (int g = 0; g < 256; g += 5) for (int b = 0; b < 256; b += 5) { const float c[3] = {float(r) / 255, float(g) / 255, float(b) / 255}; hits += t.find(c) >= 0; } CHECK(!hits); for (float v : {0.f, 1.f, NAN, INFINITY}) { const float c[3] = {v, v, v}; CHECK(t.find(c) < 0); }
+      capes::List l; l.tagged = true; capes::Cape c; c.owner = "item:custom_vest"; c.file = "LWSM_CAPE_RED_0A"; c.same = true; c.offset[13] = -.125f; l.all = {c}; const auto r = capes::fromText(capes::toText(l)); CHECK(r.tagged && r.all.size() == 1 && r.of("item:Custom_Vest") && !r.of("item:x") && r.all[0].same && r.all[0].offset[13] == -.125f && r.all[0].file == c.file && r.all[0].layer == 10);
+      CHECK(capes::fromText("cape a b\ncape item:x f 9 10 0 1 nan\ncape\n\nother 3\ncape item:x f 900 10 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1\n").all.empty()); }
     // Tools: they wear out and work at the speed of their material, and the Discovery Tool only places what it picked up.
     { Player t; std::string why; CHECK(t.hasTool(BUILD, why) && t.canPlace(why) && t.canPickUp(why)); t.setEnabled(true); auto left = [&](int s) { return t.bag[size_t(t.equipped[s])].durability; }; int d0 = left(BUILD);
       CHECK(t.hasTool(BUILD, why)); t.wearTool(BUILD, 10, 50); t.wearTool(BUILD, 10.1, 50); CHECK(left(BUILD) == d0 - 1); t.wearTool(BUILD, 11, 50); CHECK(left(BUILD) == d0 - 2);  // not more than a few times a second

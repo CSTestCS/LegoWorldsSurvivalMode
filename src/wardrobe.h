@@ -53,11 +53,12 @@ inline Vec hangingFrom(const std::string& pool, int id, const GameModel& m) {
 // What the player changed about a part on one character: resized and turned around the middle of where it sits, then moved.
 inline Vec pivotOf(const std::string& pool, int id) { Vec k = onMannequin(locator(id)); bool head = usualSpot(pool).y > 3.9f; return head && k.y < 4 ? Vec{0, 3.95f, 0} : dot(k, k) > 0 ? k : usualSpot(pool); }
 inline Mat adjusted(const content::Choice& c, Vec pivot) { Mat turn = mul(mul(rotate(0, c.rot[0]), rotate(1, c.rot[1])), rotate(2, c.rot[2])); return mul(mul(moveBy(pivot * -1), mul(scaleBy(c.scale), turn)), moveBy(pivot + Vec{c.pos[0], c.pos[1], c.pos[2]})); }
-// The same in the game's own units, measured from the locator.
-inline void toOffset(content::Choice& c, const std::string& pool, int id) {
+// A change of place on the character in the game's own units, measured from a locator.
+inline void inUnits(const Mat& change, int id, float* offset) {
     Vec l = locator(id); const float k = kUnit; Mat in{{{1 / k, 0, 0, 0}, {0, 1 / k, 0, 0}, {0, 0, -1 / k, 0}, {0, 0, 0, 1}}}, out{{{k, 0, 0, 0}, {0, k, 0, 0}, {0, 0, -k, 0}, {0, 0, 0, 1}}};
-    Mat m = mul(mul(mul(mul(moveBy(l), in), adjusted(c, pivotOf(pool, id))), out), moveBy(l * -1)); for (int i = 0; i < 16; i++) c.offset[i] = m.m[i / 4][i % 4];
+    Mat m = mul(mul(mul(mul(moveBy(l), in), change), out), moveBy(l * -1)); for (int i = 0; i < 16; i++) offset[i] = m.m[i / 4][i % 4];
 }
+inline void toOffset(content::Choice& c, const std::string& pool, int id) { inUnits(adjusted(c, pivotOf(pool, id)), id, c.offset); }
 
 // --- Weapons and tools ------------------------------------------------------------------------------------------------------------
 // One mesh with one picture, which is how the mod shows gear. Several pictures and painted corners share a larger picture.

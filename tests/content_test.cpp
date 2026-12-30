@@ -71,6 +71,11 @@ static Bytes bodyFile() {
     }
     zeros(100); return o;
 }
+// A cape as the game has it: a small character with nothing but settings, which say what moves it and what color it is.
+static Bytes capeFile(float r, float g, float b, const std::string& skeleton = "CAPE") {
+    cd::File x(definition({"Animation Sets", "Layer Special"})); Bytes f; cd::put(f, 0); f.push_back(0); for (const std::string& n : {std::string(), std::string(), std::string(), std::string(), std::string(), skeleton, std::string("idle")}) cd::putS(f, n);
+    f.push_back(1); f.push_back(0); cd::putS(f, ""); for (float v : {r, g, b, 1.f}) cd::putF(f, v); for (int i = 0; i < 40; i++) f.push_back(uint8_t(i * 7)); x.fields = f; return x.build();
+}
 static void writeGame(const fs::path& dir) {
     dat::Writer w; auto res = [](const char* path, const char* more, const char* owner) { return std::string("    <resource path=\"") + path + "\" " + more + " icon_path=\"\" unlocked_by_default=\"false\">\r\n        <character name=\"" + std::to_string(cd::nameHash(owner)) + "\" />\r\n    </resource>\r\n"; };
     for (const char* n : {"Cowboy", "Pirate"}) { std::string c = std::string("chars\\minifig\\") + n + "\\" + n; w.add(c + ".cd", person(n, {.9f, .7f, .2f})); w.add(c + ".txt", std::string("txt_file \"x\"\r\nname_override_tag tag_") + n + "\r\nAbility \"JetpackFlight\"\r\nSFX_Hurt ouch\r\n"); w.add(std::string("chars\\super_character_texture\\body\\") + n + "_dx11.tex", tex::encodeDds(flat(64, 40, 60, 200), false)); }
@@ -104,6 +109,50 @@ static void writeGame(const fs::path& dir) {
     d = x.build("x"); std::fill(d.begin() + 8, d.begin() + 12, 0); sm::writeFile(dir / "DLC4.DAT", text(d));
 }
 
+// Capes on armor, on parts and on characters are the game's own capes: copies that only differ in color, next to the model.
+static void capesTest() {
+    const fs::path dir = fs::temp_directory_path() / ("lwsm_capes_test_" + std::to_string(std::random_device{}())), mod = dir / "SurvivalMode"; for (const char* n : {"characters", "parts", "items"}) fs::create_directories(mod / n); writeGame(dir); auto quiet = [](const std::string&) {};
+    try {
+        {
+            dat::Writer w; Files f; f.open(dir); std::string x = f.readText(Catalog::kMainXml) + "<resource_pool name=\"Cape\">\r\n"; const std::string owner = "        <character name=\"" + std::to_string(cd::nameHash("Pirate")) + "\" />\r\n    </resource>\r\n";
+            for (const char* n : {"CAPE_BROWN", "CAPE_RED"}) x += std::string("    <resource path=\"") + n + "\" locator_id=\"9\" layer_id=\"10\" icon_path=\"\" unlocked_by_default=\"false\">\r\n" + owner; w.add(Catalog::kMainXml, x + "</resource_pool>\r\n");
+            const std::string at = "chars\\super_character\\cape\\"; w.add(at + "cape_dx11.ghg", model()); w.add(at + "cape_brown.cd", capeFile(.3725f, .1922f, .0353f)); w.add(at + "cape_red.cd", capeFile(.8f, .1f, .1f));
+            cd::File l(definition({"Char Def Files"})); for (const char* n : {"CAPE_BROWN", "CAPE_RED"}) l.list("Char Def Files")->push_back(cd::make(cd::Entry{"chars\\SUPER_CHARACTER\\cape\\", n}, "CharDef File")); w.add("chars\\badger_capes.cpj", l.build());
+            Bytes b = w.build("x"); std::fill(b.begin() + 8, b.begin() + 12, 0); sm::writeFile(dir / "PATCH.DAT", text(b));
+        }
+        auto w = studio::openWorld(dir, quiet); const Catalog& c = w->catalog; std::string brown, red; for (auto& p : c.parts) { if (p.main.path == "CAPE_BROWN") brown = p.key; if (p.main.path == "CAPE_RED") red = p.key; } CHECK(!brown.empty() && !red.empty() && studio::isCloth(c, "part:" + brown) && !studio::isCloth(c, "part:" + c.outfit("PIRATE").at("Hat")) && !studio::isCloth(c, ""));
+        const std::string tri = "v -1 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n"; sm::Extra cape; cape.model = "part:" + brown; auto item = [&](const char* id, bool mesh, int look) { sm::ItemDef d; d.id = std::string("custom_") + id; d.name = id; d.custom = true; d.slot = sm::TORSO; d.pos[0] = 2; cape.look = look; cape.material = "Lava"; cape.color[0] = .25f; cape.color[1] = .5f; cape.color[2] = .75f; d.extras = {cape}; sm::writeFile(mod / "items" / (std::string(id) + ".txt"), sm::itemToText(d)); if (mesh) sm::writeFile(mod / "items" / (std::string(id) + ".fbx"), tri); return d; };
+        const sm::ItemDef vest = item("vest", true, sm::Extra::SAME), cloak = item("cloak", false, sm::Extra::COLOR); item("robe", true, sm::Extra::MATERIAL); item("plain", true, sm::Extra::OWN);
+        {   // the app shows the cape, the game gets the armor without it
+            const auto shown = studio::itemShape(w.get(), mod / "items", vest), worn = studio::itemShape(w.get(), mod / "items", vest, true); CHECK(shown.mesh.size() == 6 && worn.mesh.size() == 3 && shown.pictures.size() == 2 && worn.pictures.size() == 2 && shown.mesh[0].u == worn.mesh[0].u);
+            const auto only = studio::itemShape(w.get(), mod / "items", cloak, true); studio::Vec lo, hi; studio::bounds(only.mesh, lo, hi); CHECK(!only.mesh.empty() && studio::dot(hi - lo, hi - lo) < 1e-3f);
+        }
+        {   // it goes where the preview has it
+            sm::Extra e = cape; e.pos[0] = .3f; e.pos[1] = -.5f; e.rot[1] = 30; e.scale = 1.5f; const studio::Vec anchor = studio::fitFor(sm::TORSO).anchor; const auto all = studio::clothOf(*w, {e}, anchor, studio::scaleBy(1), -1); CHECK(all.size() == 1); studio::Mat o; for (int i = 0; i < 16; i++) o.m[i / 4][i % 4] = all[0].offset[i];
+            const studio::Vec g{.02f, -.03f, .05f}, l = studio::locator(9), a = studio::apply(studio::extraPlace(e, anchor, studio::scaleBy(1)), studio::onMannequin(g + l) - anchor), b = studio::onMannequin(studio::apply(o, g) + l), d = a - b; CHECK(studio::dot(d, d) < 1e-6f);
+        }
+        { NewPart q; q.id = "pack"; q.name = "Pack"; q.pool = "Torso_Attachment"; cape.look = sm::Extra::COLOR; q.extras = {cape}; sm::writeFile(mod / "parts" / "pack.txt", toText(q)); sm::writeFile(mod / "parts" / "pack.fbx", tri); }
+        auto person = [&](const char* id, auto&& f) { NewCharacter n; n.id = n.name = id; n.spawns = false; f(n); sm::writeFile(mod / "characters" / (std::string(id) + ".txt"), toText(n)); };
+        person("knight", [&](NewCharacter& n) { n.armor[sm::TORSO] = "custom_vest|Lava"; n.armor[sm::LEGS] = ""; n.parts["Cape"].key = red; }); person("hiker", [&](NewCharacter& n) { n.parts["Torso_Attachment"].key = "lwsm:pack"; });
+        person("both", [&](NewCharacter& n) { n.parts["Torso_Attachment"].key = "lwsm:pack"; auto& k = n.parts["Cape"]; k.key = red; k.recolor = true; k.color[0] = 0; k.color[1] = 1; k.color[2] = 0; }); person("own", [&](NewCharacter& n) { n.armor[sm::TORSO] = "custom_plain|Lava"; });
+        const auto rep = studio::rebuild(dir, *w, quiet); for (auto& n : rep.notes) printf("  note: %s\n", n.c_str()); CHECK(rep.notes.empty()); dat::Archive p((dir / rep.file).string(), true); const std::string at = "chars\\super_character\\cape\\";
+        auto capesOf = [&](const char* id, std::set<int>* ids = nullptr) { cd::File f(p.read(std::string("chars\\minifig\\lwsm\\lwsm_") + id + ".cd")); std::vector<cd::Attachment> v; for (auto& r : *f.list("Attachment")) { auto a = cd::readAttachment(r); if (ids && a.locator == 9) CHECK(ids->insert(a.id).second); if (a.type == 4 && a.layer == 10) v.push_back(a); } return v; };
+        auto tint = [&](const std::string& file) { cd::File x(p.read(at + file + ".cd")); const size_t t = cd::tintAt(x.fields); std::array<float, 3> r; memcpy(r.data(), &x.fields[t], 12); return r; };
+        const capes::Tags tags(w->materials); const int lava = sm::findMaterial(w->materials, "Lava"); std::set<int> ids; auto k = capesOf("knight", &ids); CHECK(k.size() == 1 && k[0].locator == 9 && k[0].id != 9 && ids.count(9) && tags.find(tint(k[0].file).data()) == lava);  // the armor's own instead of the red one
+        {   // a copy is the same file but for its color, in the list the original is in
+            cd::File was(capeFile(.3725f, .1922f, .0353f)), is(p.read(at + k[0].file + ".cd")); CHECK(was.fields.size() == is.fields.size() && was.comps() == is.comps()); const size_t t = cd::tintAt(was.fields); int other = 0; for (size_t i = 0; i < was.fields.size(); i++) if (i < t || i >= t + 12) other += was.fields[i] != is.fields[i]; CHECK(!other);
+            cd::File l(p.read("chars\\badger_capes.cpj")); std::set<std::string> have; for (auto& r : *l.list("Char Def Files")) { auto e = cd::readEntry(r); CHECK(e.path == "chars\\SUPER_CHARACTER\\cape\\" && have.insert(e.name).second); } CHECK(have.count("CAPE_BROWN") && have.count("CAPE_RED") && have.count(k[0].file) && !p.has("chars\\badger_facetex.cpj")); for (auto& n : have) CHECK(!n.compare(0, 5, "CAPE_") || p.has(at + n + ".cd"));
+        }
+        ids.clear(); auto h = capesOf("hiker", &ids); CHECK(h.size() == 1 && std::fabs(tint(h[0].file)[1] - .5f) < 1e-6f && ids.size() == 2); auto b = capesOf("both"); CHECK(b.size() == 1 && tint(b[0].file) == (std::array<float, 3>{0, 1, 0})); auto o = capesOf("own"); CHECK(o.size() == 1 && upper(o[0].file) == "CAPE_BROWN");  // a chosen cape comes before that of a part, and one in its own colors is the original
+        CHECK(text(p.read(Catalog::kMainXml)).find("path=\"" + b[0].file + "\"") != std::string::npos);
+        const auto l = capes::fromText(sm::readFile(mod / "capes.txt")); auto of = [&](const char* n) { auto* q = l.of(n); CHECK(q); return q ? *q : capes::Cape(); }; CHECK(l.tagged && l.all.size() == 5 && of("item:custom_vest").same && !of("item:custom_robe").same && tags.find(tint(of("item:custom_robe").file).data()) == lava && tags.find(tint(of("item:custom_vest").file).data()) >= 0 && of("part:pack").file == h[0].file && upper(of("item:custom_plain").file) == "CAPE_BROWN" && std::fabs(tint(of("item:custom_cloak").file)[2] - .75f) < 1e-6f);
+        // Lying around, and in the pictures, the cape is part of it.
+        gsc::Mesh low; CHECK(studio::lowFromFile(sm::readFile(mod / "models" / "custom_vest.low"), low) && low.idx.size() == 6); models::Mesh m; CHECK(models::fromFile(sm::readFile(mod / "models" / "custom_vest.chest.mesh"), m) && m.idx.size() == 3); const std::string where = sm::readFile(mod / "models" / "custom_vest.icon.map"); CHECK(std::count(where.begin(), where.end(), 1) > 50);
+        const auto again = studio::rebuild(dir, *w, quiet); CHECK(capes::toText(capes::fromText(sm::readFile(mod / "capes.txt"))) == capes::toText(l) && again.notes.empty());  // the same names each time
+        for (const char* n : {"vest", "cloak", "robe", "plain"}) fs::remove(mod / "items" / (std::string(n) + ".txt")); fs::remove(mod / "parts" / "pack.txt"); for (const char* n : {"knight", "hiker", "both", "own"}) fs::remove(mod / "characters" / (std::string(n) + ".txt")); studio::rebuild(dir, *w, quiet); CHECK(!fs::exists(mod / "capes.txt"));
+    } catch (std::exception& e) { CHECK(!"no exception"); printf("  %s\n", e.what()); }
+    std::error_code ec; fs::remove_all(dir, ec);
+}
 int main(int argc, char** argv) {
     if (argc > 1) { fs::create_directories(argv[1]); writeGame(argv[1]); return 0; }  // only the made-up game, to look at the app with
     {   // compression
@@ -383,6 +432,7 @@ int main(int argc, char** argv) {
     } catch (std::exception& e) { CHECK(!"no exception"); printf("  %s\n", e.what()); }
     try { studio::removePatch(dir); } catch (std::exception&) { CHECK(!"patch removal"); }
     CHECK(!fs::exists(dir / "PATCH0.DAT") && sm::readFile(dir / "PATCH.DAT") == theirs); std::error_code ec; fs::remove_all(dir, ec);
+    capesTest();
     if (failed) printf("%d FAILED\n", failed); else printf("content: all passed\n");
     return failed != 0;
 }

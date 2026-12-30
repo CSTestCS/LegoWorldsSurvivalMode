@@ -123,6 +123,12 @@ inline Rec make(const Attachment& a, const Rec& like) {
     for (float f : a.offset) putF(b, f);
     b.push_back(a.parentAlpha); putS(b, a.file); b.push_back(a.filter); putS(b, a.object); b.insert(b.end(), like.body.begin() + long(rest), like.body.end()); return r;
 }
+// Where a small character's own color is among its settings: what kind it is, seven names, two switches, another name, then the color.
+inline size_t tintAt(const Bytes& fields) {
+    size_t p = 5; auto name = [&] { const uint32_t n = le(fields, p); if (n > 512 || p + 4 + n > fields.size()) throw Bad("unexpected character file"); p += 4 + n; }; for (int i = 0; i < 7; i++) name(); p += 2; name();
+    for (size_t i = 0; i < 4; i++) { const uint32_t v = le(fields, p + i * 4); float f; memcpy(&f, &v, 4); if (!(f >= 0 && f <= 8)) throw Bad("unexpected character file"); } return p;
+}
+inline void setTint(Bytes& fields, const float* c) { const size_t p = tintAt(fields); for (size_t i = 0; i < 3; i++) { uint32_t v; memcpy(&v, &c[i], 4); for (size_t k = 0; k < 4; k++) fields[p + i * 4 + k] = uint8_t(v >> (8 * k)); } }
 inline std::string readAnimSet(const Rec& r) { Reader x{r.body}; return x.s(); }
 
 struct Entry { std::string path, name; };        // one line of a .CPJ list

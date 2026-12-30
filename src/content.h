@@ -8,6 +8,7 @@
 #include <optional>
 #include <set>
 #include "biome.h"
+#include "capes.h"
 #include "cd.h"
 #include "dat.h"
 #include "gsc.h"
@@ -40,7 +41,7 @@ class Files {
 public:
     std::set<std::string> names; std::vector<std::string> skipped, packages; int archives = 0;  // packages: where the extra content of each DLC is, as "ADDITIONALCONTENT\\<name>\\"
     static constexpr const char* kTag = "LWSM";
-    static constexpr const char* kTitle = " Survival Forge 6";  // a new number when older files have to be made again
+    static constexpr const char* kTitle = " Survival Forge 7";  // a new number when older files have to be made again
     static bool isOurs(const fs::path& p) { std::ifstream f(p, std::ios::binary); char b[12] = {}; f.read(b, 12); return f && !memcmp(b + 8, kTag, 4); }
     static bool outdated(const fs::path& dir) {  // files of ours made by an earlier version
         for (auto& p : patches(dir)) if (isOurs(p.second)) { std::ifstream f(p.second, std::ios::binary); char b[64] = {}; f.read(b, 63); if (std::string(b + 12) != kTitle) return true; }
@@ -335,7 +336,9 @@ inline Bytes iconSheet(const IconSheet& s) {
     }
     const Bytes dds = tex::encodeCutout(s.im); o.insert(o.end(), dds.begin(), dds.end()); return o;
 }
-struct Built { NewPart part; gsc::Mesh mesh; tex::Image picture, back, icon; int mark = 0; std::vector<std::string> wornBy, changedBy; std::vector<std::pair<int, gsc::Mesh>> limbs; };  // back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. changedBy: characters that have a recolored or moved copy of it. limbs: the shape of a body, arms and so on, measured from the feet
+// One of the game's capes on an item or part. It becomes a copy of the game's own, which hangs and moves like the original.
+struct Cloth { std::string key; bool tinted = false, same = false, material = false; std::array<float, 3> tint{{1, 1, 1}}; float offset[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; };
+struct Built { std::vector<Cloth> capes; gsc::Mesh whole; NewPart part; gsc::Mesh mesh; tex::Image picture, back, icon; int mark = 0; std::vector<std::string> wornBy, changedBy; std::vector<std::pair<int, gsc::Mesh>> limbs; };  // whole: the mesh with its cape, for icons. back: only for a torso with something on its back. mark: recognised by the in-game mod. wornBy: characters that have it on, not in the lists. changedBy: characters that have a recolored or moved copy of it. limbs: the shape of a body, arms and so on, measured from the feet
 // The game makes a record for everything the player can have, and crashes when there is no room for one. How many it has room for is in
 // one of its settings files, and this raises it. (How many go into a saved game is in there too. That stays as it is: it decides how
 // big those files are, the game takes files of another size for damaged, and the mod keeps its items out of them.)
@@ -366,7 +369,7 @@ inline const Spot* spotFor(const std::string& pool) {
 }
 inline const char* pictureDir(const std::string& pool) { return pool == "Body Front" ? "Body" : pool == "Right Arm" ? "Arm" : pool == "Right Hand" ? "Hand" : pool == "Hips" ? "Hip" : pool == "Right Leg" ? "Leg" : pool == "FaceTex" ? "FaceTex" : nullptr; }
 
-struct Result { std::string places; dat::Writer files; std::vector<std::string> notes; std::vector<std::string> added; int items = 0; };
+struct Result { capes::List worn; std::string places; dat::Writer files; std::vector<std::string> notes; std::vector<std::string> added; int items = 0; };
 
 // Shades of the part's main color become shades of the new one; printed details in other colors stay.
 inline std::function<void(int*)> shadesOf(const tex::Image& im, const float* to) {
@@ -480,7 +483,7 @@ inline Template findTemplate(const Files& f) {
 
 class Builder {
     const Files& f_; const Catalog& c_; Result r_; std::map<std::string, std::string> text_; std::vector<Built> built_; NewItems items_;
-    std::string newXml_, collect_, spawns_, csv_, abilities_; std::vector<cd::Entry> minifigs_, faces_;
+    std::string newXml_, collect_, spawns_, csv_, abilities_; std::vector<cd::Entry> minifigs_, faces_; std::map<std::string, std::vector<cd::Entry>> copies_;
     std::map<std::string, std::map<size_t, std::vector<int>>> linked_;  // xml file -> insert position -> hashes
     std::map<std::string, std::string> fresh_;                          // pool -> new <resource> elements
     std::map<std::string, std::vector<Spawn>> spawnIn_; std::vector<std::string> themes_;
@@ -574,6 +577,27 @@ class Builder {
         }
         return u;
     }
+    // Hats, hairs and capes that move are small characters of their own. The game gives those the color in their own file, whatever the
+    // character that wears them says, so another color takes a copy of that file. All the rest of it stays: the model, the bones, the cloth.
+    std::map<std::string, std::string> small_, listed_; std::map<std::string, cd::Entry> entry_;  // by name: the file of a small character, the list it is in and how
+    const std::string& smallFile(const std::string& name) {
+        if (small_.empty()) for (auto& n : f_.names) if (ends(n, ".CD")) { std::string& at = small_[upper(stem(n))]; if (at.empty() || (at.find("SUPER_CHARACTER\\") == at.npos && n.find("SUPER_CHARACTER\\") != n.npos)) at = n; }
+        auto it = small_.find(upper(stem(name + ".CD"))); if (it == small_.end()) throw Problem("the game has no file for " + name); return it->second;
+    }
+    std::string copyOf(const std::string& name, const std::array<float, 3>& tint) {
+        const std::string from = smallFile(name); uint32_t h = 0x811C9DC5; auto mix = [&](const void* p, size_t n) { for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t*)p)[i]) * 0x1000193; }; mix(from.data(), from.size()); mix(tint.data(), 12);
+        char tag[16]; snprintf(tag, sizeof tag, "%08X", h); const std::string to = "LWSM_" + upper(stem(from)) + "_" + tag, file = folder(from) + to + ".CD"; if (r_.files.files().count(dat::norm(file))) return to;
+        if (listed_.empty()) for (auto& n : f_.names) if (ends(n, ".CPJ")) try { cd::File x(f_.read(n)); if (auto* l = x.list("Char Def Files")) for (auto& r : *l) { cd::Entry e = cd::readEntry(r); const std::string k = upper(e.name); if (listed_.emplace(k, n).second) entry_[k] = e; } } catch (std::exception&) {}
+        cd::File x(f_.read(from)); cd::setTint(x.fields, tint.data()); if (auto* l = x.list("Material")) for (auto& r : *l) { cd::Reader q{r.body}; q.i(); q.i(); q.s(); q.s(); cd::Bytes c; for (float t : tint) cd::putF(c, t); if (q.p + 12 <= r.body.size()) std::copy(c.begin(), c.end(), r.body.begin() + long(q.p)); }
+        cd::Entry e; const std::string k = upper(stem(from)); auto at = listed_.find(k); if (at != listed_.end()) e = entry_[k]; else { e.path = folder(from); for (char& c : e.path) c = char(tolower(uint8_t(c))); } e.name = to;
+        r_.files.add(file, x.build()); copies_[at != listed_.end() ? at->second : "CHARS\\BADGER_FACETEX.CPJ"].push_back(e); return to;
+    }
+    // How a cape is written into a character file.
+    cd::Attachment capeOf(const Cloth& c) {
+        const Part* p = c_.part(c.key); if (!p) throw Problem("the game no longer has the cape it uses"); Use u = useOf(*p); if (u.att.empty() || u.att[0].type != 4) throw Problem(p->name + " isn't a cape that moves");
+        cd::Attachment a = u.att[0]; moveBy(a, c.offset); if (c.tinted) a.file = copyOf(a.file, c.tint); a.object.clear(); return a;
+    }
+    static void moveBy(cd::Attachment& a, const float* by) { float m[16]; std::copy_n(a.offset, 16, m); for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { float x = 0; for (int k = 0; k < 4; k++) x += m[i * 4 + k] * by[k * 4 + j]; a.offset[i * 4 + j] = x; } }
     static bool seeThrough(const tex::Image& im) { for (size_t i = 3; i < im.px.size(); i += 4) if (im.px[i] < 250) return true; return false; }
     // Every face is a small character of its own whose picture is a sheet of 4 x 4 expressions. from: the face to start from.
     void addFace(const std::string& from, const std::string& name, const tex::Image& sheet) {
@@ -595,7 +619,7 @@ class Builder {
     std::string recolor(const Part& p, const Choice& ch, Use& u, const std::string& name, int hash, Lines* now = nullptr) {
         if (c_.pools[size_t(p.pool)].name == "FaceTex") return recolorFace(p, ch, u, name, hash);
         const Pool& pool = c_.pools[size_t(p.pool)]; cd::Color c{ch.color[0], ch.color[1], ch.color[2]}; Tinted t; t.tinted = true; t.tint = cd::toTint(c); std::vector<Tinted> links = p.linked; Spot s{"", p.locator, p.layer, 0, ""};
-        if (!pool.body) { for (auto& a : u.att) { if (ch.recolor) a.tint = c; if (ch.moved()) { float m[16]; std::copy_n(a.offset, 16, m); for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { float x = 0; for (int k = 0; k < 4; k++) x += m[i * 4 + k] * ch.offset[k * 4 + j]; a.offset[i * 4 + j] = x; } } } if (!ch.recolor) t = p.main; return resource(p.main.path, p.locator >= 0 ? &s : nullptr, p.special, &t, p.icon, links, {hash}, false); }
+        if (!pool.body) { std::string path = p.main.path; for (auto& a : u.att) { if (ch.recolor) { a.tint = c; if (a.type == 4) try { const std::string was = a.file; a.file = copyOf(was, {c.r, c.g, c.b}); if (same(stem(path), stem(was))) path = a.file; } catch (std::exception& e) { note(p.name + " keeps its color: " + e.what()); } } if (ch.moved()) moveBy(a, ch.offset); } if (!ch.recolor) t = p.main; return resource(path, p.locator >= 0 ? &s : nullptr, p.special, &t, p.icon, links, {hash}, false); }
         std::map<std::string, std::string> done; Tinted main = p.main;
         auto shortPath = [&](const std::string& full) { std::string k = kTex; return same(full.substr(0, k.size()), k) ? full.substr(k.size()) : full; };
         for (auto& x : u.tex) if (x.slot == 0) {
@@ -745,6 +769,16 @@ public:
         std::vector<const Built*> worn; for (auto& b : built_) if (std::find(b.wornBy.begin(), b.wornBy.end(), n.id) != b.wornBy.end()) worn.push_back(&b);
         for (auto* b : worn) { const bool head = b->part.pool == "Worn Head"; if (head || b->part.pool == "Worn Torso") { auto* l = d.list("Attachment"); l->erase(std::remove_if(l->begin(), l->end(), [&](const cd::Rec& r) { auto a = cd::readAttachment(r); return head ? a.id == 0 || a.id == 1 || a.locator == 3 : a.id == 9 || a.locator == 9 || (a.locator == 6 && a.layer == 35); }), l->end()); } }
         for (auto* b : worn) put(useOf(*b));
+        // A cape comes along with armor, or with a part unless the character has a cape already. There is one place for a cape on a character.
+        {
+            auto* l = d.list("Attachment"); auto isCape = [](const cd::Rec& r) { const auto a = cd::readAttachment(r); return a.type == 4 && a.locator == 9 && a.layer == 10; }; const Built* from = nullptr; bool armor = false;
+            for (auto* b : worn) { armor = armor || b->part.pool == "Worn Torso"; if (!b->capes.empty()) from = b; } if (!from && !armor && std::none_of(l->begin(), l->end(), isCape)) for (auto* b : mine) if (!b->capes.empty()) from = b;
+            if (from) try {
+                cd::Attachment a = capeOf(from->capes[0]); r_.worn.tagged = r_.worn.tagged || from->capes[0].material; std::set<int> used; for (auto& r : *l) used.insert(cd::readAttachment(r).id);
+                for (int id : {9, 21, 22, 20, 19, 17, 16, 15, 14, 13, 12, 11, 10}) if (!used.count(id)) { a.id = id; break; }  // two things in one place would push each other out
+                l->push_back(cd::make(a, like));
+            } catch (std::exception& e) { note(n.name + "'s cape: " + e.what()); }
+        }
         if (const Character* mv = c_.find(n.moves); mv && mv != base) if (auto* m = definition(*mv)) if (auto* from = m->list("Animation Sets"); from && !from->empty()) {
             auto* to = d.list("Animation Sets"); to->clear();
             for (auto& r : *from) { cd::Rec q{"Character Anim Set Reference", {}}; cd::Reader x{r.body}; std::string s = x.s(); cd::put(q.body, 0); cd::putS(q.body, s); q.body.push_back(x.c()); q.body.push_back(x.c()); to->push_back(q); }
@@ -807,11 +841,14 @@ public:
             for (auto& l : lines(t)) { size_t next = std::min(t.find('\n', p), t.size() - 1) + 1; if (at == t.npos && same(noComment(l), "Characters")) at = next; else if (at == p && noComment(l) == "{") { at = next; std::string add = spawnText(s.second, usualWeight(t)); t.insert(at, add); at = 0; break; } else if (at == p && noComment(l).empty()) at = next; p = next; }
             if (at != 0) note("New characters can't be placed in " + pretty(s.first) + ": its file has an unexpected layout.");
         }
+        for (auto& x : capes) try { const cd::Attachment a = capeOf(x.second); capes::Cape k; k.owner = x.first; k.file = a.file; k.locator = a.locator; k.layer = a.layer; k.same = x.second.same; std::copy_n(a.offset, 16, k.offset); r_.worn.all.push_back(k); } catch (std::exception& e) { note("A cape: " + std::string(e.what()) + "."); }
         if (!minifigs_.empty()) list("CHARS\\BADGER_MINIFIG.CPJ", minifigs_);
-        if (!faces_.empty()) list("CHARS\\BADGER_FACETEX.CPJ", faces_);
+        for (auto& e : faces_) copies_["CHARS\\BADGER_FACETEX.CPJ"].push_back(e);
+        for (auto& l : copies_) list(l.first.c_str(), l.second);
         for (auto& t : text_) if (!f_.has(t.first) || f_.readText(t.first) != t.second) r_.files.add(t.first, t.second);
         addIcons(); return std::move(r_);
     }
+    std::vector<std::pair<std::string, Cloth>> capes;                    // what the in-game mod puts on the player, by what it belongs to
     std::vector<biome::NewBiome> biomes; std::map<std::string, tex::Image> biomeIcons;
     std::map<std::string, tex::Image> portraits;                         // the icons of the characters
     void list(const char* path, const std::vector<cd::Entry>& add) { cd::File x(f_.read(path)); auto* l = x.list("Char Def Files"); if (!l) throw Problem("The game's character list has an unexpected layout."); for (auto& e : add) l->push_back(cd::make(e, "CharDef File")); r_.files.add(path, x.build()); }

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <d3dcompiler.h>
+#include "../src/capes.h"
 #include "../src/models.h"
 #include "../src/rig.h"
 #include "../src/limbs.h"
@@ -70,6 +71,7 @@ int main(int argc, char** argv) {
         sm::writeFile(std::string("SurvivalMode/items/") + m.id + ".txt", sm::itemToText(d)); } }
     { std::string t = "look 7 VariedColWood custom_helmet 0\nbody 9 claw\nicon 1 LWSM_part.cap\nicon 0 LWSM_kai\npattern LWSM_like_001\n"; int m = 100; for (int i = 1; i <= 60; i++) { char n[40]; snprintf(n, sizeof n, "slot %d LWSM_place_%03d\n", i, i); t += n; } for (const char* d : {"custom_helmet", "custom_chest", "custom_legs", "custom_sword", "custom_secret"}) { t += std::string("like ") + d + (strstr(d, "helmet") ? " Hat\n" : " Sword\n"); m++; const std::string n = std::to_string(m); t += "model " + n + " LWSM\\M" + n + " " + d + "\nbytes " + n + " id 333\nbytes " + n + " texture 21\nbytes " + n + " mark 400 33168 41360\n"; } if (drops) t += "model 120 LWSM\\M120 material_brick\nbytes 120 id 333\nbytes 120 texture 21\nbytes 120 mark 400 33168 41360\n"; sm::writeFile("SurvivalMode/standins.txt", t); }
     sm::writeFile("SurvivalMode/owners.txt", "custom_secret LWSM_kai\n");
+    { capes::List l; l.tagged = true; capes::Cape c; c.owner = "item:custom_chest"; c.file = "LWSM_CAPE_TEST"; c.same = true; c.offset[13] = -.25f; l.all.push_back(c); c.owner = "part:pack"; c.file = "LWSM_CAPE_PACK"; c.same = false; l.all.push_back(c); sm::writeFile("SurvivalMode/capes.txt", capes::toText(l)); }
     { tex::Image im; im.w = im.h = 64; for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) for (int k = 0; k < 4; k++) im.px.push_back(uint8_t(k < 3 ? 190 : x > 15 && x < 48 && y > 15 && y < 48 ? 255 : 0)); auto b = tex::encodeDds(im, true); for (const char* n : {"custom_helmet", "custom_sword"}) sm::writeFile(std::string("SurvivalMode/models/") + n + ".icon.dds", std::string(b.begin(), b.end())); }
     {   // the helmet bends: all of it follows the second bone of this "body"
         rig::Skeleton k; k.bones = {{"Root", -1, {}}, {"Head", 0, {}}, {"Tip", 1, {.7, .7, 0}}}; k.draws = {{3, 3, 0, {1, 2}, -1, {}}}; sm::writeFile("SurvivalMode/models/body.rig", rig::toText(k));
@@ -208,6 +210,7 @@ int main(int argc, char** argv) {
     }
     // The game's way of drawing: a first pass that writes color, direction and surface, with the light in named buffers.
     auto worn = [&](auto&& wait) {
+        auto log = [] { return sm::readFile("SurvivalMode/log.txt"); };
         const char lit[] = "cbuffer g_CameraVS_CB:register(b0){float4 cam[14];};cbuffer g_InstanceVS_CB:register(b3){row_major float4x4 w;};cbuffer g_SkinningVS_CB:register(b5){float4 b[156];};cbuffer g_LightsVS_CB:register(b6){float4 l[7];};cbuffer g_MiscGroup1VS_Frequent_CB:register(b7){float4 m[4];};"
             "cbuffer g_MaterialPS_CB:register(b0){float4 mat[29];};cbuffer g_LightsPS_CB:register(b1){float4 sun[5];};cbuffer g_MiscGroupPS_CB:register(b2){float4 eye[18];};TextureCube sceneEnvmap_samplerCube:register(t3);SamplerState s:register(s0);"
             "struct V{float4 p:SV_Position;float3 c:C;};V body(float4 p:P,float2 u:U){V o;float4 a=float4(p.xyz,1);float4 q=mul(float4(dot(a,b[0]),dot(a,b[1]),dot(a,b[2]),1),w);o.p=q.x*cam[0]+q.y*cam[1]+cam[3];o.c=max(0,l[6].xyz)*m[1].xyz;return o;}"
@@ -230,7 +233,7 @@ int main(int argc, char** argv) {
         auto until = [&](auto&& f) { return wait(120, [&] { draw(); return f(); }); };
         CHECK(until([&] { return look(54).c[3] == 192; })); const Spot wood = look(54), other = look(9); CHECK(wood.c[0] > wood.c[1] && wood.c[1] > wood.c[2] && wood.light > .01f && wood.light < .6f && other.c[3] != 192);  // brown and lit, on the player and nobody else
         { const Spot l = look(51, 6), w1 = look(57, 6), w2 = look(51, 13); CHECK(l.light > 1 && l.c[3] == 64 && l.c[0] > 200 && w1.light < .6f && w2.light < .6f && w1.c[3] == 192 && w2.c[3] == 192); }  // each piece has the material of its own
-        CHECK(until([] { return fake::hat.hidden() && fake::hair.hidden(); }) && !fake::cape.hidden() && !fake::neck.hidden() && !fake::torso.hidden() && fake::hat.b[0xB0] == 0x44);  // no hat or hair under a helmet. The chestplate has no model here, so the cape stays
+        CHECK(until([] { return fake::hat.hidden() && fake::hair.hidden() && fake::cape.hidden(); }) && !fake::torso.hidden() && fake::hat.b[0xB0] == 0x44);  // no hat or hair under a helmet, and one cape is enough
         fake::dress(); CHECK(!fake::hat.hidden()); CHECK(fake::step() && fake::hat.hidden());                                       // another hat is hidden before it is drawn
         { bool flash = false; for (int i = 0; i < 150; i++) { CHECK(fake::step()); frame(1); flash = flash || !fake::hat.hidden(); } CHECK(!flash); }  // also when the player hasn't been in sight for a while
         fake::pick("LWSM_place_008"); CHECK(until([&] { return look(54).c[3] == 64; })); const Spot lava = look(54); printf("wood %.3f (%d %d %d), lava %.3f (%d %d %d)\n", wood.light, wood.c[0], wood.c[1], wood.c[2], lava.light, lava.c[0], lava.c[1], lava.c[2]); CHECK(lava.light > 1 && lava.c[0] > 200 && lava.c[2] < 80);  // gives off light
@@ -238,6 +241,24 @@ int main(int argc, char** argv) {
         pass = psh; draw(); CHECK(!look(54).c[3]); pass = nullptr; draw(); pass = firstPs;                                          // not in the passes that add light
         fake::pick("LWSM_place_008"); CHECK(until([&] { return !look(54).c[3]; })); CHECK(fake::step() && fake::hat.b[0xB0] == 0x40 && fake::hair.b[0xB0] == 0x40);  // back at once
         fake::pick("LWSM_place_001"); away = 1; CHECK(wait(5, [] { return false; }) == false); draw(); CHECK(!look(54).c[3]); away = 0;   // that body isn't where the player is
+        {   // The cape of the chestplate is hung on by the game itself: a cape of its own, so with its cloth, and next to what the character has on.
+            using namespace fake; auto tint = [&](int m) { const auto t = capes::tintOf(sm::gMaterials[size_t(m)]); return hung && !memcmp(hung->tint, t.data(), 12); }; int at = 0; const int wood = sm::findMaterial("VariedColWood"), lava = sm::findMaterial("Lava");
+            CHECK(until([] { return hung && hung->refs == 1; })); if (hung) { memcpy(&at, hung->b + 0x84, 4); CHECK(at == 31 && hung->file == "LWSM_CAPE_TEST" && hung->offset[13] == -.25f && hung->offset[0] == 1 && hung->b[0xB1] == 9 && layerOn == 10 && !hung->hidden() && tint(wood)); } CHECK(!plans && !handles && cape.hidden() && wrongCape.empty());
+            { const int n = hangs, t = tints; wait(100, [] { return false; }); CHECK(hangs == n && tints == t); }  // once is enough
+            { Hung* old = hung; const int n = hangs; dress(); CHECK(until([&] { return hangs == n + 1 && hung != old && cape.hidden(); })); CHECK(tint(wood) && !plans && !handles); if (old && old != hung) releaseThing(old); }  // the game makes the character's things anew, and it is back
+            const int kept = blocks; pick("LWSM_place_002"); CHECK(until([] { return !hung && !cape.hidden(); })); CHECK(!plans && !handles && wrongCape.empty());  // the chestplate is off: so is its cape, and the character's own is back
+            capeOn = false; CHECK(until([] { return hung != nullptr; })); { const int n = tints; wait(40, [] { return false; }); CHECK(hung && hung->file == "LWSM_CAPE_PACK" && tints == n && hung->tint[0] == .5f); }  // a cape on the character's own back piece, in the color its file has
+            slowFiles = true; pick("LWSM_place_002"); CHECK(until([] { return !hung; })); wait(60, [] { return false; }); CHECK(!hung && plans == 1 && handles == 1); pick("LWSM_place_002"); slowFiles = false; CHECK(until([] { return hung && hung->file == "LWSM_CAPE_PACK"; }));  // changed again while the game was still reading
+            pick("LWSM_place_002"); CHECK(until([] { return hung && hung->file == "LWSM_CAPE_TEST"; }) && !plans && !handles); capeOn = true; CHECK(wrongCape.empty() && blocks == kept); if (!wrongCape.empty()) printf("cape: %s\n", wrongCape.c_str());
+            // It is drawn by the game's own shaders for its bones and its shape. Only what it looks like is up to the mod, and only where its color says so.
+            std::string code(lit, sizeof lit - 1); code += "struct R{float4 p:SV_Position;float3 a:TEXCOORD0;float3 v:TEXCOORD1;float3 n:TEXCOORD2;float3 c:TEXCOORD3;};R robe(float4 p:P,float2 u:U){V b=body(p,u);R o;o.p=b.p;o.a=max(0,l[6].xyz);o.v=float3(p.xy,-3);o.n=float3(0,0,1);o.c=m[1].xyz;return o;}O dyed(R v){O o;o.a=float4(v.c*sun[0].xyz*eye[5].y*mat[0].x+sceneEnvmap_samplerCube.SampleLevel(s,float3(0,1,0),0).rgb*.001,1);o.b=0;o.c=.5;return o;}";
+            ID3D11VertexShader *robe = nullptr, *was = bodyVs; ID3D11PixelShader* dyed = nullptr; { ID3DBlob *a = nullptr, *b = nullptr, *why = nullptr; D3DCompile(code.data(), code.size(), nullptr, nullptr, nullptr, "robe", "vs_4_0", 0, 0, &a, &why); D3DCompile(code.data(), code.size(), nullptr, nullptr, nullptr, "dyed", "ps_4_0", 0, 0, &b, &why); if (!a || !b) { printf("%s\n", why ? (char*)why->GetBufferPointer() : "?"); failed++; return; } dev->CreateVertexShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &robe); dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &dyed); }
+            bodyVs = robe; pass = dyed; auto color = [&](float r, float g, float b) { misc[4] = r; misc[5] = g; misc[6] = b; ctx->UpdateSubresource(vcb[7], 0, nullptr, misc, 0, 0); }; auto made = [&](int m, float dim) { const auto t = capes::tintOf(sm::gMaterials[size_t(m)]); color(t[0] * dim, t[1] * dim, t[2] * dim); };
+            color(.6f, .3f, .1f); until([] { return true; }); draw(); const Spot dye = look(9); CHECK(dye.c[0] == dye.c[1] && dye.c[1] == dye.c[2]);  // any other cape stays as the game draws it
+            made(lava, 1); draw(); const Spot hot = look(9); made(wood, 1); draw(); const Spot plank = look(9); made(wood, .7f); draw(); const Spot dim = look(9); printf("capes: lava %.3f (%d %d %d), wood %.3f (%d %d %d)\n", hot.light, hot.c[0], hot.c[1], hot.c[2], plank.light, plank.c[0], plank.c[1], plank.c[2]);
+            CHECK(hot.light > 1 && hot.c[0] > 200 && hot.c[2] < 80 && plank.c[0] > plank.c[1] && plank.c[1] > plank.c[2] && plank.light < .6f && dim.c[0] == plank.c[0]); color(1, 1, 1); draw(); { const Spot q = look(9); CHECK(q.c[0] == dye.c[0]); }
+            bodyVs = was; pass = firstPs; draw(); CHECK(log().find("the game's cape LWSM_CAPE_TEST is on the player, in place 31") != std::string::npos && log().find("a cape made of Lava is drawn") != std::string::npos);
+        }
         const std::string l = sm::readFile("SurvivalMode/log.txt"); CHECK(l.find("with the game's light: solid") != l.npos && l.find("the material shaders are ready") != l.npos);
     };
     // Nothing is identified yet: other objects must be left alone even though a weapon is equipped.

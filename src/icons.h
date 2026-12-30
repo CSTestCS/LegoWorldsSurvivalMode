@@ -56,7 +56,7 @@ public:
     void hang(const content::Built& b) {  // something with a shape
         int at = 3; for (int k = 0; k < 4; k++) if (static const char* const n[] = {"Worn Torso", "Worn Right Leg", "Worn Left Leg", "Hand"}; b.part.pool == n[k]) at = k == 3 ? 0 : k == 0 ? 9 : 29 + k;
         if (const content::Spot* s = content::spotFor(b.part.pool); s && b.part.pool.compare(0, 5, "Worn ")) at = s->locator;
-        Layer l; l.mesh = toMesh(b.mesh); const Vec o = onMannequin(locator(at)); for (auto& v : l.mesh) v.p = v.p + o; l.im = b.picture; if (!l.im.w) std::fill_n(l.color, 3, .78f); on_.push_back(std::move(l));
+        Layer l; l.mesh = toMesh(b.whole.verts.empty() ? b.mesh : b.whole); const Vec o = onMannequin(locator(at)); for (auto& v : l.mesh) v.p = v.p + o; l.im = b.picture; if (!l.im.w) std::fill_n(l.color, 3, .78f); on_.push_back(std::move(l));
     }
     void own(const content::Built& b) {
         const std::string& pool = b.part.pool; if (!b.mesh.verts.empty()) { hang(b); return; }

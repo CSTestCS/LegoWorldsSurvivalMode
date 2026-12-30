@@ -56,8 +56,8 @@ float4 depth(float3 p : POSITION) : SV_Position { float3 w = spot(p); return w.x
 cbuffer Material : register(b4) { float4 mat[29]; }; cbuffer Lights : register(b5) { float4 sun[5]; }; cbuffer Eye : register(b6) { float4 eye[18]; };
 TextureCube sky : register(t0); Texture2D sheet : register(t1); SamplerState clean : register(s0);
 struct Lit { float3 color, albedo, n; float s, rough; float glows, metal; };
-Lit shade(Pix i, bool hasSky) {
-    madeAt(i.uv); Lit o; float amount; float3 light, c = made(madeSample(sheet, clean, i.uv), i.at, amount, light) * i.c;
+Lit shade(Pix i, bool hasSky, float4 sample) {  // after madeAt
+    Lit o; float amount; float3 light, c = made(sample, i.at, amount, light) * i.c;
     float specular = .8, power = 40, rough = .35, strength = 1, base = .04, keep = 0; if (madeOwn < .5) { specular = mat[4].x; power = mat[6].x; rough = mat[6].z; strength = mat[6].w; base = mat[11].y; keep = mat[20].y; }
     const float metal = madeMetal * amount; rough = lerp(rough, 1 - madeShine, amount * .6); base = max(base, metal * .75); specular = max(specular, metal);
     float3 n = normalize(i.n), v = normalize(-i.view), r = v - n * 2 * dot(n, v); float facing = saturate(dot(n, v));
@@ -68,6 +68,7 @@ Lit shade(Pix i, bool hasSky) {
     o.color = c * c * lerp(1 - f * k, 1, keep) * direct + shine * o.s; o.color = (o.color + light) * eye[5].y;
     o.albedo = c; o.n = n; o.rough = rough; o.glows = saturate(madeGlow * amount); o.metal = metal; return o;
 }
+Lit shade(Pix i, bool hasSky) { madeAt(i.uv); return shade(i, hasSky, madeSample(sheet, clean, i.uv)); }
 struct Solid { float4 a : SV_Target0, b : SV_Target1, c : SV_Target2; };
 Solid finish(Lit l) {
     Solid o; float m = min(255, ceil(sqrt(max(max(l.color.r, l.color.g), max(l.color.b, 1e-5))) * 45.0780563)), q = m * .0221837424; o.a = float4(l.color / (q * q), m / 255);
@@ -76,6 +77,16 @@ Solid finish(Lit l) {
 }
 Solid solid(Pix i) { return finish(shade(i, true)); }
 Solid solidDark(Pix i) { return finish(shade(i, false)); }
+// The game's own cape, which it moves and places itself: only what it is made of is ours. It comes without the place on the model, so that
+// is worked out backwards from where it is seen. Goes with every shader of the game that has these first outputs (shader.h).
+struct Cloth { float4 p : SV_Position; float3 around : TEXCOORD0; float3 view : TEXCOORD1; float3 n : TEXCOORD2; };
+Solid cloth(Cloth h, bool hasSky) {
+    Pix i = (Pix)0; i.around = h.around; i.view = h.view; i.n = dot(normalize(h.n), normalize(-h.view)) < -.2 ? -h.n : h.n; i.c = 1; i.uv = 0;
+    float3 v = h.view - cam[7].xyz, w = float3(dot(v, cam[4].xyz), dot(v, cam[5].xyz), dot(v, cam[6].xyz)) + cam[13].xyz - place[3].xyz; i.at = float3(dot(w, place[0].xyz), dot(w, place[1].xyz), dot(w, place[2].xyz)) / max(dot(place[0].xyz, place[0].xyz), 1e-6) / .0876;
+    madeAt(i.uv); float mix = madeFlows > 0 ? .5 : saturate((waves(float2(i.at.x + i.at.z, i.at.y) * 2.5 + 40) - .5) * 1.6 + .5); return finish(shade(i, hasSky, float4(lerp(madeA, madeB, mix), .5)));
+}
+Solid clothSolid(Cloth h) { return cloth(h, true); }
+Solid clothDark(Cloth h) { return cloth(h, false); }
 float4 plain(Pix i) : SV_Target { float3 c = shade(i, false).color; return float4(eye[5].w > 0 ? sqrt(c) : c, 1); }
 )";
 }  // namespace look

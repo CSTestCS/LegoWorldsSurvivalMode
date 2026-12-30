@@ -15,10 +15,37 @@ struct Held { uint8_t b[0x100]; ItemType* type; uint8_t item[0x200]; }; static H
 struct Node { Node *next, *before; void* item; }; struct Place { void* a; int id; int pad; const char* name; }; struct Part { uint8_t b[0x100]; bool hidden() const { return b[0xB0] & 4; } };
 static uint8_t body[0x400], kind[0x200]; static Part hat, hair, cape, neck, torso;
 static void dress(uint8_t* owner = nullptr) {
-    static const struct { Part* p; int id; const char* name; } all[] = {{&torso, 2, "Torso"}, {&hat, 4, "Hat(FaceTexAnims)"}, {&hair, 5, "SkinnedHair"}, {&cape, 7, "Cape"}, {&neck, 9, "Neck"}}; static Node a[5], b[5]; static Place places[5];
-    for (int i = 0; i < 5; i++) { places[i] = {nullptr, all[i].id, 0, all[i].name}; a[i] = {i < 4 ? &a[i + 1] : nullptr, nullptr, &places[i]}; b[i] = {i < 4 ? &b[i + 1] : nullptr, nullptr, all[i].p}; memset(all[i].p->b, 0, 0x100); void* o = owner ? owner : body; memcpy(all[i].p->b + 0x10, &o, 8); memcpy(all[i].p->b + 0x84, &all[i].id, 4); all[i].p->b[0xB0] = 0x40; }
+    static const struct { Part* p; int id; const char* name; } all[] = {{&torso, 2, "Torso"}, {&hat, 4, "Hat(FaceTexAnims)"}, {&hair, 5, "SkinnedHair"}, {&cape, 7, "Cape"}, {&neck, 9, "Neck"}}; static Node a[6], b[5]; static Place places[6] = {{}, {}, {}, {}, {}, {nullptr, 31, 0, "Torso_Attachment"}}; a[5] = {nullptr, nullptr, &places[5]};  // nothing is in the last one
+    for (int i = 0; i < 5; i++) { places[i] = {nullptr, all[i].id, 0, all[i].name}; a[i] = {&a[i + 1], nullptr, &places[i]}; b[i] = {i < 4 ? &b[i + 1] : nullptr, nullptr, all[i].p}; memset(all[i].p->b, 0, 0x100); void* o = owner ? owner : body; memcpy(all[i].p->b + 0x10, &o, 8); memcpy(all[i].p->b + 0x84, &all[i].id, 4); all[i].p->b[0xB0] = 0x40; }
+    { const int four = 4, ten = 10; memcpy(cape.b + 0x80, &four, 4); cape.b[0xB1] = 9; memcpy(cape.b + 0xB4, &ten, 4); }
     void *x = a, *y = b; memcpy(kind + 0x100, &x, 8); memcpy(body + 0x360, &y, 8);
 }
+
+// Hanging a small character on another one, the way the game does it: a plan, which reads its files for a while, and then what is made from it.
+struct Hung : Part { void* inner[0x20] = {}; uint8_t model[0x200] = {}; float tint[4] = {.5f, .5f, .5f, 1}; std::string file; float offset[16]; int refs = 0; Node node{}; };
+static void* memoryOf(const void* p, size_t at) { void* v; memcpy(&v, (const uint8_t*)p + at, 8); return v; }
+static uint8_t defs[8][0xD0]; static std::string wrongCape; static int plans, hangs, reads, polls, tints, handles; static bool capeOn = true, slowFiles; static Hung* hung; static void* planWays[8]; static void* thingWays[8]; static uint8_t* planDone;
+static void* placeOf(void*, int id) {  // what the outfit has in a place
+    static const char* const names[] = {"Torso", "Hat", "Hair", "CAPE_RED", "x\\LWSM_pack"}; static const int ids[] = {2, 4, 5, 7, 9}; for (int i = 0; i < 5; i++) if (ids[i] == id) { if (i == 3 && !capeOn) return nullptr; uint8_t* d = defs[i]; const int type = i == 3 ? 4 : 0, layer = i == 3 ? 10 : 12; d[0x24] = 9; memcpy(d + 0x20, &type, 4); memcpy(d + 0x28, &layer, 4); memcpy(d + 0x78, &names[i], 8); return d; } return nullptr; }
+static void give(void* h, void* p, int);
+static void endPlan(void* d, int free) { plans--; if (!free) wrongCape = "plan kept"; char* n = (char*)memoryOf(d, 0x78); ::free(n); give(&blocks, d, 0); }
+static void readFiles(void* d, void** list, int) {  // behind what is in the list already, in front of its last end
+    reads++; polls = 0; handles++; void** n = (void**)calloc(1, 0x20); n[2] = d; n[3] = &reads; void** last = (void**)list[5]; void** before = (void**)last[0]; last[0] = n; n[0] = before; before[1] = n; n[1] = last; ++*(int*)(list + 6); }
+static uint8_t isRead(void**) { return !slowFiles && ++polls > 3; }
+static void emptyList(void** list) { void** last = (void**)list[5]; for (void** n = (void**)((void**)list[4])[1]; n != last;) { void** next = (void**)n[1]; free(n); handles--; n = next; } ((void**)list[4])[1] = last; last[0] = list[4]; *(int*)(list + 6) = 0; }
+static void* newPlan(void* d, int place) { memset(d, 0, 0xD0); plans++; planWays[0] = (void*)endPlan; planWays[3] = (void*)readFiles; void* w = planWays; memcpy(d, &w, 8); memcpy((uint8_t*)d + 0x18, &place, 4); return d; }
+static void setPlan(void* d, const char* file, const char* object, int type, const char* anim) { if (object || anim || type != 4) wrongCape = "what it is"; char* f = _strdup(file); memcpy((uint8_t*)d + 0x78, &f, 8); memcpy((uint8_t*)d + 0x20, &type, 4); }
+static void* options(uint32_t* o, uint32_t a, uint32_t b) { o[0] = a; o[1] = b; return o; }
+static void preparePlan(uint8_t* d, void*, int) { if (polls <= 3) wrongCape = "used before its files are read"; planDone = d; }
+static void releaseThing(Hung* h) { if (!--h->refs) { if (hung == h) hung = nullptr; delete h; } }
+static void unlink(uint8_t* b, Hung* h) { void* p = b + 0x360; for (Node* n; memcpy(&n, p, 8), n; p = &n->next) if (n == &h->node) { memcpy(p, &n->next, 8); return; } }
+static Hung** makeThing(uint8_t* b, Hung** out, uint8_t* d, float) {
+    *out = nullptr; if (planDone != d) return out; Hung* h = new Hung; memset(h->b, 0, sizeof h->b); thingWays[3] = (void*)releaseThing; void* w = thingWays; memcpy(h->b, &w, 8); memcpy(h->b + 0x10, &b, 8); memcpy(h->b + 0x80, d + 0x20, 4); memcpy(h->b + 0x84, d + 0x18, 4); h->b[0xB1] = d[0x24]; memcpy(h->b + 0xB4, d + 0x28, 4);
+    void* in = h->inner; memcpy(h->b + 0xA8, &in, 8); in = h->model; h->inner[0x88 / 8] = in; h->model[0xA0] = 3; in = h->tint; memcpy(h->model + 0x160, &in, 8); h->file = (char*)memoryOf(d, 0x78); memcpy(h->offset, d + 0x38, 64); h->refs = 2; hangs++; hung = h;
+    void* p = b + 0x360; for (Node* n; memcpy(&n, p, 8), n; p = &n->next) { int at; memcpy(&at, (uint8_t*)n->item + 0x84, 4); if (!memcmp(&at, d + 0x18, 4)) wrongCape = "the place is taken"; } h->node = {nullptr, nullptr, h}; Node* n = &h->node; memcpy(p, &n, 8); *out = h; return out; }
+static int layerOn; static void showLayer(void*, int layer, bool on) { layerOn = on ? layer : -1; }
+static Hung** takeThing(uint8_t* b, Hung** out, int place) { *out = nullptr; int at; if (hung) { memcpy(&at, hung->b + 0x84, 4); if (at == place) { unlink(b, hung); *out = hung; } } if (!*out) wrongCape = "nothing there"; return out; }
+static void setTint(uint8_t* model, const float* to) { if (uintptr_t(to) & 15) wrongCape = "alignment"; tints++; memcpy(memoryOf(model, 0x160), to, 16); }
 
 static ItemType* typeNamed(const std::string& n) { for (auto& t : types) if (n == t.b + 0x10) return &t; return nullptr; }
 static std::string label(const char* n) { const char* s; memcpy(&s, typeNamed(n)->b + 0x58, 8); return s ? s : ""; }
@@ -105,7 +132,8 @@ static void buildItems() {
     plant(0x1AE900, {0x40, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x28, 0xFE, 0xFF, 0xFF, 0xFF}, {0x48, 0x83, 0xC4, 0x40, 0x41, 0x5F, 0x41, 0x5E, 0x5F, 0x5E, 0x5D}, (void*)readFile);
     plant(0x52A5F0, {0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x70}, {0x48, 0x83, 0xC4, 0x70, 0x5F}, (void*)findIcon); plant(0x52A3F0, {0x40, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x49, 0x8B, 0xF0, 0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xD9}, {0x48, 0x83, 0xC4, 0x70, 0x5F, 0x5E, 0x5B}, (void*)findSprite);
     const std::pair<uint32_t, void*> rest[] = {{0x522300, (void*)findType}, {0x6958E0, (void*)find}, {0x6A74D0, (void*)state}, {0x138F9B0, (void*)collect}, {0x6F5010, (void*)forget}, {0x1391D60, (void*)erase}, {0x0B0170, (void*)setText}, {0x1392200, (void*)notNew},
-        {0x696870, (void*)carried}, {0x6A1BD0, (void*)away}, {0x6E68D0, (void*)finish}, {0xD34350, (void*)partsOf}, {0xA08DC0, (void*)kindOf}, {0x75D350, (void*)copyType}, {0x789070, (void*)clearFound}, {0x1153D0, (void*)heap}, {0x109230, (void*)heapOf}, {0x12C390, (void*)take}, {0x0F79E0, (void*)give}};
+        {0x696870, (void*)carried}, {0x6A1BD0, (void*)away}, {0x6E68D0, (void*)finish}, {0xD34350, (void*)partsOf}, {0xA08DC0, (void*)kindOf}, {0x75D350, (void*)copyType}, {0x789070, (void*)clearFound}, {0x1153D0, (void*)heap}, {0x109230, (void*)heapOf}, {0x12C390, (void*)take}, {0x0F79E0, (void*)give},
+        {0xD2D750, (void*)placeOf}, {0xCF2800, (void*)newPlan}, {0xD5EEE0, (void*)setPlan}, {0x0EA580, (void*)options}, {0xD2A850, (void*)preparePlan}, {0xEE33E0, (void*)emptyList}, {0xD134A0, (void*)makeThing}, {0xD20830, (void*)showLayer}, {0xD1B030, (void*)takeThing}, {0xCE8310, (void*)setTint}};
     for (auto& r : rest) plant(r.first, {}, {}, r.second);
     plant(0x138F790, {0x48, 0x8B, 0xC4, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x50}, {0x48, 0x83, 0xC4, 0x50, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F}, (void*)makeRecords);
     auto put = [](void* to, void* p) { memcpy(to, &p, 8); }; static uint8_t list[0x200]; static Block* both[2] = {&extra, &block}; extra = {1000, 0, types.data(), 1}; block = {0, 0, types.data(), int(types.size())}; put(list + 0xB0, both); list[0xBC] = 2; put(image + 0x2AA0880, list); image[0x2AAF1D4] = 20; put(image + 0x2AA1B48, &owned); put(image + 0x2AADE80, &people);

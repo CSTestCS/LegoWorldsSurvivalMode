@@ -62,6 +62,8 @@ with the app, switch to another one first.
 - **More models on one item:** "Add another .fbx" puts up to 15 more on it. Each is made of the item's material, one of its own, a plain
   color or its own picture. "Line up with the main model" puts it where it belongs if both came from the same scene.
 - **Capes:** chest armor, and your own neck and back parts, can have one of the game's own capes, in its own colors, any color or any material.
+  The app makes a copy of the game's cape and changes only its color, and the game hangs it on your character itself, so it
+  swings and flutters like every other cape. The preview in the app shows it at rest. You wear one cape at a time.
 - **Armor that bends:** with "Bends with the body" on, the app cuts extra edges into the model at every joint it crosses, gives it
   the character's own bone weights, and the mod moves it with the bones in the game. **Pose** under the preview shows how it bends.
 - **Character parts:** add hats, hair, back items, capes, beards, faces, and torso, arm, hip and leg prints to the

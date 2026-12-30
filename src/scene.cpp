@@ -4,6 +4,7 @@
 // what that number stands for right now, with the look its material has in the game (look.h). Worn armor has no item in the
 // scene: it is drawn on the player's body right after the body itself.
 #include "ingame.h"
+#include "capes.h"
 #include "crash.h"
 #include "limbs.h"
 #include "look.h"
@@ -34,10 +35,12 @@ static void setTag(void* p, uint32_t t) {
     }
 }
 
+static capes::Tags g_clothTags; static std::atomic<bool> g_tagged;  // the capes that are made of a material, and whether there may be any
 static std::atomic<uint32_t> g_frame{1000}; static std::atomic<bool> g_armorSeen, g_srgb;
 static void loadKnown() {  // before the game creates its first texture
     sm::applyMaterials(sm::readFile(g_dir / L"materials.txt")); { auto all = sm::standinsFromText(sm::readFile(g_dir / L"standins.txt")); g_looks = all.looks; g_bodies = all.bodies; }
     g_finder.use(limbs::fromText(sm::readFile(g_dir / L"models" / L"body.limbs"))); if (!g_bodies.empty()) logLine("%zu bodies and limbs of the player's own, %zu draws to look for", g_bodies.size(), g_finder.size());
+    g_clothTags = capes::Tags(sm::gMaterials); g_tagged = capes::fromText(sm::readFile(g_dir / L"capes.txt")).tagged;
     logLine("%d materials, %zu biomes", sm::materialCount(), sm::gBiomes.size());
 }
 bool armorSeen() { return g_armorSeen; }
@@ -71,7 +74,7 @@ static bool loadBones() {
     g_bones = std::move(s); std::lock_guard<std::mutex> l(g_poseLock); g_poses.use(&g_bones); return true;
 }
 
-static struct { ID3DBlob *vs = nullptr, *depth = nullptr; ID3D11VertexShader *whole = nullptr, *spots = nullptr; ID3D11PixelShader *solid = nullptr, *dark = nullptr, *plain = nullptr; ID3D11SamplerState* clean = nullptr; bool ok = false; } g_mine;
+static struct { ID3DBlob *vs = nullptr, *depth = nullptr; ID3D11VertexShader *whole = nullptr, *spots = nullptr; ID3D11PixelShader *solid = nullptr, *dark = nullptr, *plain = nullptr, *cloth = nullptr, *clothDark = nullptr; ID3D11SamplerState* clean = nullptr; bool ok = false; } g_mine;
 static const Shape* shapeFor(ID3D11Device* dev, const std::string& id, int piece) {
     Shape& s = g_shapes[id + "." + models::kPieceIds[piece]]; if (s.tried) return s.ib ? &s : nullptr;
     s.tried = true; models::Mesh m; std::string file = id + "." + models::kPieceIds[piece] + ".mesh"; for (char& c : file) if (c == ':') c = '_'; if (!models::fromFile(sm::readFile(g_dir / L"models" / file), m)) return nullptr;
@@ -130,6 +133,7 @@ static void makeShaders(ID3D11Device* dev) {
     dev->CreateVertexShader(g_mine.vs->GetBufferPointer(), g_mine.vs->GetBufferSize(), nullptr, &g_mine.whole); dev->CreateVertexShader(g_mine.depth->GetBufferPointer(), g_mine.depth->GetBufferSize(), nullptr, &g_mine.spots);
     dev->CreatePixelShader(solid->GetBufferPointer(), solid->GetBufferSize(), nullptr, &g_mine.solid); dev->CreatePixelShader(dark->GetBufferPointer(), dark->GetBufferSize(), nullptr, &g_mine.dark); dev->CreatePixelShader(plain->GetBufferPointer(), plain->GetBufferSize(), nullptr, &g_mine.plain);
     for (auto* b : {solid, dark, plain}) b->Release();
+    for (auto [entry, to] : {std::pair{"clothSolid", &g_mine.cloth}, std::pair{"clothDark", &g_mine.clothDark}}) if (ID3DBlob* b = compile(entry, "ps_4_0")) { dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, to); b->Release(); }
     D3D11_SAMPLER_DESC d{}; d.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; d.AddressU = d.AddressV = d.AddressW = D3D11_TEXTURE_ADDRESS_WRAP; d.MaxLOD = D3D11_FLOAT32_MAX; dev->CreateSamplerState(&d, &g_mine.clean);
     g_mine.ok = g_mine.whole && g_mine.spots && g_mine.solid && g_mine.dark && g_mine.plain && g_mine.clean; logLine(g_mine.ok ? "the material shaders are ready" : "the material shaders couldn't be made");
 }
@@ -393,6 +397,23 @@ static bool drawPiece(Ctx* c, UINT count, UINT start, INT base, UINT instances, 
     if (had) { g_orig.PSSetShaderResources(c, slot, 1, &had); had->Release(); }
     return done(true);
 }
+// A cape made of a material. It is the game's own cape in every way, moved by the game's own cloth, and its tint says what it is made of
+// (capes.h). Only the last step, what color each spot gets, is done with our shader. Without that it has the material's plain color.
+static bool drawCape(Ctx* c, UINT count, UINT start, INT base, UINT instances, UINT first) {
+    if (t_ours || !g_tagged || !g_watching || !g_mine.cloth || !g_mine.clothDark) return false;
+    const shader::Vertex v = shaderOf(c); if (!v.bones || !v.misc || !v.solid || !v.camera || !v.place) return false;
+    State& s = stateOf(c); const float* misc = numbersAt(c, s, v.misc - 1u, 64); const int made = misc ? g_clothTags.find(misc + 4) : -1; if (made < 0) return false;
+    ID3D11PixelShader* ps = nullptr; c->PSGetShader(&ps, nullptr, nullptr); if (!ps) return false; shader::Pixel p; UINT n = sizeof p; if (FAILED(ps->GetPrivateData(kSlots, &n, &p)) || n != sizeof p || p.kind != shader::SOLID) { ps->Release(); return false; }
+    if (!s.made) { ID3D11Device* dev = nullptr; c->GetDevice(&dev); const D3D11_BUFFER_DESC b{sizeof(look::Made), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0}; if (dev) { dev->CreateBuffer(&b, nullptr, &s.made); dev->Release(); } if (!s.made) { ps->Release(); return false; } }
+    ID3D11Buffer *vcb[14] = {}, *pcb[14] = {}; c->VSGetConstantBuffers(0, 14, vcb); c->PSGetConstantBuffers(0, 14, pcb); ID3D11ShaderResourceView* srv[14] = {}; c->PSGetShaderResources(0, 14, srv); ID3D11SamplerState* smp = nullptr; c->PSGetSamplers(0, 1, &smp);
+    auto slot = [](ID3D11Buffer** all, uint8_t k) { return k ? all[k - 1] : nullptr; }; const look::Made k = look::madeFrom({made}, g_time, !p.material); g_orig.UpdateSubresource(c, s.made, 0, nullptr, &k, 0, 0);
+    ID3D11Buffer *where[2] = {slot(vcb, v.camera), slot(vcb, v.place)}, *light[3] = {slot(pcb, p.material), slot(pcb, p.lights), slot(pcb, p.misc)}; c->PSSetConstantBuffers(0, 2, where); c->PSSetConstantBuffers(4, 3, light); c->PSSetConstantBuffers(13, 1, &s.made);
+    ID3D11ShaderResourceView* see = p.sky ? srv[p.sky - 1] : nullptr; g_orig.PSSetShaderResources(c, 0, 1, &see); c->PSSetSamplers(0, 1, &g_mine.clean); c->PSSetShader(p.sky ? g_mine.cloth : g_mine.clothDark, nullptr, 0);
+    if (instances) g_orig.DrawIndexedInstanced(c, count, instances, start, base, first); else g_orig.DrawIndexed(c, count, start, base);
+    c->PSSetShader(ps, nullptr, 0); c->PSSetConstantBuffers(0, 14, pcb); g_orig.PSSetShaderResources(c, 0, 14, srv); c->PSSetSamplers(0, 1, &smp); drop(ps); drop(smp); for (auto& b : vcb) drop(b); for (auto& b : pcb) drop(b); for (auto& b : srv) drop(b);
+    static bool told; if (!told) { told = true; logLine("a cape made of %s is drawn, %u corners", sm::gMaterials[size_t(made)].id.c_str(), count); } return true;
+}
+void capesTagged() { g_tagged = true; }
 // Armor on the player, whoever they play as: right after the part of the body it hangs on, in the same pass.
 static void drawWorn(Ctx* c, const Body& body) {
     if (!body.draw || !g_meKnown) return;
@@ -403,8 +424,8 @@ static void drawWorn(Ctx* c, const Body& body) {
         const rig::M34 hung = rig::mul(rig::mul(rig::moved(w->shape->bent->rig.spot), m), body.at.place); if (ID3D11Buffer** vb = bentAt(c, *w->shape, hung)) if (drawMine(c, *w->shape, vb, *w, &hung)) { for (int i = 0; i < 3; i++) g_hung[p].at[i] = float(hung.m[3][i]); g_hung[p].frame = g_frame.load(); g_drawn[p] = w; }
     }
 }
-static void STDMETHODCALLTYPE hkDrawIndexed(Ctx* c, UINT n, UINT start, INT base) { bool limb = false; const bool done = drawPiece(c, n, start, base, 0, 0, limb); if (done && !limb) return; const Body b = watchBody(c, n, start, base); if (!done) g_orig.DrawIndexed(c, n, start, base); drawWorn(c, b); }
-static void STDMETHODCALLTYPE hkDrawIndexedInstanced(Ctx* c, UINT n, UINT inst, UINT start, INT base, UINT first) { bool limb = false; const bool done = inst && drawPiece(c, n, start, base, inst, first, limb); if (done && !limb) return; Body b; if (inst == 1) b = watchBody(c, n, start, base); if (!done) g_orig.DrawIndexedInstanced(c, n, inst, start, base, first); drawWorn(c, b); }
+static void STDMETHODCALLTYPE hkDrawIndexed(Ctx* c, UINT n, UINT start, INT base) { bool limb = false; const bool done = drawPiece(c, n, start, base, 0, 0, limb); if (done && !limb) return; const Body b = watchBody(c, n, start, base); if (!done && !drawCape(c, n, start, base, 0, 0)) g_orig.DrawIndexed(c, n, start, base); drawWorn(c, b); }
+static void STDMETHODCALLTYPE hkDrawIndexedInstanced(Ctx* c, UINT n, UINT inst, UINT start, INT base, UINT first) { bool limb = false; const bool done = inst && drawPiece(c, n, start, base, inst, first, limb); if (done && !limb) return; Body b; if (inst == 1) b = watchBody(c, n, start, base); if (!done && !drawCape(c, n, start, base, inst, first)) g_orig.DrawIndexedInstanced(c, n, inst, start, base, first); drawWorn(c, b); }
 
 // Textures can also be filled after they are created.
 static bool textureDesc(ID3D11Resource* r, D3D11_TEXTURE2D_DESC& d) { D3D11_RESOURCE_DIMENSION k; r->GetType(&k); if (k != D3D11_RESOURCE_DIMENSION_TEXTURE2D) return false; ((ID3D11Texture2D*)r)->GetDesc(&d); return interesting(d); }
@@ -503,6 +524,7 @@ void beforeOverlay(ID3D11Device* dev, ID3D11DeviceContext*) {
         g_worn[p] = w;
     }
     if (!g_bodies.empty()) { loadLimbs(dev); bends = bends || (g_bodyFrame && g_frame - g_bodyFrame < 120); }
+    bends = bends || g_tagged;
     if (!bends || g_care >= crash::NO_BENDING) g_watching = 0; else { if (!g_watching) g_watching = ++g_watches; std::lock_guard<std::mutex> l(g_poseLock); g_poses.forget(g_frame - 2); }
     t_ours = false;
 }
