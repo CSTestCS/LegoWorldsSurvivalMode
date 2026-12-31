@@ -1,6 +1,6 @@
 // The game's character editor. It lists every part there is, with a padlock on what the player doesn't have. For the mod's parts that
 // isn't enough: a part of one of the player's own characters is in the lists only once that character has been unlocked, and armor only
-// in the materials the player has had it in. So before the editor shows its lists, what isn't the player's yet is taken out of them,
+// in the materials the player has had it in, or that an unlocked character always wears it in. So before the editor shows its lists, what isn't the player's yet is taken out of them,
 // and as soon as the editor is closed it is put back, so that the game always finds its lists the way it made them. Part of native.cpp.
 #pragma once
 
@@ -32,7 +32,7 @@ static uint32_t hkState(uint8_t* res) {
     uint32_t r = 2; bool ours = false;
     if (!safely("The character editor", [&] {
         const std::string path = pathOf(res); if (!mine(res, path)) return;
-        ours = true; outfits::Row row; if (armorOf(path, row)) { std::lock_guard<std::mutex> l(g_lock); r = g_game.acquired.count({row.def, row.material}) ? 0 : 2; return; }
+        ours = true; outfits::Row row; if (armorOf(path, row)) { std::lock_guard<std::mutex> l(g_lock); r = g_game.acquired.count({row.def, row.material}) || g_game.shownBy(row.def, row.material) ? 0 : 2; return; }
         if (heros(res)) { r = 0; return; }
         res[0x18] &= uint8_t(~1);  // the game remembers a yes, but the next saved game may be another one
         r = g_state(res);

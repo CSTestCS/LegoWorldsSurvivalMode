@@ -260,7 +260,7 @@ static void start(Editor& e, const std::string& id, const path& folder) {
     startExtras(e, id, folder);
 }
 static void startItem(const sm::ItemDef& d, const std::string& id, const path& folder) { g_gear.def = d; start(g_gear, id, folder); }
-static const char* const kNewNames[sm::SLOT_COUNT] = {"Custom Helmet", "Custom Chestplate", "Custom Leggings", "Custom Weapon", "Custom Build Tool", "Custom Paint Tool", "Custom Landscape Tool", "Custom Discovery Tool", "Custom Copy Tool"};
+static const char* const kNewNames[sm::SLOT_COUNT] = {"Custom Helmet", "Custom Chestplate", "Custom Leggings", "Custom Weapon", "Custom Landscape Tool"};
 static void newItem() { sm::ItemDef d; d.name = kNewNames[d.slot]; d.custom = true; d.bends = sm::bendsUsually(d.slot); startItem(d, "", {}); }
 static void startGear(const sm::ItemDef& d);
 static void startPart(const content::NewPart& p, const std::string& id, const path& folder) {

@@ -14,7 +14,7 @@ struct Worn {
     bool read() { if (!files.count) return false; for (void** n = (void**)files.from[1]; n != files.to; n = (void**)n[1]) if (!call<uint8_t>(0x453E40, n + 2)) return false; return true; }
     void drop() { if (files.count) call(0xEE33E0, &files); files.count = 0; if (uint8_t* p = std::exchange(plan, nullptr)) ((void (*)(void*, int))at<void**>(p, 0)[0])(p, 1); }
 };
-struct Someone { std::string id; double since = 0, asked = 0; bool rolled = false; int stand = -1, tries = 0; std::string type, label, like, model; std::vector<std::unique_ptr<Worn>> worn; uint8_t* body = nullptr; std::set<uint8_t*> hidden; };
+struct Someone { std::string id; double since = 0, asked = 0; bool rolled = false; int stand = -1, tries = 0; sm::Owned has[sm::kKinds]; std::string type, label, like, model; std::vector<std::unique_ptr<Worn>> worn; uint8_t* body = nullptr; std::set<uint8_t*> hidden; };
 static std::map<uint8_t*, Someone> g_all;                                               // by character
 
 static void roll(uint8_t* who, Someone& s) {
@@ -27,7 +27,7 @@ static void roll(uint8_t* who, Someone& s) {
             if (!g_game.droppable(*d) || !g_game.lend(o)) continue;
             s.stand = o.stand; s.type = g_game.standOf(o.stand)->type; s.label = g_game.label(o); s.like = g_game.like[o.def]; s.model = g_game.modelOf(o);
         } else for (auto& p : kSpots) if (p.slot == d->slot) { outfits::Row r; const std::string id = outfits::rowId(o.def, o.material, p.piece); if (!outfits::find(id, r)) continue; auto w = std::make_unique<Worn>(); w->file = "Chars\\Super_Character\\Survival\\LWSM_" + id; w->locator = p.locator; w->layer = p.layer; w->slot = p.slot; s.worn.push_back(std::move(w)); }
-        what += (what.empty() ? "" : ", ") + g_game.label(o);
+        s.has[k] = o; what += (what.empty() ? "" : ", ") + g_game.label(o);
     }
     static int told; if (!what.empty() && told < 20) { told++; logLine("%s comes with %s", s.id.c_str(), what.c_str()); }
 }
@@ -93,8 +93,48 @@ static void tick() {
     }
     for (auto it = g_all.begin(); it != g_all.end();) if (there.count(it->first)) ++it; else { for (auto& w : it->second.worn) w->drop(); if (it->second.stand >= 0) { std::lock_guard<std::mutex> l(g_lock); g_game.lent.erase(it->second.stand); } it = g_all.erase(it); }
 }
-static void frame() { static double next; const double now = seconds(); if (!g_on || !player() || now < next) return; next = now + .2; safely("What characters come with", [] { tick(); }, &g_on); }
+// What everyone around has on, so that it does for them what it does for the player, and can stay behind when they are defeated: what the
+// player's own characters always have or came with, and what anyone has in hand that is one of the game's weapons or tools.
+static std::atomic<bool> g_knows{false}; struct Held { std::string type, def; int material = 0; }; static std::map<uint8_t*, Held> g_held;
+static void know() {
+    std::set<uint8_t*> there, seen; int left = 512; const double now = seconds();
+    for (uint8_t* c = look(g_base, kCharacters); c && left--; c = look(c, 0x138)) {
+        seen.insert(c); if (c == player() || !look(c, 0x80)) continue;
+        uint8_t* hand = inHand(c); const std::string holds = hand ? nameOf(hand) : ""; sm::Kit k; auto s = g_all.find(c); if (s != g_all.end()) k.who = s->second.id;
+        {
+            std::lock_guard<std::mutex> l(g_lock); if (!k.who.empty()) if (auto usual = g_game.chances.find(k.who); usual != g_game.chances.end()) for (size_t i = 0; i < sm::kKinds; i++) if (!usual->second.wears[i].empty()) { k.gear[i].def = usual->second.wears[i]; k.gear[i].material = std::max(0, sm::findMaterial(usual->second.usual[i])); }
+            if (s != g_all.end()) {
+                bool on[sm::kKinds] = {}; for (auto& w : s->second.worn) if (w->thing) on[w->slot] = true;
+                on[sm::WEAPON] = s->second.stand >= 0 && holds == s->second.type; for (size_t i = 0; i < sm::kKinds; i++) if (on[i]) k.gear[i] = s->second.has[i];
+            }
+        }
+        if (k.gear[sm::WEAPON].def.empty() && !holds.empty()) {
+            Held& h = g_held[c]; if (h.type != holds) {
+                h = {holds, "", 0}; const float at_[3] = {look<float>(c, 0x180), look<float>(c, 0x184), look<float>(c, 0x188)}; std::vector<int> around; { std::lock_guard<std::mutex> l(g_lock); if (const sm::ItemDef* d = g_game.gearLike(holds); d && !sm::gamesTool(holds)) h.def = d->id; } if (!h.def.empty()) around = terrain::around(at_);
+                std::lock_guard<std::mutex> l(g_lock); h.material = !around.empty() ? around[size_t(rand()) % around.size()] : g_game.anyMaterial(rand() % 1000);
+            }
+            if (!h.def.empty()) { k.gear[sm::WEAPON].def = h.def; k.gear[sm::WEAPON].material = h.material; }
+        }
+        if (!k.any()) continue;
+        there.insert(c); int more = 0;
+        {
+            std::lock_guard<std::mutex> l(g_lock); sm::Kit& had = g_game.kits[c]; if (had.who != k.who) had = sm::Kit(); had.who = k.who; for (size_t i = 0; i < sm::kKinds; i++) had.gear[i] = k.gear[i];
+            more = g_game.enabled ? g_game.mends(had, now) : 0;
+        }
+        if (more && survive::g_food) { const int hp = survive::health(c), top = survive::most(c); if (hp > 0 && hp < top) survive::heal(c, std::min(hp + more, top)); }
+    }
+    for (auto it = g_held.begin(); it != g_held.end();) if (there.count(it->first)) ++it; else it = g_held.erase(it);
+    { std::lock_guard<std::mutex> l(g_lock); for (auto it = g_game.kits.begin(); it != g_game.kits.end();) if (there.count((uint8_t*)it->first)) ++it; else it = g_game.kits.erase(it); }
+    { std::lock_guard<std::mutex> l(survive::g_paceM); for (auto it = survive::g_paces.begin(); it != survive::g_paces.end();) if (seen.count(it->first)) ++it; else it = survive::g_paces.erase(it); }
+    if (survive::g_speed) for (uint8_t* c : seen) if (c != player() && survive::fasterBy(c) != survive::perkOf(c, sm::SWIFT)) survive::hkPaced(c);
+}
+static void frame() {
+    static double next; const double now = seconds(); if (!player() || now < next) return;
+    next = now + .2; if (g_on) safely("What characters come with", [] { tick(); }, &g_on);
+    if (g_knows) if (!safely("What characters have on", [] { know(); }, &g_knows)) { std::lock_guard<std::mutex> l(g_lock); g_game.kits.clear(); }
+}
 static void install(bool test) {
+    g_knows = true;
     for (auto& u : cape::kNeeds) if (!test && !patch::same(g_base + u.at, u.start, 5)) { logLine("characters' gear: the game's code at %x is different, so this is off", u.at); return; }
     const uint8_t start[5] = {0x48, 0x89, 0x5C, 0x24, 0x10}; if (!test && !patch::same(g_base + kLayersOf, start, 5)) { logLine("characters' gear: the game's code at %x is different, so this is off", kLayersOf); return; }
     g_on = true;

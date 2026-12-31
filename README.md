@@ -21,8 +21,11 @@ own weapons and tools go back to being its own (see below).
 
 ## In the game
 
-- **Tools** wear out, work at the speed of their material, and don't fly. Without a working tool you can't use it.
-- **You start with** the five building tools and nothing else: no armor, no weapon, no free bricks.
+- **The Landscape Tool** wears out, works at the speed of its material and uses up bricks when it raises land. Without a working one you can't use it.
+- **The Discovery, Copy, Build and Paint Tool** are the game's own, exactly as without the mod. They cost nothing, don't wear out and don't bring
+  any bricks. What the game itself lets them do, and when, is up to the game.
+- **No flying** while survival mode is on.
+- **You start with** a Landscape Tool and nothing else: no armor, no weapon, no free bricks.
 - **Gear is real items.** What you make in the workshop or find is in the game's own backpack. Take a weapon out there and it is in your
   hand; pick a piece of armor to put it on, and again to take it off. When it breaks, it is gone from the backpack.
 - **Chests** can hold gear, made of any material, like the other things in them.
@@ -35,10 +38,11 @@ own weapons and tools go back to being its own (see below).
   sometimes leave some behind.
 - **Dropping things:** the F8 menu drops gear, everything else in your backpack, and bricks (Materials page). It is gone if you leave it there.
 - **Keep everything when defeated** (F8 > Settings) is on at first. When it is off, you drop 10 random things where you were
-  defeated. Up to 64 bricks of a material count as one thing. The five building tools and the game's own tools stay with you.
+  defeated. Up to 64 bricks of a material count as one thing. The Landscape Tool and the game's own tools stay with you.
 - **Every saved game** has a survival mode of its own. A new game starts without one, and F8 > Settings > Start survival over resets it.
 - **The game's character editor** only has what you unlocked. A part you made is there once you found and unlocked a character who
-  has it on, looking the way it does on them. Armor is there once you had it, only in the materials you had it in.
+  has it on, looking the way it does on them. Armor is there once you had it, only in the materials you had it in, and so is the armor
+  that a character of yours always wears, once you unlocked them. That is only for looks: the armor itself still has to be found or made.
   What the Survivor has on is there from the start.
 - **What you made for a character** is locked until you have unlocked that character, also in the workshop and in chests.
 - **Characters you made** can ask for something first, like defeating enemies. F8 > Characters shows what is left to do.
@@ -50,26 +54,27 @@ own weapons and tools go back to being its own (see below).
   have the game's own things back.
 - **Materials** are the game's own: grass, mud, sand, stone, lava, ice, wood, crystal, candy, water, the LEGO colors,
   metals, see-through and glowing bricks, 160 in all. The app also adds any others it finds in your game files.
-- **Collecting:** whatever destroys terrain makes its bricks drop right there: the Landscape and Build Tools, spades, pickaxes,
+- **Collecting:** whatever destroys terrain makes its bricks drop right there: the Landscape Tool, spades, pickaxes,
   pneumatic hammers, explosions, things that dig where they land, and vehicles that dig, drill or flatten. They look like Gold
   Bricks made of that material, fall and bounce like studs, and are yours once you walk or drive over them. Like studs they blink and
   disappear when nobody picks them up, here after two and a half minutes. Nothing you find is handed to you directly: what is in a
   chest falls out of it too. A big dig drops a few bricks that are worth more each. The mod
   reads what was removed from the game's own terrain, so it is always the exact amount.
-- **Spending:** building, painting, placing copies and raising land use up exactly the bricks you put down. When a material runs
-  out, the build stops there. Undo gives the bricks back. What vehicles and paint bolts leave behind is free.
+- **Spending:** raising land uses up exactly the bricks you put down, and gear is made and repaired with them. When a material runs
+  out, the land stops there. Undo gives the bricks back. What vehicles and paint bolts leave behind is free.
 - **Gear in every material:** your first brick of a material unlocks gear made from it in the F8 workshop. You can also
   find finished gear: in chests, on defeated enemies, with big studs, and now and then while digging, the more so with big digs. It
-  drops on the ground like fruit and other items, and you have it once you pick it up.
+  drops on the ground, and you have it once you walk over it, like fruit. No button. What you threw away yourself can be picked up again after
+  three seconds.
   Each material has its own strength, durability, price and bonus. Gear is drawn as the material itself: lava flows and gives off
   light, metals mirror the surroundings, neon glows.
-- **Props and creatures:** the Discovery Tool only places as many things as you picked up with it (12 at most). What you take out of your backpack is
-  always yours to place. In the three small worlds a new game begins in, whose quests have you put things down, it works freely.
+- **What characters have on works for them** the way it does for you: armor protects them and its abilities are theirs, and their weapon
+  hurts as much more as it would in your hand. That goes for armor and weapons of the characters you made, and for the game's own weapons
+  in anyone's hand. When they are defeated, each piece has a 25% chance to stay behind, in the same material (F8 > Loot).
 - **Stuck in the first world?** Its quests only go on once you know both the pig and the chicken. F8 > Settings discovers both with one
-  press, and gets the Discovery Tool into your hand, also when you don't have it. The buttons are gone once they aren't needed.
+  press. The button is gone once it isn't needed.
 - **While Survival Mode is off**, the game's tools are as they always were: unlimited uses, no bricks needed, nothing slowed down. The menu
-  says so too. The game itself lets the Discovery Tool work on some things only later, or only once a creature is tranquilized. With survival
-  mode off the mod lifts that too, unless you turn it off in F8 > Settings.
+  says so too.
 - **Armor** for head, torso and legs shows on your character and reduces damage. A helmet hides hair and hats, chest armor hides
   capes and things on the back, until you take it off or it breaks. **Weapons** add damage. Everything
   breaks at zero durability and then disappears from your character.
@@ -126,16 +131,15 @@ own weapons and tools go back to being its own (see below).
 - **New biomes** only appear in worlds you haven't visited yet. Worlds that have one can't be opened without it, so keep the mod installed
   for them.
 
-- **Tools:** the mod asks the game itself which building tool is out and decides there what it may do. Every click still
+- **Tools:** the mod asks the game itself whether the Landscape Tool is out and decides there what it may do. Every click still
   reaches the game. The **Tools** page in the F8 menu shows what you have and how much use is left in it.
 - **Terrain code** belongs to the last Steam version of the game. In any other version the mod leaves it alone and the
   Status page in the F8 menu says so. Bricks aren't collected or used up then.
-- **Playing online:** building isn't stopped when you run out, because everyone's world has to stay the same. Your count
+- **Playing online:** raising land isn't stopped when you run out, because everyone's world has to stay the same. Your count
   goes to zero instead.
 - **Characters that dig near you**, without you, can add to your bricks too.
 - **Saves from earlier versions** keep their bricks times ten, and gear costs about ten times more. Digs give more now.
 - **Water, clouds and music bricks** are in the list too. The 24 music notes count as one material.
-- **Placed things** are counted, not told apart: picking up a chair lets you place one thing of any kind.
 - **Your own armor** is in the game's character editor once you had it: helmets are among the hats and chest armor among the back items. It has no list for leg armor and weapons, so give those to a character in the app.
 - **How many of a kind:** as many as you like. The game numbers its items in blocks of 1,000 for everything it has, so
   the mod adds a shared set of up to 900 places, and each place can be any weapon or piece of armor in any material. If

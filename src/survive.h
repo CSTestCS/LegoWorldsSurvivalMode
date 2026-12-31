@@ -4,7 +4,7 @@
 
 namespace survive {
 static std::atomic<bool> g_food{false}, g_mend{false}, g_lava{false}, g_speed{false}, g_jump{false}, g_gifts{false}, g_locks{false};
-static thread_local bool t_lava;
+static std::atomic<bool> g_fights{false}; static thread_local bool t_lava, t_hit; static thread_local uint8_t* t_by;  // someone is being hit right now, and by whom
 static constexpr uint32_t kHealth = 0xEAF8D0, kMost = 0xEAFF40, kSetHealth = 0xEBB8F0, kButtons = 0xEB0170, kSpeed = 0xEB5AA0, kNames = 0x2A995E8, kNumber = 0x60DBB0, kFind = 0xC884C0, kGifts = 0x2A98F48;
 static constexpr uint32_t kHits[] = {0x33D0168, 0x33D0170, 0x2AAB818};                   // the buttons that swing what is in hand
 static int health(uint8_t* who) { return int8_t(call<char>(kHealth, who)); }
@@ -149,32 +149,40 @@ static uint8_t hkMend(uint8_t* self) { if (g_on && g_mend) if (uint8_t* who = lo
 // --- What armor can do ------------------------------------------------------------------------------------------------------------
 typedef uintptr_t (*LavaFn)(uint8_t*, void*, void*); static LavaFn g_burn;
 static uintptr_t hkBurn(uint8_t* self, void* event, void* data) { const bool was = t_lava; t_lava = true; const uintptr_t r = g_burn(self, event, data); t_lava = was; return r; }
-static int perkOf(int which) { std::lock_guard<std::mutex> l(g_lock); return g_game.perk(which); }
+static int perkOf(uint8_t* who, int which) { const bool mine = who && who == player(); std::lock_guard<std::mutex> l(g_lock); return mine ? g_game.perk(which) : g_game.perk(g_game.outfit(who), which); }
+// Everyone who hits someone else does it by this: with a weapon, a bolt, bare hands or an explosion.
+typedef uintptr_t (*HitFn)(uint8_t*, uint8_t*, int, uintptr_t, int, int, void*); static HitFn g_strike;
+static uintptr_t hkStrike(uint8_t* by, uint8_t* to, int much, uintptr_t kind, int a, int b, void* c) {
+    const bool was = t_hit; uint8_t* before = t_by; t_hit = true; t_by = by; const uintptr_t r = g_strike(by, to, much, kind, a, b, c); t_hit = was; t_by = before; return r;
+}
 // The game writes how fast a character moves next to where it is moved, but only what differs from the usual. What was there before the
 // armor is remembered, so that nothing adds up.
-static struct { uint8_t* on = nullptr; float was[3] = {}, made[3] = {}; } g_pace;
+struct Pace { uint8_t* on = nullptr; int faster = 0; float was[3] = {}, made[3] = {}; }; static std::mutex g_paceM; static std::map<uint8_t*, Pace> g_paces;  // by character. g_paceM guards it
 typedef uintptr_t (*SpeedFn)(uint8_t*); static SpeedFn g_paced;
+static int fasterBy(uint8_t* who) { std::lock_guard<std::mutex> l(g_paceM); auto it = g_paces.find(who); return it == g_paces.end() ? 0 : it->second.faster; }
 static uintptr_t hkPaced(uint8_t* who) {
-    if (!g_on || !g_speed || !who || who != player()) return g_paced(who);
-    uint8_t* move = look(who, 0xA0); if (move && move == g_pace.on) for (size_t i = 0; i < 3; i++) if (look<float>(move, 0x290 + i * 4) == g_pace.made[i]) memcpy(move + 0x290 + i * 4, &g_pace.was[i], 4);
-    const uintptr_t r = g_paced(who); move = look(who, 0xA0); g_pace.on = move; if (!move) return r;
-    const float f = 1 + float(perkOf(sm::SWIFT)) / 100; for (size_t i = 0; i < 3; i++) { const float v = look<float>(move, 0x290 + i * 4); g_pace.was[i] = g_pace.made[i] = v; if (f > 1 && v > 0 && v < 1000) { g_pace.made[i] = v * f; memcpy(move + 0x290 + i * 4, &g_pace.made[i], 4); } }
-    return r;
+    if (!g_on || !g_speed || !who) return g_paced(who);
+    const int faster = perkOf(who, sm::SWIFT); Pace p; { std::lock_guard<std::mutex> l(g_paceM); auto it = g_paces.find(who); if (it != g_paces.end()) { p = it->second; g_paces.erase(it); } } if (!faster && !p.on) return g_paced(who);
+    uint8_t* move = look(who, 0xA0); if (move && move == p.on) for (size_t i = 0; i < 3; i++) if (look<float>(move, 0x290 + i * 4) == p.made[i]) memcpy(move + 0x290 + i * 4, &p.was[i], 4);
+    const uintptr_t r = g_paced(who); move = look(who, 0xA0); if (!move || !faster) return r;
+    p.on = move; p.faster = faster; for (size_t i = 0; i < 3; i++) { const float v = look<float>(move, 0x290 + i * 4); p.was[i] = p.made[i] = v; if (v > 0 && v < 1000) { p.made[i] = v * (1 + float(faster) / 100); memcpy(move + 0x290 + i * 4, &p.made[i], 4); } }
+    std::lock_guard<std::mutex> l(g_paceM); g_paces[who] = p; return r;
 }
 typedef float (*JumpFn)(uint8_t*, char); static JumpFn g_leap;
-static float hkLeap(uint8_t* who, char plain) { const float v = g_leap(who, plain); if (!g_on || !g_jump || !who || who != player() || !(v > 0 && v < 1000)) return v; return v * (1 + float(perkOf(sm::LEAP)) / 100); }
+static float hkLeap(uint8_t* who, char plain) { const float v = g_leap(who, plain); if (!g_on || !g_jump || !who || !(v > 0 && v < 1000)) return v; return v * (1 + float(perkOf(who, sm::LEAP)) / 100); }
 // Two are abilities the game has itself, and gives to some of its characters.
-struct Gift { int perk; const char* name; alignas(16) uint8_t handle[0x100]; bool on; }; static Gift g_all[] = {{sm::DOUBLE_JUMP, "Double_Jump", {}, false}, {sm::WATER, "WalkOnWaterAbility", {}, false}};
-static void gifts(uint8_t* who) {
-    static uint8_t* had; if (who != had) { for (auto& g : g_all) if (g.on) { call(0xD79710, (void*)g.handle); g.on = false; } had = who; }
-    for (auto& g : g_all) {
-        const bool want = who && perkOf(g.perk) > 0; if (want == g.on) continue;
-        if (!want) { call(0xD79710, (void*)g.handle); g.on = false; continue; }
-        uint8_t* all = global(kGifts); void** ref = all ? call<void**>(0xD8C080, all, g.name) : nullptr; static int told; if (!ref || !*ref) { if (told < 2) { told++; logLine("this game has no ability %s", g.name); } g_gifts = false; return; }
-        memset(g.handle, 0, sizeof g.handle); call(0xEA9290, who, (void*)g.handle, (void*)ref, uintptr_t(0), uintptr_t(0)); g.on = true; if (told < 6) { told++; logLine("the player's armor gives them %s", g.name); }
+static constexpr struct { int perk; const char* name; } kGiven[] = {{sm::DOUBLE_JUMP, "Double_Jump"}, {sm::WATER, "WalkOnWaterAbility"}};
+struct Gift { alignas(16) uint8_t handle[0x100] = {}; }; static std::map<std::pair<uint8_t*, int>, Gift> g_given;  // by character and perk. A handle stays where it is
+static void gifts(uint8_t* mine) {
+    std::vector<uint8_t*> all{mine}; { std::lock_guard<std::mutex> l(g_lock); for (auto& k : g_game.kits) if (k.first != mine) all.push_back((uint8_t*)k.first); } std::set<std::pair<uint8_t*, int>> want;
+    for (uint8_t* who : all) for (int i = 0; i < 2; i++) if (perkOf(who, kGiven[i].perk) > 0) want.insert({who, i});
+    for (auto it = g_given.begin(); it != g_given.end();) if (want.count(it->first)) ++it; else { call(0xD79710, (void*)it->second.handle); it = g_given.erase(it); }
+    for (auto& w : want) if (!g_given.count(w)) {
+        const char* name = kGiven[w.second].name; uint8_t* list = global(kGifts); void** ref = list ? call<void**>(0xD8C080, list, name) : nullptr; static int told; if (!ref || !*ref) { if (told < 2) { told++; logLine("this game has no ability %s", name); } g_gifts = false; return; }
+        Gift& g = g_given[w]; call(0xEA9290, w.first, (void*)g.handle, (void*)ref, uintptr_t(0), uintptr_t(0)); if (told < 6) { told++; logLine("%s gear gives them %s", w.first == mine ? "the player's" : "someone's", name); }
     }
 }
-static void pace(uint8_t* who) { static int last = 0; static uint8_t* of; const int now = perkOf(sm::SWIFT); if (now != last || (who != of && now)) { last = now; of = who; hkPaced(who); } }
+static void pace(uint8_t* who) { static int last = 0; static uint8_t* of; const int now = perkOf(who, sm::SWIFT); if (now != last || (who != of && now)) { last = now; of = who; hkPaced(who); } }
 
 // --- Characters that have to be earned -----------------------------------------------------------------------------------------------
 static std::map<int, std::string> g_numbers;                                             // the player's own characters, by their number in the game's list
@@ -217,23 +225,20 @@ static uintptr_t hkEvent(uint8_t* folk, void*** event, uint8_t* data) {
 }
 
 // --- The first world --------------------------------------------------------------------------------------------------------------------
-// Its quests can't go on without a pig, a chicken and the Discovery Tool. Should one of them be nowhere to be found, the player can get it
-// from the menu. A creature is found the way the game does it: everything that waits for that, quests too, hears of it.
-static const char kDiscoveryTool[] = "ModelCannon"; static std::atomic<bool> g_first{false};
+// Its quests can't go on without a pig and a chicken. Should one of them be nowhere to be found, the player can get it from the menu. It is
+// found the way the game does it: everything that waits for that, quests too, hears of it.
+static std::atomic<bool> g_first{false};
 static constexpr struct { const char *id, *name; } kCreatures[] = {{"Pig", "Pig"}, {"Chicken", "Chicken"}};
 static std::vector<std::pair<std::string, std::string>> g_lacking; static std::vector<std::string> g_find;    // g_m guards them
-static void first(uint8_t* who) {
-    uint8_t *folk = global(kPeople), *names = global(kNames), *list = global(kOwned); if (!folk || !names || !list) return;
+static void first() {
+    uint8_t *folk = global(kPeople), *names = global(kNames); if (!folk || !names) return;
     std::vector<std::string> all; { std::lock_guard<std::mutex> l(g_m); all.swap(g_find); }
-    for (auto& want : all) if (want == kDiscoveryTool) { if (uint8_t* type = typeOf(want); type && stateOf(list, want.c_str()) < 2) { give(list, type, true); const int now = stateOf(list, want.c_str()); logLine("the player gets the Discovery Tool: %d", now); std::lock_guard<std::mutex> l(g_lock); g_game.messages.push_back(now >= 2 ? "The Discovery Tool is in your backpack" : "The game didn't take the Discovery Tool"); }
-        if (uint8_t* type = typeOf(want); who && type && inHand(who) != type && stateOf(list, want.c_str()) >= 2) { ((void (*)(void*, void*, uintptr_t))(g_base + 0xB7EF40))(who, type, 1); logLine("the player takes out the Discovery Tool from the menu"); } }
-    else for (auto& c : kCreatures) if (want == c.id) if (const int n = call<int>(kNumber, names, c.id); n >= 0) {
+    for (auto& want : all) for (auto& c : kCreatures) if (want == c.id) if (const int n = call<int>(kNumber, names, c.id); n >= 0) {
         const int was = comingOf(folk, c.id); if (was < 1) say(n, 0); alignas(16) uint8_t nobody[0x20] = {}; if (comingOf(folk, c.id) < 1) call(kFind, folk, n, 1, (void*)nobody);
         const int found = comingOf(folk, c.id); if (found < 2) say(n, 1);                  // the quest has the player put some down, and that takes more than having seen one
         const int now = comingOf(folk, c.id); logLine("the player finds a %s from the menu: %d, %d, now %d", c.id, was, found, now); std::lock_guard<std::mutex> l(g_lock); g_game.messages.push_back(now >= 1 ? "Discovered: " + std::string(c.name) : "The game didn't take the " + std::string(c.name));
     }
     std::vector<std::pair<std::string, std::string>> lacks; for (auto& c : kCreatures) if (call<int>(kNumber, names, c.id) >= 0 && stateOf(folk, c.id) < 2) lacks.push_back({c.id, c.name});
-    if (uint8_t* type = who ? typeOf(kDiscoveryTool) : nullptr; type && (stateOf(list, kDiscoveryTool) < 2 || (inHand(who) != type && firstWorld()))) lacks.push_back({kDiscoveryTool, "Discovery Tool"});
     std::lock_guard<std::mutex> l(g_m); g_lacking = std::move(lacks);
 }
 
@@ -246,22 +251,12 @@ static void frame(uint8_t* who) {
     next = now + .25; if (g_food && on) safely("Healing", [&] { drip(who); }, &g_food);
     if (g_speed) safely("The player's speed", [&] { pace(who); }, &g_speed);
     if (g_gifts) safely("Abilities", [&] { gifts(who); }, &g_gifts);
-    if (g_first) { static double check; static bool asked; { std::lock_guard<std::mutex> l(g_m); asked = !g_find.empty(); } if (asked || now >= check) { check = now + 1; safely("The first world", [&] { first(who); }, &g_first); } }
+    if (g_first) { static double check; static bool asked; { std::lock_guard<std::mutex> l(g_m); asked = !g_find.empty(); } if (asked || now >= check) { check = now + 1; safely("The first world", [] { first(); }, &g_first); } }
     if (now < slow) return;
     slow = now + 1; if (g_food) safely("The player's food", [] { larder(); }, &g_food);
     if (g_swaps) safely("The game's own items", [&] { swap(who); }, &g_swaps);
     static bool packs = true; static std::atomic<bool> works{true}; if (packs && on) { safely("What is in the backpack", [] { pack(); }, &works); packs = works; }
     if (g_locks) safely("The player's characters", [] { people(); }, &g_locks);
-}
-// What the Discovery Tool is aimed at has been judged by the game: 5 is "discover it now", 3 "once its quest is done" and 4 "later", which
-// is what it says of creatures that attack, too. This function only makes the sound for it, and everything else goes by what the tool keeps.
-// It is called from one place, which has the tool in rbx.
-asm(".text\n.globl lwsm_aimedStub\nlwsm_aimedStub:\n mov %rbx, %r9\n jmp lwsm_aimed\n"); extern "C" void lwsm_aimedStub();
-extern "C" __attribute__((used)) void lwsm_aimed(uint8_t* who, int state, uint8_t* sound, uint8_t* tool) {
-    bool free = false; { std::lock_guard<std::mutex> l(g_lock); free = !g_game.enabled && g_game.openTool; } const int said = state; if (free && (state == 3 || state == 4)) { state = 5; memcpy(tool + 0x58, &state, 4); }
-    static std::set<std::tuple<int, int, int>> told; uint8_t* thing = call<uint8_t*>(0x5A4CD0, tool + 0x40); const uint8_t* entry = thing ? look(thing, 0x4C0) : nullptr; const int number = entry ? look<int16_t>(entry, 0x20) : -1;
-    if (told.size() < 60 && told.insert({number, said, state}).second) logLine("the Discovery Tool is aimed at number %d: the game says %d%s", number, said, state != said ? ", but the mod lets it go on" : "");
-    if (sound) call(0xC88B00, sound, state == 5 ? 2 : 0, ((void* (*)(void*))at<void**>(who, 0)[9])(who), 0);
 }
 static void install(bool test) {
     struct Need { uint32_t at; uint8_t start[5]; }; auto fits = [&](std::initializer_list<Need> list, const char* what) { for (auto& u : list) if (!test && !patch::same(g_base + u.at, u.start, 5)) { logLine("%s: the game's code at %x is different, so this is off", what, u.at); return false; } return true; };
@@ -269,12 +264,12 @@ static void install(bool test) {
     if (g_food) g_mend = patch::put(g_base, {{0x12B3690, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20}, (void*)hkMend, (void**)&g_mended}}, "healing");
     g_lava = patch::put(g_base, {{0xBF2D10, {0x48, 0x8B, 0xC4, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x81, 0xEC, 0xC0, 0, 0, 0}, (void*)hkBurn, (void**)&g_burn}}, "lava");
     g_speed = patch::put(g_base, {{kSpeed, {0x48, 0x8B, 0xC4, 0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA1}, (void*)hkPaced, (void**)&g_paced}}, "speed");
+    g_fights = patch::put(g_base, {{0x614190, {0x48, 0x8B, 0xC4, 0x55, 0x53, 0x56, 0x57, 0x48, 0x8D, 0xA8, 0x88, 0xFD, 0xFF, 0xFF}, (void*)hkStrike, (void**)&g_strike}}, "who hits whom");
     g_jump = patch::put(g_base, {{0xEAFA50, {0x48, 0x8B, 0xC4, 0x57, 0x48, 0x81, 0xEC, 0x80, 0, 0, 0, 0x48, 0xC7, 0x40, 0x98, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkLeap, (void**)&g_leap}}, "jump");
     g_swaps = fits({{kCounted, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kSet, {0x44, 0x8B, 0x02, 0x8B, 0x91}}, {kByHash, {0x4C, 0x8B, 0x15, 0xC9, 0xAE}}, {kHash, {0x4C, 0x8B, 0xC1, 0x48, 0x85}}}, "the game's own items") && patch::put(g_base, {{kOwns, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x57, 0x41, 0x56}, (void*)lwsm_owns, (void**)&g_owns},
         {kAsks, {0x40, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x81, 0xF0, 0, 0, 0}, (void*)hkAsks, (void**)&g_asks}, {kTakes, {0x4C, 0x89, 0x44, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56}, (void*)hkTakes, (void**)&g_takes}}, "item swap");
     g_rules = fits({{kApply, {0x40, 0x53, 0x48, 0x83, 0xEC}}}, "special hearts") && patch::put(g_base, {{kHurts, {0x40, 0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x45, 0x33, 0xE4}, (void*)hkHurts, (void**)&g_hurts}}, "special hearts");
     g_gifts = fits({{0xD8C080, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0xEA9290, {0x48, 0x89, 0x54, 0x24, 0x10}}, {0xD79710, {0x40, 0x57, 0x48, 0x83, 0xEC}}}, "abilities");
-    static void* was; patch::put(g_base, {{0xC859C0, {0x4D, 0x85, 0xC0, 0x74, 0x32, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0x49, 0x8B, 0xD8}, (void*)lwsm_aimedStub, &was}}, "Discovery Tool");
     g_first = fits({{kNumber, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kFind, {0x48, 0x8B, 0xC4, 0x4C, 0x89}}, {kSay, {0x40, 0x55, 0x56, 0x57, 0x41}}}, "help with the first world");
     g_locks = fits({{kNumber, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kFind, {0x48, 0x8B, 0xC4, 0x4C, 0x89}}, {kSay, {0x40, 0x55, 0x56, 0x57, 0x41}}}, "unlocking") && patch::put(g_base, {{0xC86F30, {0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57, 0x48, 0x83, 0xEC, 0x40}, (void*)hkEvent, (void**)&g_event}}, "unlocking");
 }

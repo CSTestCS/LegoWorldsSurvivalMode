@@ -62,17 +62,21 @@ static bool isPlayer(uintptr_t obj) {
 }
 
 extern "C" int __attribute__((used)) lwsm_onHealth(uintptr_t obj, int oldHp, int newHp, const void* part) {
-    sm::Spot where; std::string who; const int mine = native::isPlayers(part, &where, &who); const bool lava = native::inLava(); std::lock_guard<std::mutex> l(g_lock);
+    sm::Spot where; std::string who; const void* body = nullptr; const int mine = native::isPlayers(part, &where, &who, &body); const bool lava = native::inLava(); const native::Hit hit = native::hit(); std::lock_guard<std::mutex> l(g_lock);
     g_healthEvents++;
     if (mine > 0 || (mine < 0 && isPlayer(obj))) {
         if (!g_playerSeen) logLine("player health identified (%d -> %d)", oldHp, newHp);
-        g_playerSeen = obj;
-        return g_game.onPlayerHealth(oldHp, newHp, rand() % 100, lava, where, unsigned(rand()));
+        g_playerSeen = obj; sm::Kit* by = hit.players ? nullptr : g_game.kit(hit.by); if (by) newHp = g_game.hitWith(*by, oldHp, newHp, rand() % 100);
+        const int left = g_game.onPlayerHealth(oldHp, newHp, rand() % 100, lava, where, unsigned(rand())); if (by && left <= 0 && oldHp > 0) g_game.wonBy(*by, rand() % 100); return left;
     }
     // Until the player has been recognised once, this could be the player, and extra damage must not go to them.
     if (mine < 0 && !g_playerSeen) return newHp;
-    int hp = g_game.onEnemyHealth(oldHp, newHp, rand() % 100);
-    if (hp < oldHp && hp <= 0) g_game.enemyDefeated(rand() % 100, rand(), where, who);
+    // What the player holds only counts when it is them who hits. What the others have on does the same for them as it would for the player.
+    // Health that is taken away without anyone being hit is the game's own business, like falling out of the world.
+    sm::Kit *by = hit.players ? nullptr : g_game.kit(hit.by), *on = g_game.kit(body);
+    int hp = by ? g_game.hitWith(*by, oldHp, newHp, rand() % 100) : hit.by && !hit.players ? newHp : g_game.onEnemyHealth(oldHp, newHp, rand() % 100);
+    if (on && (hit.on || lava)) hp = g_game.hitOn(*on, oldHp, hp, rand() % 100, lava, double(GetTickCount64()) / 1000);
+    if (hp < oldHp && hp <= 0) { g_game.enemyDefeated(rand() % 100, rand(), where, who, on); if (by) g_game.wonBy(*by, rand() % 100); }
     return hp;
 }
 
@@ -253,13 +257,9 @@ static void drawIcon(const sm::ItemDef& d, int material, float size) {
         dl->AddRectFilled(p, {p.x + size, p.y + size}, 0x30FFFFFF, size * .1f);
         if (auto* t = icon(d, material)) dl->AddImage((ImTextureID)t, p, {p.x + size, p.y + size});
     }
-    else if (d.slot > sm::WEAPON) {  // tools: a grip with a different head each
+    else if (d.slot > sm::WEAPON) {  // the Landscape Tool
         box(.3f, .55f, .5f, .95f, dark); box(.2f, .35f, .7f, .6f, col);
-        if (d.slot == sm::BUILD) { box(.6f, .15f, .9f, .4f, col); box(.65f, .08f, .73f, .15f, col); box(.78f, .08f, .86f, .15f, col); }
-        if (d.slot == sm::PAINT) box(.68f, .1f, .9f, .55f, ImGui::GetColorU32(ImVec4(.9f, .25f, .3f, 1)));
-        if (d.slot == sm::LANDSCAPE) { box(.6f, .2f, .95f, .3f, ImGui::GetColorU32(ImVec4(.3f, .7f, .3f, 1))); box(.7f, .3f, .85f, .5f, dark); }
-        if (d.slot == sm::DISCOVER) dl->AddCircle({p.x + .75f * size, p.y + .3f * size}, size * .18f, col, 0, size * .07f);
-        if (d.slot == sm::COPY) { box(.6f, .1f, .8f, .35f, dark); box(.7f, .2f, .92f, .45f, col); }
+        box(.6f, .2f, .95f, .3f, ImGui::GetColorU32(ImVec4(.3f, .7f, .3f, 1))); box(.7f, .3f, .85f, .5f, dark);
     }
     ImGui::Dummy({size, size});
 }
@@ -274,7 +274,7 @@ static void durabilityBar(const sm::Owned& o, float width) {
 static std::string abilities(const sm::ItemDef& d) { std::string o; for (auto& p : d.perks) o += (o.empty() ? "" : "\n") + std::string(sm::kPerks[p.first].name) + ": " + sm::perkText(p.first, p.second); return o; }
 static std::string statText(const sm::ItemDef& d, int m) {
     sm::Stats s = sm::statsFor(d, m);
-    if (d.slot > sm::WEAPON) { char b[80]; snprintf(b, sizeof b, "%.1f uses per second, %d durability", s.power / 100. / sm::kToolSeconds[d.slot - sm::BUILD], s.durability); return b; }
+    if (d.slot > sm::WEAPON) { char b[80]; snprintf(b, sizeof b, "%.1f uses per second, %d durability", s.power / 100. / sm::kToolSeconds, s.durability); return b; }
     return (d.slot == sm::WEAPON ? "+" + std::to_string(s.power) + "% damage dealt, " : "-" + std::to_string(s.power) + "% damage taken, ") +
            std::to_string(s.durability) + " durability" + (d.dig ? ", +" + std::to_string(d.dig) + "% bricks when digging" : "") + (d.perks.empty() ? "" : d.perks.size() == 1 ? ", 1 ability" : ", " + std::to_string(d.perks.size()) + " abilities");
 }
@@ -333,15 +333,11 @@ static void settingsTab() {
     ImGui::PushTextWrapPos(); ImGui::TextDisabled("When this is off, being defeated makes you drop %d random things you have where it happened. Up to %d bricks of a material count as one. Pick them up again before you leave, or they are gone.", sm::Survival::kLost, sm::Survival::kStack);
     ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
     if (const auto lacks = native::lacking(); !lacks.empty()) {
-        ImGui::TextUnformatted("Stuck in the first world?"); std::vector<std::string> animals, tool; std::string names;
-        for (auto& x : lacks) if (x.second.find(' ') != std::string::npos) tool.push_back(x.first); else { animals.push_back(x.first); names += (names.empty() ? "the " : " and the ") + x.second; }
+        ImGui::TextUnformatted("Stuck in the first world?"); std::vector<std::string> animals; std::string names;
+        for (auto& x : lacks) { animals.push_back(x.first); names += (names.empty() ? "the " : " and the ") + x.second; }
         if (!animals.empty() && ImGui::Button(("Discover " + names).c_str())) { logLine("the player asks for %s", names.c_str()); native::find(animals); }
-        if (!animals.empty() && !tool.empty()) ImGui::SameLine();
-        if (!tool.empty() && ImGui::Button("Get the Discovery Tool out")) { logLine("the player asks for the Discovery Tool"); native::find(tool); }
-        ImGui::TextDisabled("Its quests only go on once you know both the pig and the chicken. This discovers and unlocks them for you, and the game counts it as if you had. The Discovery Tool goes into your backpack if you don't have it yet, and into your hand."); ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+        ImGui::TextDisabled("Its quests only go on once you know both the pig and the chicken. This discovers and unlocks them for you, and the game counts it as if you had."); ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
     }
-    if (ImGui::Checkbox("The Discovery Tool works on everything while survival mode is off", &g_game.openTool)) g_game.dirty = true;
-    ImGui::TextDisabled("Without the mod, the game itself refuses some characters and creatures until a quest is done, and those that attack until they are tranquilized. While survival mode is on, that stays as it is."); ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
     if (saves::g_now == saves::NEW) ImGui::TextUnformatted("This is a new game. What you have here is kept once the game has saved it."); else if (saves::g_now != saves::SINGLE) ImGui::Text("This belongs to saved game %d. The others have their own.", saves::g_now + 1); else ImGui::TextUnformatted("This game version is different, so all saved games share one survival mode.");
     if (ImGui::Button("Start survival over...")) ImGui::OpenPopup("Start over?");
     ImGui::SameLine(); ImGui::TextDisabled("Only for this saved game."); ImGui::PopTextWrapPos();
@@ -362,8 +358,8 @@ static void drawMenu() {
     if (ImGui::Checkbox("Survival Mode is on", &on)) { g_game.setEnabled(on); logLine("the player switches survival mode %s", on ? "on" : "off"); }
     ImGui::SameLine(0, 30);
     if (g_studs >= 0) ImGui::Text("Studs: %lld", (long long)g_studs); else ImGui::TextDisabled("Pick up a few studs to use the workshop");
-    if (!on) ImGui::TextColored({.4f, .9f, .4f, 1}, "Survival Mode is off: tools, building and flying have no limits.");
-    else ImGui::TextDisabled("Armor %d%% less damage   Weapon +%d%% damage   Carrying %d of %d", g_game.protection(), g_game.weaponBonus(), g_game.carried, sm::Survival::kMaxCarried);
+    if (!on) ImGui::TextColored({.4f, .9f, .4f, 1}, "Survival Mode is off: gear and flying have no limits.");
+    else ImGui::TextDisabled("Armor %d%% less damage   Weapon +%d%% damage", g_game.protection(), g_game.weaponBonus());
     if (ImGui::BeginTabBar("tabs")) {
         if (ImGui::BeginTabItem("My gear")) {
             ImGui::BeginChild("list");
@@ -421,7 +417,7 @@ static void drawMenu() {
             ImGui::TextDisabled("%s", sm::effectText(material).c_str());
             ImGui::TextDisabled("The trader sells finished gear for studs. Some characters give it for an item they ask for.");
             static char wanted[40]; static int kind = 0; ImGui::SetNextItemWidth(165); ImGui::InputTextWithHint("##item", "Search items", wanted, sizeof wanted);
-            const char* const kinds[] = {"Everything", "Armor", "Weapons", "Building tools", "My own"}; for (int k = 0; k < 5; k++) { ImGui::SameLine(0, k ? 8 : 16); ImGui::RadioButton(kinds[k], &kind, k); }
+            const char* const kinds[] = {"Everything", "Armor", "Weapons", "Landscape tool", "My own"}; for (int k = 0; k < 5; k++) { ImGui::SameLine(0, k ? 8 : 16); ImGui::RadioButton(kinds[k], &kind, k); }
             std::vector<size_t> list;
             for (size_t i = 0; i < g_game.defs.size(); i++) { const sm::ItemDef& d = g_game.defs[i]; if (g_game.offered(d) && (kind == 0 || (kind == 1 && d.slot < sm::WEAPON) || (kind == 2 && d.slot == sm::WEAPON) || (kind == 3 && d.slot > sm::WEAPON) || (kind == 4 && d.custom)) && matches(d.name, wanted)) list.push_back(i); }
             { int closed = 0; for (auto& d : g_game.defs) closed += !d.hidden && g_game.locked(d); if (closed) ImGui::TextDisabled("%d more once you unlock the characters they belong to.", closed); }
@@ -448,15 +444,11 @@ static void drawMenu() {
         }
         if (ImGui::BeginTabItem("Materials")) { materialsTab(); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Tools")) {
-            const int now = native::tool();
-            ImGui::Text("In your hands: %s", now < 0 ? "no building tool" : sm::kSlotNames[now]); ImGui::Spacing();
-            if (!on) ImGui::TextWrapped("Survival Mode is off, so nothing here counts. The game's own tools have unlimited uses, building costs no bricks, and the Discovery Tool places everything you have discovered.");
-            else for (int slot = sm::BUILD; slot < sm::SLOT_COUNT; slot++) {
-                const int i = g_game.equipped[slot]; ImGui::TextDisabled("%s", sm::kSlotNames[slot]); ImGui::SameLine(170);
-                if (i < 0) ImGui::TextUnformatted("none. Make one in the Workshop"); else ImGui::Text("%s, %d uses left", g_game.label(g_game.bag[size_t(i)]).c_str(), g_game.bag[size_t(i)].durability);
-            }
-            ImGui::Spacing();
-            if (on) ImGui::TextWrapped("Building, painting and raising land use up bricks of the material you put down. Whatever breaks terrain makes its bricks drop there for you to pick up: tools, spades, pickaxes, pneumatic hammers, explosions and vehicles. The Discovery Tool only places what you picked up with it, %d things at most. What you take out of your backpack is always yours to use.", sm::Survival::kMaxCarried);
+            const int i = g_game.equipped[sm::LANDSCAPE]; ImGui::TextDisabled("%s", sm::kSlotNames[sm::LANDSCAPE]); ImGui::SameLine(170);
+            if (!on) ImGui::TextUnformatted("unlimited, because Survival Mode is off"); else if (i < 0) ImGui::TextUnformatted("none. Make one in the Workshop"); else ImGui::Text("%s, %d uses left", g_game.label(g_game.bag[size_t(i)]).c_str(), g_game.bag[size_t(i)].durability);
+            ImGui::TextDisabled("The rest"); ImGui::SameLine(170); ImGui::TextUnformatted("the game's own, exactly as they are without the mod"); ImGui::Spacing();
+            ImGui::TextWrapped("The Discovery, Copy, Build and Paint Tool aren't part of Survival Mode. They cost nothing, don't wear out and don't bring any bricks.");
+            ImGui::Spacing(); if (on) ImGui::TextWrapped("Raising land with the Landscape Tool uses up bricks of the material you put down. Whatever else breaks terrain makes its bricks drop there for you to walk over: digging with it, spades, pickaxes, pneumatic hammers, explosions and vehicles.");
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Characters")) { charactersTab(); ImGui::EndTabItem(); }
@@ -489,7 +481,7 @@ static void drawMenu() {
             row("Item models", scene::armorSeen(), "loaded", "none seen yet. Take something out of your backpack");
             if (g_care) ImGui::TextWrapped("The game crashed while starting, so %s. \"Install again\" in Survival Forge turns everything on again.", crash::kCare[g_care]);
             row("Materials", !sm::gBiomes.empty(), "read from your game", "the built-in list is used. Press Install in Survival Forge again to read your game's own");
-            row("Building tools", native::toolsActive(), on ? "limited to what you made" : "unlimited, because survival mode is off", "not found in this game version, so they aren't limited");
+            row("Landscape Tool", native::toolsActive(), on ? "limited to what you made" : "unlimited, because survival mode is off", "not found in this game version, so it isn't limited");
             row("Flying", native::flyingActive(), on ? "off" : "on, because survival mode is off", "on. Either you chose that in Survival Forge, or this game version is different");
             ImGui::TextDisabled("Health changes seen: %d   Stud changes seen: %d", g_healthEvents, g_studEvents);
             ImGui::Spacing();
@@ -520,7 +512,7 @@ static void drawHud(double now) {
     ImGui::Begin("##hud", nullptr, flags);
     const int tool = native::tool();
     auto line = [](const char* what, int m) { ImGui::TextDisabled("%s", what); ImGui::SameLine(); brickPicture(m, 15); ImGui::SameLine(); ImGui::Text("%s  %d", sm::gMaterials[size_t(m)].name.c_str(), g_game.bricks(m)); };
-    if (tool >= 0 && g_game.lastLaid >= 0) line("Building with", g_game.lastLaid);
+    if (tool >= 0 && g_game.lastLaid >= 0) line("Raising with", g_game.lastLaid);
     if (g_game.lastDug >= 0) line("Collected", g_game.lastDug);
     for (int s = 0; s < sm::GEAR_SLOTS + (tool >= 0); s++) {
         if (s) ImGui::SameLine();

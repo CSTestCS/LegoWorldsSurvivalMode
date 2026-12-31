@@ -74,15 +74,16 @@ inline std::map<std::string, Locked> unlocksFromText(const std::string& text) {
 // --- What characters may come with ------------------------------------------------------------------------------------------------
 // Each time one appears, each kind of gear has this chance to be one of a list, in a material from around there. Otherwise it stays as it always is.
 inline constexpr int kChance = 25, kKinds = 4;  // helmet, chestplate, leggings, weapon, in the order of the slots
-struct Chances { std::vector<std::string> items[kKinds]; std::string usual[kKinds]; bool any() const { for (auto& i : items) if (!i.empty()) return true; return false; } };  // usual: the material of what they have otherwise, if that has one
+// wears and usual: what they have otherwise, and its material. Empty for nothing, or for something that isn't gear.
+struct Chances { std::vector<std::string> items[kKinds]; std::string wears[kKinds], usual[kKinds]; bool any() const { for (auto& i : items) if (!i.empty()) return true; return false; } bool gear() const { for (auto& i : wears) if (!i.empty()) return true; return false; } };
 inline const char* const kChanceIds[kKinds] = {"head", "torso", "legs", "weapon"};
-// chances.txt: "<character> <kind> <item> <item> ..." and "<character> <kind>_usual <material>".
+// chances.txt: "<character> <kind> <item> <item> ...", "<character> <kind>_wears <item>" and "<character> <kind>_usual <material>".
 inline std::string chancesToText(const std::map<std::string, Chances>& all) {
-    std::string o; for (auto& c : all) for (size_t k = 0; k < kKinds; k++) if (!c.second.items[k].empty()) { o += c.first + " " + kChanceIds[k]; for (auto& i : c.second.items[k]) o += " " + i; o += "\n"; if (!c.second.usual[k].empty()) o += c.first + " " + kChanceIds[k] + "_usual " + c.second.usual[k] + "\n"; } return o;
+    std::string o; for (auto& c : all) for (size_t k = 0; k < kKinds; k++) { if (!c.second.items[k].empty()) { o += c.first + " " + kChanceIds[k]; for (auto& i : c.second.items[k]) o += " " + i; o += "\n"; } if (!c.second.wears[k].empty()) o += c.first + " " + kChanceIds[k] + "_wears " + c.second.wears[k] + "\n"; if ((!c.second.items[k].empty() || !c.second.wears[k].empty()) && !c.second.usual[k].empty()) o += c.first + " " + kChanceIds[k] + "_usual " + c.second.usual[k] + "\n"; } return o;
 }
 inline std::map<std::string, Chances> chancesFromText(const std::string& text) {
     std::map<std::string, Chances> all; std::istringstream in(text);
-    for (std::string l; std::getline(in, l);) { std::istringstream s(l); std::string who, kind, x; if (!(s >> who >> kind)) continue; for (size_t k = 0; k < kKinds; k++) if (kind == kChanceIds[k]) { while (s >> x) all[who].items[k].push_back(x); } else if (kind == std::string(kChanceIds[k]) + "_usual" && s >> x) all[who].usual[k] = x; }
+    for (std::string l; std::getline(in, l);) { std::istringstream s(l); std::string who, kind, x; if (!(s >> who >> kind)) continue; for (size_t k = 0; k < kKinds; k++) if (kind == kChanceIds[k]) { while (s >> x) all[who].items[k].push_back(x); } else if (kind == std::string(kChanceIds[k]) + "_usual" && s >> x) all[who].usual[k] = x; else if (kind == std::string(kChanceIds[k]) + "_wears" && s >> x) all[who].wears[k] = x; }
     return all;
 }
 

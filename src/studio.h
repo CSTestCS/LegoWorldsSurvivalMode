@@ -70,13 +70,9 @@ inline Mesh simpleShape(const sm::ItemDef& d) {  // used until a model is import
         prism(m, no, {.1f, .35f, .1f});
         { prism(m, {0, .38f, 0}, {.38f, .07f, .12f}); prism(m, {0, 1.25f, 0}, {.16f, .85f, .05f}, .45f); }
     }
-    if (d.slot > sm::WEAPON) {  // tools: a grip and barrel, and a different head each
+    if (d.slot > sm::WEAPON) {  // the Landscape Tool: a grip, a barrel and a head
         prism(m, no, {.12f, .32f, .12f}); prism(m, {0, .45f, .1f}, {.2f, .22f, .4f});
-        if (d.slot == sm::BUILD) { prism(m, {0, .5f, .75f}, {.3f, .14f, .25f}); for (float x : {-.14f, .14f}) for (float z : {.62f, .88f}) cylinder(m, {x, .64f, z}, .09f, .09f); }
-        if (d.slot == sm::PAINT) { cylinder(m, {0, .67f, .1f}, .2f, .4f); prism(m, {0, .45f, .62f}, {.28f, .3f, .12f}); }
-        if (d.slot == sm::LANDSCAPE) { prism(m, {0, .45f, .75f}, {.5f, .06f, .25f}); prism(m, {0, .25f, 1.0f}, {.5f, .25f, .05f}); }
-        if (d.slot == sm::DISCOVER) { cylinder(m, {0, .38f, .5f}, .13f, .14f); cylinder(m, {0, .4f, .85f}, .34f, .1f); }
-        if (d.slot == sm::COPY) for (float x : {-.26f, .26f}) prism(m, {x, .45f, .7f}, {.16f, .16f, .22f});
+        prism(m, {0, .45f, .75f}, {.5f, .06f, .25f}); prism(m, {0, .25f, 1.0f}, {.5f, .25f, .05f});
     }
     return m;
 }
@@ -583,14 +579,15 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
     // What the in-game mod has to know about the player's own characters: what unlocks them, and what they come with now and then.
     {
         std::map<std::string, sm::Locked> locks; std::map<std::string, sm::Chances> chances;
-        for (auto& c : people) if (c.id != "survivor") {
-            const std::string id = "LWSM_" + c.id; locks[id] = {c.unlock, c.name}; sm::Chances now;
+        for (auto& c : people) {
+            const bool hero = c.id == "survivor"; const std::string id = "LWSM_" + c.id; if (!hero) locks[id] = {c.unlock, c.name}; sm::Chances now;
             for (size_t k = 0; k < sm::kKinds; k++) {
-                for (auto& i : c.maybe[k]) for (auto& d : items) if (d.id == i && d.slot == int(k) && (d.game || shaped.count(i))) now.items[k].push_back(i);
-                const std::string usual = k < 3 ? c.armor[k] : c.weapon.compare(0, 5, "item:") ? "" : c.weapon.substr(5); if (const size_t bar = usual.find('|'); bar != usual.npos) now.usual[k] = usual.substr(bar + 1);
+                if (!hero) for (auto& i : c.maybe[k]) for (auto& d : items) if (d.id == i && d.slot == int(k) && (d.game || shaped.count(i))) now.items[k].push_back(i);
+                const std::string usual = k < 3 ? c.armor[k] : c.weapon.compare(0, 5, "item:") ? "" : c.weapon.substr(5); const size_t bar = usual.find('|'); if (bar != usual.npos) now.usual[k] = usual.substr(bar + 1);
+                for (auto& d : items) if (d.id == usual.substr(0, bar) && d.slot == int(k) && (d.game || shaped.count(d.id))) { now.wears[k] = d.id; if (now.usual[k].empty()) now.usual[k] = "Stone"; }
             }
-            if (now.any()) chances[id] = now;
-            if (const std::string why = unlockProblem(c, people, items); !why.empty()) rep.notes.push_back("Unlocking " + c.name + ": " + why);
+            if (now.any() || now.gear()) chances[id] = now;
+            if (const std::string why = hero ? "" : unlockProblem(c, people, items); !why.empty()) rep.notes.push_back("Unlocking " + c.name + ": " + why);
         }
         { std::string h; for (auto& c : people) if (c.id != "survivor" && hearts::kInGame[c.hearts]) h += "LWSM_" + c.id + " " + std::to_string(hearts::kInGame[c.hearts]) + "\n"; sm::writeFile(mod / "hearts.txt", h); }
         sm::writeFile(mod / "unlocks.txt", sm::unlocksToText(locks)); sm::writeFile(mod / "chances.txt", sm::chancesToText(chances));
@@ -607,7 +604,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
         auto find = [&](const std::string& id) { const content::GameItem* i = id.empty() ? nullptr : w.catalog.items.find(id); return i && !i->block.empty() ? i : nullptr; };
         int skipped = 0; for (auto& g : w.gear) if (g.id == sm::starterWeapon(w.gear)) fresh.usual = find(g.source);
         std::map<const content::GameItem*, std::string> used; std::map<std::string, const content::GameItem*> likes;
-        for (auto& d : items) if (d.game || shaped.count(d.id)) {  // the building tools too: they can be dropped
+        for (auto& d : items) if (d.game || shaped.count(d.id)) {  // the Landscape Tool too: it can be dropped
             const content::GameItem* like = nullptr; if (d.slot <= sm::WEAPON) for (const std::string& k : {d.game ? d.source : d.like, d.model.compare(0, 5, "item:") ? std::string() : d.model.substr(5)}) if (!like) like = find(k); if (!like) like = fresh.usual;
             gsc::Mesh low; if (!like || !lowFromFile(sm::readFile(mod / "models" / (d.id + ".low")), low)) { skipped++; continue; }
             if (d.game && d.hidden && !lent.count(d.id)) { likes[d.id] = like; continue; }  // one that is always the same doesn't need a place

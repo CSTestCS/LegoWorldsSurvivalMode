@@ -14,7 +14,7 @@ namespace terrain {
 using sm::Cause;
 struct Range { uint32_t from, to; Cause cause; };
 static constexpr uint32_t kWorld = 0x2A99090, kSession = 0x2A9FC30, kAir = 0x33AD7A8;  // global variables
-// Whoever isn't listed is one of the player's building tools.
+// Whoever isn't listed is one of the player's building tools. Of those only the Landscape Tool counts. The others are left alone (see hkPerform).
 static constexpr Range kAskers[] = {
     {0xBD5DC0, 0xBD60EA, sm::BY_HAND},     // spade and pickaxe
     {0xBD71C0, 0xBD78C3, sm::BY_HAND},     // pneumatic hammer
@@ -57,7 +57,7 @@ static void readTypes() {
 }
 
 // --- One change, from the first column to the last --------------------------------------------------------------------------
-struct Change { Cause cause; bool strict; std::vector<int> dug, laid; std::vector<int64_t> left; int refused = -1; const uint8_t* params = nullptr; std::vector<sm::Spot> spots; std::map<int, int> places; };
+struct Change { Cause cause; bool strict = false, forget = false, free = false; std::vector<int> dug, laid; std::vector<int64_t> left; int refused = -1; const uint8_t* params = nullptr; std::vector<sm::Spot> spots; std::map<int, int> places; };
 static thread_local Change* t_change; static thread_local const Cause* t_queued; static thread_local void* t_through;
 struct Run { int top, base; uint8_t type; };
 // The pieces of a column that touch lo to hi. The lowest isn't cut off at lo, because water put in the air pours down to the ground.
@@ -69,13 +69,27 @@ static void runs(const uint8_t* strip, int lo, int hi, std::vector<Run>& out) {
 // the world, and a column its place within that. (What a change starts from is no help: most of them start from 0 and keep whole places in
 // their list.) A few places per material are kept, picked evenly from all of them.
 static constexpr float kStud = .08f, kPlate = .032f;
+static bool column(const uint8_t* strip, const uint8_t* part, int& x, int& z, int& step) {
+    const uint8_t* square = part ? read<const uint8_t*>(part, 0xA0) : nullptr; if (!square) return false;
+    const uint8_t* first = read<const uint8_t*>(part, 0x68); if (!first || strip < first) return false;
+    const int shift = part[0x20] & 7, wide = part[0x22]; const size_t at = size_t(strip - first) / 16; if (!wide || at >= size_t(wide) * part[0x21]) return false;
+    step = 1 << shift; x = read<uint16_t>(square, 0x58) * 32 + int(at) / wide * step; z = read<uint16_t>(square, 0x5A) * 32 + int(at) % wide * step; return true;
+}
+// Undoing takes back what any of the game's tools did, but only the Landscape Tool costs and brings bricks. So it is remembered which cells
+// that one changed last, 64 of a column in one number, and undoing only counts those.
+static std::mutex g_markM; static std::unordered_map<uint64_t, uint64_t> g_marks; static std::atomic<bool> g_marked{false};
+static uint64_t columnKey(const uint8_t* strip, const uint8_t* part) { int x, z, step; return column(strip, part, x, z, step) ? uint64_t(x) << 40 | uint64_t(z) << 16 : 1ull << 63 | uint64_t(uintptr_t(strip) & 0xFFFFFFFFFFFull) << 8; }
+static int mark(uint64_t key, int base, int n, int how) {                                // how: 1 marks, 0 takes the mark away. Returns how many had one
+    int had = 0; std::lock_guard<std::mutex> l(g_markM); if (how && g_marks.size() > 400000) g_marks.clear();
+    for (int y = base; y < base + n;) {
+        const int bit = y & 63, many = std::min(64 - bit, base + n - y); const uint64_t mask = (many == 64 ? ~0ull : (1ull << many) - 1) << bit; auto it = g_marks.find(key | uint64_t(y >> 6)); y += many;
+        if (it != g_marks.end()) { had += __builtin_popcountll(it->second & mask); if (how) it->second |= mask; else if (!(it->second &= ~mask)) g_marks.erase(it); } else if (how) g_marks[key | uint64_t((y - many) >> 6)] = mask;
+    }
+    g_marked = !g_marks.empty(); return had;
+}
 static void remember(Change& c, int kind, const uint8_t* strip, const uint8_t* part, int y) {
     const int seen = c.places[kind]++; size_t to = c.spots.size(); if (seen >= sm::Survival::kPieces) { const int k = rand() % (seen + 1); if (k >= sm::Survival::kPieces) return; for (size_t i = 0, n = 0; i < c.spots.size(); i++) if (c.spots[i].material == kind && int(n++) == k) to = i; }
-    int x = 0, z = 0, step = 1; bool known = false; const uint8_t* square = part ? read<const uint8_t*>(part, 0xA0) : nullptr;
-    if (square) if (const uint8_t* first = read<const uint8_t*>(part, 0x68); first && strip >= first) {
-        const int shift = part[0x20] & 7, wide = part[0x22]; const size_t at = size_t(strip - first) / 16;
-        if (wide && at < size_t(wide) * part[0x21]) { step = 1 << shift; x = read<uint16_t>(square, 0x58) * 32 + int(at) / wide * step; z = read<uint16_t>(square, 0x5A) * 32 + int(at) % wide * step; known = true; }
-    }
+    int x = 0, z = 0, step = 1; const bool known = column(strip, part, x, z, step);
     const uint8_t *world = read<const uint8_t*>(g_base, kWorld), *loaded = world ? read<const uint8_t*>(world, 0x280) : nullptr; const int half = (loaded ? read<uint16_t>(loaded, 0x1190) : 4000) >> 1;
     sm::Spot s; s.material = kind; s.known = known; s.at[0] = (float(x - half * 32) + step * .5f) * kStud; s.at[1] = float(y) * kPlate; s.at[2] = (float(z - half * 32) + step * .5f) * kStud;
     if (to < c.spots.size()) c.spots[to] = s; else c.spots.push_back(s);
@@ -85,7 +99,8 @@ static int hkWrite(uint8_t* strip, void* terrain, void* part, const uint8_t* spa
     Change* c = t_change; if (!c || !strip || !span) return g_write(strip, terrain, part, span, mode, a, b);
     static thread_local std::vector<Run> before, after; const uint8_t air = uint8_t(read<uint32_t>(g_base, kAir)), wanted = span[9]; int lo = read<uint16_t>(span, 0), hi = std::min(lo + read<uint16_t>(span, 2) - 1, 0xFFE), k = wanted == air ? -1 : g_kind[wanted];
     if (hi < lo) return g_write(strip, terrain, part, span, mode, a, b);
-    runs(strip, lo, hi, before);
+    if (c->forget) { const int done = g_write(strip, terrain, part, span, mode, a, b); if (done) mark(columnKey(strip, (const uint8_t*)part), lo, hi - lo + 1, 0); return done; }
+    runs(strip, lo, hi, before); const uint64_t key = columnKey(strip, (const uint8_t*)part);
     // Out of bricks: the column stays as it is, the same answer the game gives itself for ground that can't be changed.
     if (c->strict && k >= 0 && c->left[size_t(k)] <= 0) { for (auto& r : before) if (r.type != wanted) c->refused = k; return 0; }
     int changed = g_write(strip, terrain, part, span, mode, a, b); if (!changed) return changed;
@@ -93,8 +108,8 @@ static int hkWrite(uint8_t* strip, void* terrain, void* part, const uint8_t* spa
     for (size_t i = 0, j = 0; i < before.size() && j < after.size();) {
         const Run &x = before[i], &y = after[j]; int n = std::min(x.top, y.top) - std::max(x.base, y.base) + 1;
         if (n > 0 && x.type != y.type) {
-            int was = x.type == air ? -1 : g_kind[x.type], is = y.type == air ? -1 : g_kind[y.type]; bool undo = c->cause == sm::BY_UNDO;
-            if (was >= 0 && (y.type == air || undo)) { c->dug[size_t(was)] += n; if (!undo) remember(*c, was, strip, (const uint8_t*)part, std::min(x.top, y.top) - n / 2); }                            // painting over something doesn't free it, undoing the paint does
+            int was = x.type == air ? -1 : g_kind[x.type], is = y.type == air ? -1 : g_kind[y.type]; const bool undo = c->cause == sm::BY_UNDO; const int base = std::max(x.base, y.base), had = mark(key, base, n, c->cause == sm::BY_TOOL && !c->free), top_ = base + n - 1; if (undo) n = had;
+            if (was >= 0 && (y.type == air || undo)) { c->dug[size_t(was)] += n; if (!undo) remember(*c, was, strip, (const uint8_t*)part, top_ - n / 2); }                            // painting over something doesn't free it, undoing the paint does
             if (is >= 0 && (undo ? x.type == air : c->cause == sm::BY_TOOL)) { c->laid[size_t(is)] += n; c->left[size_t(is)] -= n; }
         }
         if (x.base >= y.base) i++; else j++;
@@ -113,8 +128,12 @@ static uintptr_t hkPerform(void* palette, uint8_t* params, void* locks) {
     const Cause* direct = find(kDirect, std::size(kDirect), __builtin_return_address(0)); Cause cause{}; bool ours = direct; if (direct) cause = *direct;
     else { std::lock_guard<std::mutex> l(g_mutex); auto it = g_jobs.find(params - 0x48); if (it != g_jobs.end()) { ours = true; cause = it->second; } }
     if (!ours || t_change || !realGround(params)) return g_perform(palette, params, locks);
-    { std::unique_lock<std::mutex> l(g_lock); if (!g_game.enabled) { l.unlock(); return g_perform(palette, params, locks); } }  // the game's own business, and it takes a while
-    Change c{cause, false, {}, {}, {}}; c.params = params; bool free = false;
+    { std::unique_lock<std::mutex> l(g_lock); if (!g_game.enabled) { l.unlock(); { std::lock_guard<std::mutex> m(g_markM); g_marks.clear(); g_marked = false; } return g_perform(palette, params, locks); } }  // the game's own business, and it takes a while
+    if (cause == sm::BY_TOOL && native::usedTool() != sm::LANDSCAPE) {  // one of the other building tools. It is only noted where, if the Landscape Tool did anything before
+        if (!g_marked) return g_perform(palette, params, locks);
+        Change c{}; c.cause = cause; c.forget = true; t_change = &c; const uintptr_t r = g_perform(palette, params, locks); t_change = nullptr; return r;
+    }
+    Change c{}; c.cause = cause; c.params = params; bool& free = c.free;
     {
         std::lock_guard<std::mutex> l(g_lock);
         readTypes(); size_t n = sm::gMaterials.size(); c.dug.resize(n); c.laid.resize(n); c.left = g_game.cells;

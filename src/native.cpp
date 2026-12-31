@@ -5,7 +5,7 @@
 // which. This file passes that on: it turns a place into the item it holds, with the function the game itself has for making one
 // kind of item from another, and shows it in the backpack under its name. Empty places are out of sight.
 // Taking an item out of the backpack arms the player or puts armor on, and chests give items like these.
-// The game's building tools are here too: which one is out, whether it may be used, and what is picked up and put down with them.
+// The game's Landscape Tool is here too: whether it may be used. The other building tools are left alone.
 //
 // The places below belong to the last Steam version of the game. If the code there is different, nothing is touched. Should one
 // of the game's functions fail when it is used from here, this part switches itself off and the game goes on.
@@ -171,8 +171,6 @@ static void cover(uint8_t* who, bool head, bool back) {
     hidden = still;
 }
 
-static int kindNow();  // which building tool is out, by the game's own number
-
 // --- A few times a second ---------------------------------------------------------------------------------------------------------
 struct Item { int number, state; std::string type, label, like, model; bool isNew = false; };  // state: 0 not there, 1 in a chest or in the world, 2 owned
 static void tick(uint8_t* who) {
@@ -189,7 +187,6 @@ static void tick(uint8_t* who) {
     }
     uint8_t *list = global(kOwned), *folk = global(kPeople); if (!list) return;
     uint8_t* hand = inHand(who);
-    { static std::string last; static int told; const std::string now = hand ? std::string((const char*)hand + 0x10, strnlen((const char*)hand + 0x10, 32)) : ""; if (now != last) { last = now; if (told < 40 && sm::gamesTool(now)) { told++; logLine("the player holds %s, building tool %d", now.c_str(), kindNow()); } } }
     for (auto& i : items) {
         uint8_t* type = typeOf(i.type); if (!type) continue;
         there++; if (!i.state) { takeAway(list, who, type); uint8_t* entry = nullptr; stateOf(list, (const char*)type + 0x10, &entry); keepOut(entry); continue; }
@@ -218,70 +215,41 @@ static void tick(uint8_t* who) {
 }
 
 // --- The game's building tools --------------------------------------------------------------------------------------------------
-// Every character that can build has a manager with one tool of each kind, and the number of the kind that is out. All tools do their
-// work through one function, which may answer that nothing happened. That is where the rules say no: the game hears every click.
-static constexpr uint32_t kManager = 0xFFFE10;
-static std::atomic<uint8_t*> g_manager; static std::atomic<bool> g_tools, g_flying; static std::atomic<int> g_tool{-1}, g_used{-1}; static std::atomic<double> g_usedAt{-99};
-static constexpr struct { uint32_t at; int slot; } kTools[] = {  // where the manager has it, by kind
-    {0x8348, sm::LANDSCAPE}, {0x8348, sm::LANDSCAPE}, {0x8348, sm::LANDSCAPE}, {0x8360, sm::LANDSCAPE}, {0x8360, sm::LANDSCAPE}, {0x8378, sm::LANDSCAPE}, {0x8378, sm::LANDSCAPE},
-    {0x8390, sm::BUILD}, {0x83A8, sm::DISCOVER}, {0x83C0, sm::BUILD}, {0x83D8, sm::COPY}, {0x83F0, sm::PAINT}, {0x8408, sm::BUILD}};
-static int kindOut(uint8_t* manager) { const int k = manager ? look<int>(manager, 0x120) : -1; return k >= 0 && k < int(std::size(kTools)) ? k : -1; }
-static uint8_t* toolOut(uint8_t* manager, int kind) { return kind < 0 ? nullptr : look(manager, kTools[kind].at); }
-static int kindNow() { return kindOut(g_manager); }
-// What the tool for things is doing: 0 puts down something new from the discoveries, 1 moves what is there. The rest is for what
-// the player takes out of the backpack, which isn't the Discovery Tool as far as the player is concerned.
-static int doing(uint8_t* tool) { return look<int>(tool, 0x838); }
+// Every character that can build has a manager with one tool of each kind, and the number of the kind that is out. All of them but one are
+// the game's own business: nothing here looks at what the Discovery, Copy, Build and Paint Tool do, or changes it. The Landscape Tool is
+// gear. It does its work through a function that may answer that nothing happened, and that is where the rules say no.
+static constexpr uint32_t kManager = 0xFFFE10; static constexpr int kLandscape = 7, kKinds = 13;  // the first seven kinds are what the Landscape Tool can do
+static constexpr uint32_t kTools[kLandscape] = {0x8348, 0x8348, 0x8348, 0x8360, 0x8360, 0x8378, 0x8378};         // where the manager has it, by kind
+static std::atomic<uint8_t*> g_manager; static std::atomic<bool> g_tools, g_flying; static std::atomic<int> g_kind{-1}; static std::atomic<double> g_usedAt{-99};
+static int kindOut(uint8_t* manager) { const int k = manager ? look<int>(manager, 0x120) : -1; return k >= 0 && k < kKinds ? k : -1; }
 static void followTools(uint8_t* who) {
     uint8_t *m = nullptr, *part = who + 0x378, *table = look(part, 0); if (table > g_base && table < g_base + 0x4000000) safely("The tools", [&] { m = call<uint8_t*>(kManager, part); });
-    const int kind = kindOut(m); int slot = kind < 0 ? -1 : kTools[kind].slot; if (slot == sm::DISCOVER && doing(toolOut(m, kind)) > 1) slot = -1;
-    g_manager = m; if (g_tool.exchange(slot) != slot) { static int told; if (told < 40) { told++; logLine("tool: %s (%d)", slot < 0 ? "none" : sm::kSlotIds[slot], kind); } }
+    g_manager = m; g_kind = kindOut(m);
 }
-// The slot of a tool, if it is the one in the player's hands. Other people in the world have tools too.
-static int slotOf(uint8_t* tool) { if (!g_on || !g_tools) return -1; uint8_t* m = g_manager; const int kind = kindOut(m); return kind >= 0 && tool && toolOut(m, kind) == tool ? kTools[kind].slot : -1; }
+// Whether it is the Landscape Tool in the player's hands. Other people in the world have tools too.
+static bool isLandscape(uint8_t* tool) { if (!g_on || !g_tools || !tool) return false; uint8_t* m = g_manager; const int kind = kindOut(m); return kind >= 0 && kind < kLandscape && look(m, kTools[kind]) == tool; }
 static void refuse(const std::string& why) { static double next; const double now = seconds(); if (now >= next) { next = now + 2; g_game.messages.push_back(why); } }  // g_lock held
-// With survival mode off, every tool goes straight to the game: nothing is asked, counted or slowed down. g_lock is never held while the
-// game works: it has other threads change the ground, and those come by the mod as well.
+// g_lock is never held while the game works: it has other threads change the ground, and those come by the mod as well.
 static bool surviving() { std::lock_guard<std::mutex> l(g_lock); return g_game.enabled; }
-// For the log: what each tool answers, once for every different answer.
-static uint8_t answered(uint8_t* tool, int what, uint8_t done, bool on) {
-    static std::set<int> told; const int kind = kindOut(g_manager), how = kind == 8 ? doing(tool) & 7 : 0, key = ((kind + 1) * 8 + (what & 7)) * 64 + how * 4 + !!done * 2 + on;
-    if (told.size() < 60 && told.insert(key).second) logLine("tool %d (%d) is used for %d: %s, survival mode is %s", kind, how, what, done ? "it works" : "nothing happens", on ? "on" : "off");
-    return done;
-}
 typedef uint8_t (*UseFn)(uint8_t*, int, uint8_t); static UseFn g_use;
 static uint8_t hkUse(uint8_t* tool, int what, uint8_t hold) {  // what: 0 does the work, 2 ends it. Asked again every frame while the button is held
-    const int slot = slotOf(tool); if (slot < 0) return g_use(tool, what, hold);
-    const bool on = surviving(); if (!on || slot == sm::DISCOVER) return answered(tool, what, g_use(tool, what, hold), on);
+    if (!isLandscape(tool) || !surviving()) return g_use(tool, what, hold);
     static double asked = -9, ready; const double now = seconds();
     {
-        std::lock_guard<std::mutex> l(g_lock); std::string why; if (what != 2 && !g_game.hasTool(slot, why)) { refuse(why); return 0; }
+        std::lock_guard<std::mutex> l(g_lock); std::string why; if (what != 2 && !g_game.hasTool(sm::LANDSCAPE, why)) { refuse(why); return 0; }
         if (what == 0) { const bool held = now - asked < .12; asked = now; if (held && now < ready) return 0; }  // a new click always counts
     }
-    g_used = slot; g_usedAt = now; const uint8_t done = answered(tool, what, g_use(tool, what, hold), true);
-    if (done && what == 0) { std::lock_guard<std::mutex> l(g_lock); ready = now + g_game.toolDelay(slot); if (slot == sm::COPY) g_game.wearTool(slot, now, rand() % 100); }
+    g_usedAt = now; const uint8_t done = g_use(tool, what, hold);
+    if (done && what == 0) { std::lock_guard<std::mutex> l(g_lock); ready = now + g_game.toolDelay(sm::LANDSCAPE); }
     return done;
 }
-// The first three worlds of a new game teach how it is played. Their quests have the player find creatures and things and put some of them
-// down again, so the Discovery Tool does there what it always does. The game asks itself the same, for quests that wait until later.
+// The first three worlds of a new game teach how it is played, and what is in their chests is part of that. The game asks itself the same,
+// for quests that wait until later.
 static constexpr uint32_t kLoading = 0x1009E10, kFirst = 0xFF94F0; static std::atomic<bool> g_firsts;
 static bool firstWorld() {
     uint8_t* world = g_firsts ? look(global(0x2A99090), 0x280) : nullptr; bool yes = false;
     if (world) safely("Which world this is", [&] { yes = !call<uint8_t>(kLoading, world) && call<uint8_t>(kFirst, world + 0x1178); }, &g_firsts);
-    static bool told; if (yes && !told) { told = true; logLine("one of the first worlds: things can be put down freely"); } return yes;
-}
-typedef uintptr_t (*PlaceFn)(uint8_t*, uint8_t*, uintptr_t, uintptr_t); static PlaceFn g_place;
-static uintptr_t hkPlace(uint8_t* tool, uint8_t* answer, uintptr_t c, uintptr_t d) {
-    if (slotOf(tool) != sm::DISCOVER || doing(tool) != 0 || !surviving() || firstWorld()) return g_place(tool, answer, c, d);
-    { std::lock_guard<std::mutex> l(g_lock); std::string why; if (!g_game.canPlace(why)) { refuse(why); answer[2] = 0; return 0; } }
-    const uintptr_t r = g_place(tool, answer, c, d); if (answer[0]) { std::lock_guard<std::mutex> l(g_lock); g_game.moved(false, seconds(), rand() % 100); }
-    return r;
-}
-typedef uint8_t (*RemoveFn)(uint8_t*, uintptr_t, uintptr_t, uintptr_t); static RemoveFn g_remove;
-static uint8_t hkRemove(uint8_t* tool, uintptr_t b, uintptr_t thing, uintptr_t d) {
-    if (slotOf(tool) != sm::DISCOVER || !surviving() || firstWorld()) return g_remove(tool, b, thing, d);
-    { std::lock_guard<std::mutex> l(g_lock); std::string why; if (!g_game.canPickUp(why)) { refuse(why); return 0; } }
-    const uint8_t done = g_remove(tool, b, thing, d); if (done) { std::lock_guard<std::mutex> l(g_lock); g_game.moved(true, seconds(), rand() % 100); }
-    return done;
+    static bool told; if (yes && !told) { told = true; logLine("one of the first worlds"); } return yes;
 }
 // The game asks whether a character takes off. Mounts and everyone else still do.
 typedef uintptr_t (*FlyFn)(void*, uint8_t*); static FlyFn g_fly;
@@ -293,13 +261,13 @@ static void installTools(bool test) {
     const uint8_t loading[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x89, 0xA0}, first[] = {0x8B, 0x89, 0x4C, 0x01, 0, 0, 0xE9}; g_firsts = test || (patch::same(g_base + kLoading, loading, sizeof loading) && patch::same(g_base + kFirst, first, sizeof first)); if (!g_firsts) logLine("the first worlds: the game's code is different, so they are like the others");
     const uint8_t manager[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0xFF, 0x90, 0xE8, 0, 0, 0};
     if (!test && !patch::same(g_base + kManager, manager, sizeof manager)) logLine("tools: the game's code at %x is different, so this is off", kManager);
-    else g_tools = patch::put(g_base, {{0x10DD120, {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xB8}, (void*)hkUse, (void**)&g_use}, {0x10B8730, {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xA8, 0xD8, 0xFE, 0xFF, 0xFF}, (void*)hkPlace, (void**)&g_place},
-        {0x10B6270, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18}, (void*)hkRemove, (void**)&g_remove}}, "tools");
+    else g_tools = patch::put(g_base, {{0x10DD120, {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xB8}, (void*)hkUse, (void**)&g_use}}, "Landscape Tool");
     if (sm::readFile(g_dir / L"forge.txt").find("flying=1") != std::string::npos) logLine("flying stays, as chosen in Survival Forge");
     else g_flying = patch::put(g_base, {{0x139B2B0, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0xDA, 0xFF, 0x90, 0x70, 0x01, 0x00, 0x00}, (void*)hkFly, (void**)&g_fly}}, "flying");
 }
-int tool() { return g_on && g_tools ? int(g_tool) : -1; }
-int usedTool() { const int now = tool(); return now >= 0 && now != sm::DISCOVER ? now : seconds() - g_usedAt < 5 ? int(g_used) : -1; }
+int tool() { const int k = g_on && g_tools ? int(g_kind) : -1; return k >= 0 && k < kLandscape ? int(sm::LANDSCAPE) : -1; }
+// The ground changes a moment after a tool was used. With another building tool out by then, it may be the work of that one, which is free.
+int usedTool() { const int k = g_on && g_tools ? int(g_kind) : -1; return k >= 0 ? tool() : seconds() - g_usedAt < 5 ? int(sm::LANDSCAPE) : -1; }
 bool toolsActive() { return g_on && g_tools; }
 bool flyingActive() { return g_on && g_flying; }
 
@@ -320,7 +288,7 @@ static void hkFrame(float step) {
         if (who != last) { last = who; since = now; if (!who) scene::playerAt(nullptr); }
         if (who) { bool head, back; { std::lock_guard<std::mutex> l(g_lock); head = g_game.enabled && scene::covered(models::HEAD); back = g_game.enabled && (scene::covered(models::TORSO) || cape::fromArmor()); } cover(who, head, back); }
         if (who) { const float p[3] = {look<float>(who, 0x180), look<float>(who, 0x184), look<float>(who, 0x188)}; scene::playerAt(p); }
-        if (who && g_tools) followTools(who); else { g_manager = nullptr; g_tool = -1; }
+        if (who && g_tools) followTools(who); else { g_manager = nullptr; g_kind = -1; }
         if (g_on && who && now - since > 5 && now >= next) { next = now + .25; safely("The backpack", [&] { tick(who); }); }
         static double cloth; if (cape::g_on && who && now - since > 3 && now >= cloth) { cloth = now + .1; safely("Capes", [&] { cape::tick(who); }, &cape::g_on); }
     }
@@ -330,10 +298,12 @@ static void hkFrame(float step) {
 }
 // The health of anything is kept by a part that knows whose it is, and that can be asked for its character.
 bool hasPlayer() { return g_on && g_who; }
-int isPlayers(const void* health, sm::Spot* where, std::string* own) {
+Hit hit() { return {survive::t_hit, survive::t_by && survive::t_by == player(), survive::t_by}; }
+int isPlayers(const void* health, sm::Spot* where, std::string* own, const void** body) {
     if (!g_on || !g_who) return -1;
     uint8_t *owner = look(health, 0x30), *table = look(owner, 0), *who = nullptr; if (!table || table < g_base || table > g_base + 0x4000000) return -1;
     if (!safely("Finding whose health it is", [&] { uint8_t* thing = call<uint8_t*>(kThing, owner); if (thing) who = at<uint8_t* (*)(void*)>(at<uint8_t*>(thing, 0), 0x590)(thing); })) return -1;
+    if (body) *body = who;
     if (who && own) safely("Whose health it is", [&] { *own = survive::ownOf(who); });
     if (who && where) { for (size_t i = 0; i < 3; i++) where->at[i] = look<float>(who, 0x180 + i * 4); where->at[1] += .2f; where->known = true; }
     return who && who == player();
