@@ -21,11 +21,10 @@ own weapons and tools go back to being its own (see below).
 
 ## In the game
 
-- **The Landscape Tool** wears out, works at the speed of its material and uses up bricks when it raises land. Without a working one you can't use it.
-- **The Discovery, Copy, Build and Paint Tool** are the game's own, exactly as without the mod. They cost nothing, don't wear out and don't bring
+- **The Discovery, Landscape, Copy, Build and Paint Tool** are the game's own, exactly as without the mod. They cost nothing, don't wear out and don't bring
   any bricks. What the game itself lets them do, and when, is up to the game.
 - **No flying** while survival mode is on.
-- **You start with** a Landscape Tool and nothing else: no armor, no weapon, no free bricks.
+- **You start with** nothing but those tools: no armor, no weapon, no free bricks.
 - **Gear is real items.** What you make in the workshop or find is in the game's own backpack. Take a weapon out there and it is in your
   hand; pick a piece of armor to put it on, and again to take it off. When it breaks, it is gone from the backpack.
 - **Chests** can hold gear, made of any material, like the other things in them.
@@ -38,7 +37,7 @@ own weapons and tools go back to being its own (see below).
   sometimes leave some behind.
 - **Dropping things:** the F8 menu drops gear, everything else in your backpack, and bricks (Materials page). It is gone if you leave it there.
 - **Keep everything when defeated** (F8 > Settings) is on at first. When it is off, you drop 10 random things where you were
-  defeated. Up to 64 bricks of a material count as one thing. The Landscape Tool and the game's own tools stay with you.
+  defeated. Up to 64 bricks of a material count as one thing. The game's own building tools stay with you.
 - **Every saved game** has a survival mode of its own. A new game starts without one, and F8 > Settings > Start survival over resets it.
 - **The game's character editor** only has what you unlocked. A part you made is there once you found and unlocked a character who
   has it on, looking the way it does on them. Armor is there once you had it, only in the materials you had it in, and so is the armor
@@ -47,21 +46,21 @@ own weapons and tools go back to being its own (see below).
 - **What you made for a character** is locked until you have unlocked that character, also in the workshop and in chests.
 - **Characters you made** can ask for something first, like defeating enemies. F8 > Characters shows what is left to do.
 - **Weapons and tools** are the game's own: every one the app can read from your game files can be made in the workshop from every
-  material. Spades, pickaxes, drills and pneumatic hammers collect more bricks.
+  material, and so can everything else a character can hold, even what the game itself never gives you. Not there: food, things you have a
+  number of, dragon eggs and the game's own building tools. Spades, pickaxes, drills and pneumatic hammers collect more bricks.
 - **Everything wears out.** What the game gives you for good (weapons, tools, lamps, instruments) becomes gear in survival mode: made of a
-  material, with durability. Weapons wear when they hit, digging tools when they dig, everything else each time you use it. Things you have a
+  material, with durability. Weapons wear when they hit, guns with every shot, digging tools when they dig, everything else each time you use it. Things you have a
   number of, like bombs and food, stay as they are. Quests that ask for a thing accept the gear and take it. With survival mode off you
   have the game's own things back.
 - **Materials** are the game's own: grass, mud, sand, stone, lava, ice, wood, crystal, candy, water, the LEGO colors,
   metals, see-through and glowing bricks, 160 in all. The app also adds any others it finds in your game files.
-- **Collecting:** whatever destroys terrain makes its bricks drop right there: the Landscape Tool, spades, pickaxes,
+- **Collecting:** whatever destroys terrain makes its bricks drop right there: spades, pickaxes,
   pneumatic hammers, explosions, things that dig where they land, and vehicles that dig, drill or flatten. They look like Gold
   Bricks made of that material, fall and bounce like studs, and are yours once you walk or drive over them. Like studs they blink and
   disappear when nobody picks them up, here after two and a half minutes. Nothing you find is handed to you directly: what is in a
   chest falls out of it too. A big dig drops a few bricks that are worth more each. The mod
   reads what was removed from the game's own terrain, so it is always the exact amount.
-- **Spending:** raising land uses up exactly the bricks you put down, and gear is made and repaired with them. When a material runs
-  out, the land stops there. Undo gives the bricks back. What vehicles and paint bolts leave behind is free.
+- **Spending:** gear is made and repaired with bricks. Building, painting and raising land cost nothing.
 - **Gear in every material:** your first brick of a material unlocks gear made from it in the F8 workshop. You can also
   find finished gear: in chests, on defeated enemies, with big studs, and now and then while digging, the more so with big digs. It
   drops on the ground, and you have it once you walk over it, like fruit. No button. What you threw away yourself can be picked up again after
@@ -76,7 +75,7 @@ own weapons and tools go back to being its own (see below).
 - **While Survival Mode is off**, the game's tools are as they always were: unlimited uses, no bricks needed, nothing slowed down. The menu
   says so too.
 - **Armor** for head, torso and legs shows on your character and reduces damage. A helmet hides hair and hats, chest armor hides
-  capes and things on the back, until you take it off or it breaks. **Weapons** add damage. Everything
+  capes and things on the back, and leggings hide the ones your character always has on, until you take it off or it breaks. **Weapons** add damage. Everything
   breaks at zero durability and then disappears from your character.
 
 ## Survival Forge
@@ -131,12 +130,8 @@ own weapons and tools go back to being its own (see below).
 - **New biomes** only appear in worlds you haven't visited yet. Worlds that have one can't be opened without it, so keep the mod installed
   for them.
 
-- **Tools:** the mod asks the game itself whether the Landscape Tool is out and decides there what it may do. Every click still
-  reaches the game. The **Tools** page in the F8 menu shows what you have and how much use is left in it.
 - **Terrain code** belongs to the last Steam version of the game. In any other version the mod leaves it alone and the
-  Status page in the F8 menu says so. Bricks aren't collected or used up then.
-- **Playing online:** raising land isn't stopped when you run out, because everyone's world has to stay the same. Your count
-  goes to zero instead.
+  Status page in the F8 menu says so. Bricks aren't collected then.
 - **Characters that dig near you**, without you, can add to your bricks too.
 - **Saves from earlier versions** keep their bricks times ten, and gear costs about ten times more. Digs give more now.
 - **Water, clouds and music bricks** are in the list too. The 24 music notes count as one material.
@@ -177,7 +172,7 @@ own weapons and tools go back to being its own (see below).
 - `src/rules.h`: the survival rules. `src/mod.cpp`, `scene.cpp`, `terrain.cpp`,
   `native.cpp`, `input.cpp`: the in-game part.
 - `src/terrain.cpp`: counts the bricks taken from and put into the world.
-- `src/native.cpp`: the backpack, chests, building tools, characters and what they wear. `src/look.h`: how materials are drawn.
+- `src/native.cpp`: the backpack, chests, flying, characters and what they wear. `src/look.h`: how materials are drawn.
 - `src/materials.h`: the materials. `src/loader.cpp`: makes sure the game loads the mod.
 - `src/dat.h`, `gsc.h`, `cd.h`, `tex.h`, `body.h`, `rig.h`, `shape.h`, `gameitems.h`: the game's file formats. `src/content.h`, `studio.h`, `wardrobe.h`, `pile.h`, `limbmake.h`: what gets built from them. `src/finished.h`: what was fitted and drawn before, so only changes are done again.
 - `src/biome.h`, `land.h`, `biometab.h`: biomes and the sample world. `src/trades.h`: the trader and characters who trade. `src/limbs.h`: own heads, bodies and limbs in the game. `src/facewrap.h`: faces on own heads.

@@ -32,11 +32,28 @@ struct GameItems {
     }
 
     bool says(const GameItem& i, std::initializer_list<const char*> any) const { for (auto* b : basis(i)) for (auto& raw : b->block) { const std::string l = upper(noComment(raw)); for (const char* x : any) if (l.find(x) != l.npos) return true; } return false; }
+    // Whether it fires something, by the game's own word for it or by what it builds on.
+    bool shoots(const GameItem& i) const {
+        for (auto* b : basis(i)) { for (const char* k : {"ACTUALGUN", "BOLT_TYPE", "BOLTTYPE", "BOLT_TYPE2", "BOLTTYPE2", "SPECIAL_BOLT_TYPE"}) if (b->flags.count(k)) return true; const std::string n = upper(b->id); for (const char* k : {"REFGUN", "REFPISTOL", "REFRIFLE", "REFBOW", "REFCROSSBOW", "ZOOKA", "LAUNCHER", "CANNON", "BLASTER", "PISTOL", "RIFLE"}) if (n.find(k) != n.npos) return true; }
+        return false;
+    }
+    // How much of the player's health it gives back when it is eaten, in percent. A gun that is named after a carrot isn't one.
+    // Names of things are a poor guide, so without the game calling it food, all of the name has to sound like it.
+    int food(const GameItem& i) const { if (shoots(i)) return 0; bool said = false; for (auto* b : basis(i)) said = said || upper(b->id).find("FOOD") != std::string::npos; return std::max(sm::foodValue(i.id, !said), sm::foodValue(i.label, !said)); }
+    // Things that turn into something else when they are used, like the eggs of dragons.
+    static bool hatches(const GameItem& i) { const std::string n = upper(i.id); for (size_t p = 0; (p = n.find("EGG", p)) != n.npos; p += 3) if ((!p || !isalpha(uint8_t(i.id[p - 1])) || isupper(uint8_t(i.id[p]))) && (p + 3 >= n.size() || !islower(uint8_t(i.id[p + 3])))) return true; return false; }
     // What the player keeps once they have it: every weapon, tool and piece of armor, and everything else they can hold. Not what they have a
     // number of, like bombs and food, nor the game's own tools, nor how things look while the player sees through the character's eyes.
     bool lasting(const GameItem& i) const {
-        if (sm::gamesTool(i.id) || !i.id.compare(0, 12, "FirstPerson_") || says(i, {"CONSUMABLE"}) || sm::foodValue(i.id) || sm::foodValue(i.label)) return false;
+        if (sm::gamesTool(i.id) || !i.id.compare(0, 12, "FirstPerson_") || says(i, {"CONSUMABLE"}) || food(i) || hatches(i)) return false;
         return i.gear() || (says(i, {"ITEMCANBECOLLECTED", "ITEMDEFAULTCOLLECTED", "GOLDBRICKSUNLOCKITEM"}) && !says(i, {"DONT_SHOW_ITEM_INVENTORY"}));
+    }
+
+    // What else a character can hold. The game never gives it to the player, but it can be made. Not what the others only build on.
+    bool makeable(const GameItem& i) const {
+        if (lasting(i) || i.kind == GameItem::WORN || i.block.empty() || sm::gamesTool(i.id) || says(i, {"CONSUMABLE"}) || food(i) || hatches(i)) return false;
+        const std::string n = upper(i.id); for (const char* k : {"FIRSTPERSON", "REF", "GENERIC", "LWSM_"}) if (!n.compare(0, strlen(k), k)) return false;
+        return n.find("_ANIMS") == n.npos;
     }
 
     // A new item that is used exactly like an existing one: its lines, with what it builds on written out, and its own name, model
@@ -61,7 +78,7 @@ struct GameItems {
         if (flag({"GLOVES", "SPECS", "SHOES", "ARMOUR"})) return GameItem::WORN;
         if (any({"SHOVEL", "SPADE", "PICKAXE", "PICK_AXE", "PICK AXE", "JACKHAMMER", "JACK_HAMMER", "PNEUMATIC", "DRILL", "DETECTOR", "FISHING", "WRENCH", "SPANNER", "SCREWDRIVER", "BROOM", "TORCH", "LANTERN", "WATERING", "GRAPPL", "TELESCOPE", "BINOCULAR", "CHAINSAW", "SCREW_DRIVER", "GLIDER", "PARACHUTE", "JETPACK"}) || flag({"TORCH", "PADDLE", "SONAR"})) return GameItem::TOOL;
         if (i.damage > 0 || i.blast > 0 || flag({"SWORD", "SPEAR", "SHARP", "BLUNT", "HAMMER", "ACTUALGUN", "LIGHTSABRE", "BOLT_TYPE", "BOLTTYPE", "MAX_AMMO"})) return GameItem::WEAPON;
-        if (any({"SWORD", "_AXE", "AXE_", "GUN", "_BOW", "PISTOL", "RIFLE", "CANNON", "BAZOOKA", "LASER", "BLASTER", "_CLUB", "_MACE", "STAFF", "WAND", "DAGGER", "KNIFE", "BOMB", "DYNAMITE", "GRENADE", "WHIP", "CROSSBOW", "TRIDENT", "SCYTHE", "SABRE", "SPEAR", "HAMMER", "KATANA", "HALBERD", "LANCE", "TORPEDO", "ROCKET", "LAUNCHER", "SCIMITAR", "CUTLASS", "NUNCHUCK", "SHURIKEN"})) return GameItem::WEAPON;
+        if (any({"SWORD", "_AXE", "AXE_", "GUN", "_BOW", "PISTOL", "RIFLE", "CANNON", "ZOOKA", "LASER", "BLASTER", "_CLUB", "_MACE", "STAFF", "WAND", "DAGGER", "KNIFE", "BOMB", "DYNAMITE", "GRENADE", "WHIP", "CROSSBOW", "TRIDENT", "SCYTHE", "SABRE", "SPEAR", "HAMMER", "KATANA", "HALBERD", "LANCE", "TORPEDO", "ROCKET", "LAUNCHER", "SCIMITAR", "CUTLASS", "NUNCHUCK", "SHURIKEN"})) return GameItem::WEAPON;
         return GameItem::OTHER;
     }
     void read(const Files& f, const std::string& file, const std::string& package, std::set<std::string>& done, int depth) {

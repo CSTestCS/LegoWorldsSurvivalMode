@@ -385,10 +385,11 @@ struct NewItems {
     std::vector<Base> bases; std::vector<std::string> materials;  // armor as it is worn, and what it can be made of
 };
 
+inline constexpr int kFreePlace = 100;  // the first number for what a character has on that the game has no place of its own for
 struct Spot { const char* pool; int locator, layer, id; const char* dir; };
 inline const Spot* spotFor(const std::string& pool) {
     static const Spot s[] = {{"Hat", 3, 13, 0, "Hat"}, {"Hair", 6, 12, 1, "Hair"}, {"Torso_Attachment", 9, 16, 9, "Torso_Attachment"}, {"SkinnedBeard", 6, 35, 0x15, "Neck_Attachment"}, {"Cape", 9, 10, 9, "Cape"}, {"Hand", 0, 25, 0x15, "Items"},
-        {"Worn Head", 3, 13, 0, "Survival"}, {"Worn Torso", 9, 16, 9, "Survival"}, {"Worn Right Leg", 30, 17, 0x15, "Survival"}, {"Worn Left Leg", 31, 17, 0x15, "Survival"}};  // armor a character always has on
+        {"Worn Head", 3, 13, 0, "Survival"}, {"Worn Torso", 9, 16, 9, "Survival"}, {"Worn Right Leg", 30, 17, kFreePlace, "Survival"}, {"Worn Left Leg", 31, 17, kFreePlace + 1, "Survival"}};  // armor a character always has on
     for (auto& x : s) if (pool == x.pool) return &x;
     return nullptr;
 }
@@ -857,6 +858,10 @@ public:
                 l->push_back(cd::make(a, like));
             } catch (std::exception& e) { note(n.name + "'s cape: " + e.what()); }
         }
+        // The game puts what is on a character into numbered places, one after the other, and most places only hold one thing: whatever goes
+        // into one takes out what was there. So everything gets a place of its own, or of two boots only the last one stays. The game has a
+        // few dozen, and whatever has a number beyond those is just left where it is.
+        { std::set<int> used; int next = kFreePlace; for (auto& r : *d.list("Attachment")) if (int id = cd::readAttachment(r).id; !used.insert(id).second) { while (!used.insert(next).second) next++; cd::moveTo(r, next); } }
         // The layers of what the starting character doesn't wear are off in its file: armor, capes, mostly hats. A hat may leave the hair under it off.
         // If the setting can't be found here, the in-game mod switches them on.
         { uint64_t on = 0; for (auto& r : *d.list("Attachment")) if (const int l = cd::readAttachment(r).layer; l >= 0 && l < 64) on |= 1ull << l; if (on >> 13 & 1) on &= ~(1ull << 12); try { if (on) cd::showLayers(d.fields, on); } catch (std::exception&) {} }

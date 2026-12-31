@@ -117,6 +117,7 @@ inline Attachment readAttachment(const Rec& r, bool old) {
     a.parentAlpha = x.c(); a.file = x.s(); a.filter = x.c(); a.object = x.s(); a.rest = x.p; return a;
 }
 inline Attachment readAttachment(const Rec& r) { try { return readAttachment(r, false); } catch (Bad&) { return readAttachment(r, true); } }
+inline void moveTo(Rec& r, int id) { for (size_t i = 0; i < 4; i++) r.body.at(4 + i) = uint8_t(uint32_t(id) >> (8 * i)); }  // gives an attachment another id
 // The fields after the object name (collision, light, ...) are taken from an existing record, which must be an attachment.
 inline Rec make(const Attachment& a, const Rec& like) {
     const Attachment was = readAttachment(like); const size_t rest = was.rest; Rec r{like.cls, {}}; Bytes& b = r.body;

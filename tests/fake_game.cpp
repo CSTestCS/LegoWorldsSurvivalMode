@@ -82,6 +82,7 @@ int main(int argc, char** argv) {
     {   // the helmet bends: all of it follows the second bone of this "body"
         rig::Skeleton k; k.bones = {{"Root", -1, {}}, {"Head", 0, {}}, {"Tip", 1, {.7, .7, 0}}}; k.draws = {{3, 3, 0, {1, 2}, -1, {}}}; sm::writeFile("SurvivalMode/models/body.rig", rig::toText(k));
         rig::Rigged r; r.anchor = 1; r.pos = {0, 0, 6}; r.normal = {1, 0, 8}; for (auto& v : quad(.5f, .9f).verts) { r.rest.push_back({v.p.x, v.p.y, v.p.z, 0, 0, 1}); rig::Weight w; w.bone[0] = 2; w.w[0] = 1; r.weights.push_back(w); } sm::writeFile("SurvivalMode/models/custom_helmet.helmet.bend", rig::toFile(r));
+        for (auto& v : r.rest) v[0] += 40; for (const char* f : {"leg_r", "leg_l"}) { sm::writeFile(std::string("SurvivalMode/models/custom_legs.") + f + ".mesh", models::toFile(swapped)); sm::writeFile(std::string("SurvivalMode/models/custom_legs.") + f + ".bend", rig::toFile(r)); }  // out of the picture
     }
     // An arm of the player's own: what the game draws of the arm, and what takes its place. Its second bone is the one it is known by.
     const gsc::Stream armLayout{{{0, 6, 0}, {5, 5, 8}, {9, 7, 12}, {10, 8, 16}}, 20}; std::vector<limbs::Draw> armDraws(3); auto armOf = [&](float x0, float x1) { gsc::Mesh m = quad(x0, x1); std::vector<rig::Weight> w(4); for (auto& k : w) { k.bone[0] = 1; k.w[0] = 1; } const float none[2] = {}; return limbs::pack(m, w, armLayout, none); };
@@ -256,6 +257,8 @@ int main(int argc, char** argv) {
         CHECK(until([&] { return look(54).c[3] == 192; })); const Spot wood = look(54), other = look(9); CHECK(wood.c[0] > wood.c[1] && wood.c[1] > wood.c[2] && wood.light > .01f && wood.light < .6f && other.c[3] != 192);  // brown and lit, on the player and nobody else
         { const Spot l = look(51, 6), w1 = look(57, 6), w2 = look(51, 13); CHECK(l.light > 1 && l.c[3] == 64 && l.c[0] > 200 && w1.light < .6f && w2.light < .6f && w1.c[3] == 192 && w2.c[3] == 192); }  // each piece has the material of its own
         CHECK(until([] { return fake::hat.hidden() && fake::hair.hidden() && fake::cape.hidden(); }) && !fake::torso.hidden() && fake::hat.b[0xB0] == 0x44);  // no hat or hair under a helmet, and one cape is enough
+        // Boots a character always has on are under the ones the player wears. Without those both are back, not one of them.
+        CHECK(until([] { return fake::boots[0].hidden() && fake::boots[1].hidden(); })); fake::pick("LWSM_place_003"); CHECK(until([] { return !fake::boots[0].hidden() && !fake::boots[1].hidden(); }) && fake::hat.hidden()); fake::pick("LWSM_place_003"); CHECK(until([] { return fake::boots[0].hidden() && fake::boots[1].hidden(); }));
         fake::dress(); CHECK(!fake::hat.hidden()); CHECK(fake::step() && fake::hat.hidden());                                       // another hat is hidden before it is drawn
         { bool flash = false; for (int i = 0; i < 150; i++) { CHECK(fake::step()); frame(1); flash = flash || !fake::hat.hidden(); } CHECK(!flash); }  // also when the player hasn't been in sight for a while
         fake::pick("LWSM_place_008"); CHECK(until([&] { return look(54).c[3] == 64; })); const Spot lava = look(54); printf("wood %.3f (%d %d %d), lava %.3f (%d %d %d)\n", wood.light, wood.c[0], wood.c[1], wood.c[2], lava.light, lava.c[0], lava.c[1], lava.c[2]); CHECK(lava.light > 1 && lava.c[0] > 200 && lava.c[2] < 80);  // gives off light
@@ -347,7 +350,7 @@ int main(int argc, char** argv) {
     CHECK(studs.state == 2); studs.state = 7; game_setStuds(&studs, 5010); CHECK(studs.state == 7);  // flags survive the hook
     const bool chests = argc > 1 && !strcmp(argv[1], "chests");
     if (!interactive && !chests && !tools && !drops && !life) {
-        // Everything that digs, blasts, builds or paints, with the exact number of cells it changes.
+        // Everything that digs or blasts, with the exact number of cells it changes, and what doesn't count: building, painting and other people.
         using namespace fake; CHECK(memcmp(before, image, 0x1200000)); static Column col[8]; for (auto& c : col) { std::vector<uint8_t> v(4096, AIR); for (int y = 0; y < 100; y++) v[size_t(y)] = y < 90 ? STONE : GRASS; store(c, v); }
         auto on = [&](int n, int base, int height, uint8_t type) { Palette p; for (int i = 0; i < n; i++) p.push_back({&col[i], base, height, type}); return p; };
         auto have = [&](const char* id) { frame(130); std::string t = sm::readFile("SurvivalMode/saves/slot1.txt"), k = std::string("cells ") + id + " "; size_t p = t.find(k); return p == t.npos ? 0 : atoi(t.c_str() + p + k.size()); };
@@ -358,43 +361,37 @@ int main(int argc, char** argv) {
         change(0x1188C80, on(8, 78, 2, AIR)); change(0x1070290, on(8, 77, 1, AIR), 0x20, true); stone += 24;                      // things that dig where they land, a vehicle's drill
         direct(0x1070290, on(8, 76, 1, AIR)); direct(0x142B840, on(8, 75, 1, AIR)); stone += 16; CHECK(have("Stone") == stone);    // a vehicle's blade, something big thrown
         direct(0x1070290, on(1, 75, 5, STONE)); change(0x106F840, on(1, 70, 2, GRASS), 9); CHECK(have("Stone") == stone && have("Grass_Plains") == grass);  // what vehicles leave behind isn't paid for
-        change(0, on(2, 80, 10, STONE), SPHERE, true); stone -= 20; CHECK(have("Stone") == stone); change(0, on(2, 80, 10, AIR), UNDO); stone += 20; CHECK(have("Stone") == stone);  // building, and taking it back
-        change(0, on(1, 60, 1, LAVA), 9); CHECK(cells(col[0])[60] == STONE && have("Lava") == 0);                                  // no lava to paint with
-        { auto v = cells(col[7]); for (int y = 0; y < 3; y++) v[size_t(y)] = LAVA; v[10] = ODD; store(col[7], v); } Palette seven{{&col[7], 0, 3, AIR}, {&col[7], 10, 1, AIR}}; change(0, seven); CHECK(have("Lava") == 3);
-        change(0, on(3, 60, 3, LAVA), 9); CHECK(cells(col[0])[60] == LAVA && cells(col[0])[62] == LAVA && cells(col[1])[60] == STONE && cells(col[2])[60] == STONE); CHECK(have("Lava") == 0 && have("Stone") == stone);  // enough for one column: the others stay as they were
-        change(0, on(1, 60, 3, STONE), UNDO); CHECK(have("Lava") == 3); change(0, on(1, 60, 3, LAVA), 0x27); CHECK(have("Lava") == 0);
+        change(0, on(2, 80, 10, STONE), SPHERE, true); CHECK(cells(col[1])[85] == STONE); change(0, on(2, 80, 10, AIR), UNDO); change(0, on(2, 80, 10, STONE)); change(0, on(2, 80, 10, AIR)); CHECK(cells(col[1])[85] == AIR && have("Stone") == stone);  // building, taking it back, and taking away with a tool
+        change(0, on(1, 60, 3, LAVA), 9); CHECK(cells(col[0])[60] == LAVA && cells(col[0])[62] == LAVA && have("Lava") == 0);      // painting takes nothing, whether the player has it or not
+        { auto v = cells(col[7]); for (int y = 0; y < 3; y++) v[size_t(y)] = LAVA; v[10] = ODD; store(col[7], v); } Palette seven{{&col[7], 0, 3, AIR}, {&col[7], 10, 1, AIR}}; change(0xBD5DC0, seven); CHECK(have("Lava") == 3);
+        change(0, on(3, 60, 3, LAVA), 9); change(0, on(3, 60, 3, STONE), 0x27); change(0, on(3, 60, 3, STONE), UNDO); CHECK(cells(col[2])[60] == STONE && have("Lava") == 3 && have("Stone") == stone);
         remote(on(8, 50, 5, AIR)); direct(0, on(8, 40, 5, AIR)); direct(0x10C17B0, on(8, 35, 3, AIR), true); CHECK(cells(col[3])[52] == AIR && cells(col[3])[42] == AIR && have("Stone") == stone);  // another player, the game itself, and a preview
-        session[0x5A18] = 1; change(0, on(2, 30, 2, LAVA)); CHECK(cells(col[1])[30] == LAVA && have("Lava") == 0); session[0x5A18] = 0;   // together with others the world has to stay the same for all
+        session[0x5A18] = 1; change(0, on(2, 30, 2, LAVA)); CHECK(cells(col[1])[30] == LAVA && have("Lava") == 3); session[0x5A18] = 0;   // together with others the world has to stay the same for all
 
         // What a character always has on doesn't wear out. The player's helmet does, and is gone from the backpack.
         for (int i = 0; i < 40; i++) { player.hp() = 12; player.set(11); }
+        CHECK(wait(60, [] { return !fake::have("LWSM_place_003"); }) && wait(60, [] { fake::step(); return !fake::boots[0].hidden() && !fake::boots[1].hidden(); }));  // the leggings broke as well
         frame(3); CHECK(sky(left) && brown(right)); CHECK(wait(60, [] { return !fake::have("LWSM_place_001"); }) && !fake::visible("LWSM_place_001"));
     }
     if (tools) {  // Every click reaches the game, whatever is on the screen or in hand.
         using namespace fake;
         auto click = [&](DWORD down, DWORD up, int vk) { mouse_event(down, 0, 0, 0, 0); frame(2); const bool seen = GetAsyncKeyState(vk) & 0x8000; mouse_event(up, 0, 0, 0, 0); frame(1); CHECK(!(GetAsyncKeyState(vk) & 0x8000)); return seen; };
         auto clicks = [&] { for (int i = 0; i < 5; i++) CHECK(click(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VK_LBUTTON) && click(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, VK_RBUTTON)); for (int i = 0; i < 3; i++) { keybd_event(VK_SPACE, 0, 0, 0); bool seen = false; for (int k = 0; k < 10 && !seen; k++) { frame(1); seen = GetAsyncKeyState(VK_SPACE) & 0x8000; } CHECK(seen); keybd_event(VK_SPACE, 0, KEYEVENTF_KEYUP, 0); frame(1); } };
-        auto out = [&](int kind) { takeOutTool(kind); CHECK(step()); }; auto text = [&] { frame(130); return sm::readFile("SurvivalMode/saves/slot1.txt"); }; auto left = [&] { const std::string s = text(); const size_t p = s.find("item landscape_tool "); return p == s.npos ? 0 : atoi(s.c_str() + s.find(' ', p + 20) + 1); }; auto cellsOf = [&](const char* id) { const std::string s = text(), k = std::string("cells ") + id + " "; const size_t p = s.find(k); return p == s.npos ? 0 : atoi(s.c_str() + p + k.size()); };
+        auto out = [&](int kind) { takeOutTool(kind); CHECK(step()); }; auto text = [&] { frame(130); return sm::readFile("SurvivalMode/saves/slot1.txt"); }; 
         SetForegroundWindow(w); SetCursorPos(640, 360); frame(5); clicks(); for (int kind : {7, 8, 0}) { out(kind); clicks(); }
-        // The Landscape Tool is gear: clicks are never too fast, held down it goes at the speed of its material, and letting go always works.
-        out(0); acts = 0; for (int i = 0; i < 4; i++) { CHECK(use(lifter)); Sleep(140); } CHECK(acts == 4);
-        acts = 0; for (int i = 0; i < 24; i++) { use(lifter, 0, true); Sleep(25); } printf("held: %d of 24\n", acts); CHECK(acts >= 1 && acts <= 3);
-        CHECK(use(lifter, 2)); Tool strange; acts = 0; for (int i = 0; i < 5; i++) CHECK(use(strange)); CHECK(acts == 5);             // what others do isn't the player's
         static Column ground; { std::vector<uint8_t> v(4096, AIR); std::fill(v.begin(), v.begin() + 90, uint8_t(STONE)); store(ground, v); }
-        { const int had = left(), stone = cellsOf("Stone"); change(0, Palette{{&ground, 20, 5, AIR}}); const int now = left(); printf("landscape tool: %d, then %d\n", had, now); CHECK(had > 1 && now == had - 1 && cellsOf("Stone") == stone + 5); }
-        // The Discovery, Copy, Build and Paint Tool do what they do without the mod: as often and as fast as the player likes, without
+        // The Discovery, Landscape, Copy, Build and Paint Tool do what they do without the mod: as often and as fast as the player likes, without
         // bricks, without wearing out, and nothing comes of what they change. The mod isn't in the way of putting things down and picking them up at all.
         {
-            auto same = [&] { std::string s = text(); const size_t p = s.find("tally alive"); if (p != s.npos) s.erase(p, s.find('\n', p) - p); return s; }; const std::string before = same(); const size_t lines = log().size(); Tool* const theirs[] = {&builder, &builder, &things, &copier}; const int kinds[] = {7, 9, 8, 10};
-            for (int k = 0; k < 4; k++) {
+            auto same = [&] { std::string s = text(); const size_t p = s.find("tally alive"); if (p != s.npos) s.erase(p, s.find('\n', p) - p); return s; }; const std::string before = same(); const size_t lines = log().size(); Tool* const theirs[] = {&lifter, &builder, &builder, &things, &copier}; const int kinds[] = {0, 7, 9, 8, 10}; CHECK(before.find("_tool") == std::string::npos);
+            for (int k = 0; k < 5; k++) {
                 out(kinds[k]); acts = 0; for (int what : {0, 1, 2}) for (int i = 0; i < 200; i++) CHECK(use(*theirs[k], what, i % 2)); CHECK(acts == 600);
                 const int y = 100 + k * 10; change(0, Palette{{&ground, y, 5, LAVA}}); CHECK(cells(ground)[size_t(y)] == LAVA); change(0, Palette{{&ground, y, 5, STONE}}, 9); CHECK(cells(ground)[size_t(y)] == STONE); change(0, Palette{{&ground, y, 5, AIR}}); CHECK(cells(ground)[size_t(y)] == AIR); change(0, Palette{{&ground, y, 5, STONE}}, UNDO); change(0, Palette{{&ground, 20, 5, AIR}}, UNDO); change(0, Palette{{&ground, 20, 5, STONE}});  // built, painted, taken away, undone
             }
             putDowns = pickUps = 0; out(8); for (int i = 0; i < 40; i++) CHECK(putDown(things) && pickUp(things)); CHECK(putDowns == 40 && pickUps == 40); room = false; CHECK(!putDown(things)); room = true; out(-1);
             for (uint32_t at_ : {0x10B8730u, 0x10B6270u, 0xC859C0u, 0xC85C10u, 0xC84DE0u}) CHECK(image[at_] != 0xE9 && image[at_] != 0xFF);  // the game's own code there is as it was
             if (same() != before || log().size() != lines) printf("before\n%s\nnow\n%s\n%s\n", before.c_str(), same().c_str(), log().substr(lines).c_str()); CHECK(same() == before && log().size() == lines && !lyingBricks());
-            // Undoing what the Landscape Tool did gives back what it cost, once.
-            out(0); const int stone = cellsOf("Stone"); change(0, Palette{{&ground, 200, 70, STONE}}); CHECK(cellsOf("Stone") == stone - 70); change(0, Palette{{&ground, 200, 70, AIR}}, UNDO); CHECK(cellsOf("Stone") == stone); change(0, Palette{{&ground, 200, 70, STONE}}, UNDO); change(0, Palette{{&ground, 200, 70, AIR}}, UNDO); CHECK(cellsOf("Stone") == stone);
+            out(-1); change(0x118FE10, Palette{{&ground, 20, 24, AIR}}); CHECK(same() != before);                                      // an explosion does count, with the same ground and the same player
         }
         CHECK(!flies(who) && !flights && flies(fake::other) && flights == 1);                                                             // the player stays on the ground, everyone else flies
         // A saved game without survival mode: every tool does what it does without the mod, as often and as fast as the player likes, and with
@@ -488,16 +485,16 @@ int main(int argc, char** argv) {
         }
         gather(0, 102); pass(.6); CHECK([&] { for (auto& g : given) if (g.second != "Double_Jump") return false; return true; }());
         // Without "keep", being defeated leaves some of what the player has behind. Another saved game has nothing to do with this one.
-        const std::string one = sm::readFile("SurvivalMode/saves/slot1.txt"); auto items = [](const std::string& t) { int n = 0; for (size_t at_ = 0; (at_ = t.find("\nitem ", at_)) != t.npos; at_++) n++; return n; }; printf("%d items\n", items(one)); CHECK(items(one) == 6);
+        const std::string one = sm::readFile("SurvivalMode/saves/slot1.txt"); auto items = [](const std::string& t) { int n = 0; for (size_t at_ = 0; (at_ = t.find("\nitem ", at_)) != t.npos; at_++) n++; return n; }; printf("%d items\n", items(one)); CHECK(items(one) == 5);
         sm::writeFile("SurvivalMode/saves/slot2.txt", "enabled 1\nversion 2\ntools 1\nkeep 0\nitem custom_helmet Sand 50 9\nitem custom_sword Sand 50 10\ncells Stone 1200\nsaved 1\n"); slot(1, 3); pass(2.5); CHECK(sm::readFile("SurvivalMode/log.txt").find("saved game 2 goes on") != std::string::npos && label("LWSM_place_009") == sm::gMaterials[size_t(sm::findMaterial("Sand"))].name + " Helmet" && !have("LWSM_place_001"));
         owned["Apple"] = {"Apple", 2}; owned["Sword"] = {"Sword", 2}; owned["ModelCannon"] = {"ModelCannon", 2}; look_(.1); CHECK(offers(w2) && offers(w1) && !offers(w3)); people["LWSM_zed"].state = 1; pass(1.3); look_(.1); CHECK(offers(w2) && !offers(w1) && !offers(w3)); people["LWSM_zed"].state = 3; pass(1.3); look_(.1); CHECK(offers(w1) && sm::readFile("SurvivalMode/saves/slot2.txt").find("had custom_helmet VariedColWood") == std::string::npos); pass(1);  // and other armor in the character editor. What an unlocked character always wears is there too, without being the player's
         lying.clear(); player.hp() = 1; player.set(0); pass(.4); printf("%zu items and %d bricks are left behind\n", lying.size(), lyingBricks()); CHECK(lying.size() == 4 && lyingBricks() > 0 && !have("Apple") && !have("Sword") && have("ModelCannon") == 2);  // the Discovery Tool never gets lost
         player.set(12); pass(1.2); const std::string two = sm::readFile("SurvivalMode/saves/slot2.txt"); CHECK(!items(two) && two.find("cells Stone 1200") == std::string::npos && !have("LWSM_place_009"));
-        slot(0, 3); pass(2.5); CHECK(have("LWSM_place_001") == 2 && label("LWSM_place_001") == "Wood Helmet" && items(sm::readFile("SurvivalMode/saves/slot1.txt")) == 6);
+        lying.clear(); slot(0, 3); pass(2.5); CHECK(have("LWSM_place_001") == 2 && label("LWSM_place_001") == "Wood Helmet" && items(sm::readFile("SurvivalMode/saves/slot1.txt")) == 5);
         // A new game: nothing is there yet, and what happens in it stays apart from the others until the game has saved it.
-        void* nobody = nullptr; memcpy(controls + 0x20, &nobody, 8); slot(-1, 3); pass(1); void* me = who; memcpy(controls + 0x20, &me, 8); pass(9); CHECK(log().find("a new game, which isn't saved yet") != std::string::npos && !have("LWSM_place_001") && items(sm::readFile("SurvivalMode/saves/slot1.txt")) == 6); slot(2, 7); pass(2.5); CHECK(log().find("the new game is saved as number 3") != std::string::npos && sm::readFile("SurvivalMode/saves/slot3.txt").find("enabled 0") != std::string::npos);
+        void* nobody = nullptr; memcpy(controls + 0x20, &nobody, 8); slot(-1, 3); pass(1); void* me = who; memcpy(controls + 0x20, &me, 8); pass(9); CHECK(log().find("a new game, which isn't saved yet") != std::string::npos && !have("LWSM_place_001") && items(sm::readFile("SurvivalMode/saves/slot1.txt")) == 5); slot(2, 7); pass(2.5); CHECK(log().find("the new game is saved as number 3") != std::string::npos && sm::readFile("SurvivalMode/saves/slot3.txt").find("enabled 0") != std::string::npos);
         // Deleted, and made anew in the same place.
-        slot(2, 4); pass(2.6); slot(0, 5); pass(2.5); CHECK(log().find("saved game 1 was deleted") != std::string::npos && log().find("saved game 1 starts over") != std::string::npos && !items(sm::readFile("SurvivalMode/saves/slot1.txt")) && items(sm::readFile("SurvivalMode/saves/slot1.old.txt")) == 6 && !have("LWSM_place_001"));
+        slot(2, 4); pass(2.6); slot(0, 5); pass(2.5); CHECK(log().find("saved game 1 was deleted") != std::string::npos && log().find("saved game 1 starts over") != std::string::npos && !items(sm::readFile("SurvivalMode/saves/slot1.txt")) && items(sm::readFile("SurvivalMode/saves/slot1.old.txt")) == 5 && !have("LWSM_place_001"));
         CHECK(heartsSet == 1 && overhead[0x240] == 4 && log().find("LWSM_zed has special hearts: 4") != std::string::npos);
         CHECK(log().find("failed") == std::string::npos); CHECK(!badCalls);
     }
@@ -513,12 +510,12 @@ int main(int argc, char** argv) {
         for (auto& b : loose) if (of<void*>(b, 0x28)) { const float *p = (float*)(b + 0x60); CHECK(p[0] > x - .01f && p[0] < x + .33f && p[2] > z - .01f && p[2] < z + .33f && p[1] > 60 * .032f && p[1] < 75 * .032f + .1f && fabsf((p[0] - x) - (p[2] - z)) < .01f); }  // each where it came out
         pass(8); CHECK(have("Stone") == stone && lyingBricks() == 5 && !jingles); stand(x + .15f, 2.2f, z + .15f); pass(16); printf("%d left, %d sounds, %d\n", lyingBricks(), jingles, have("Stone") - stone); CHECK(!lyingBricks() && jingles >= 1 && jingles <= 5 && have("Stone") == stone + 60);
         stand(x + .15f, 2.9f, z + .15f); dig(90, 7); pass(8); CHECK(asked == 2 && loadedFiles.size() == 2); pass(4); CHECK(have("Grass_Plains") == grass + 24); dig(97, 2); pass(4); CHECK(have("Grass_Plains") == grass + 36);  // what is left of a brick counts with the next
-        // Nobody picks them up: gone after a while. No room: they wait. Undone: nothing for free.
+        // Nobody picks them up: gone after a while. No room: they wait.
         stand(x + 3, 2, z); dig(40, 6); pass(4); CHECK(lyingBricks() == 2); pass(700); CHECK(!lyingBricks() && have("Stone") == stone + 60);
-        noRoom = true; takeOutTool(0); pass(1); { Palette p; for (int i = 0; i < 4; i++) p.push_back({&col[i], 30, 6, AIR, i, i}); change(0, p); } pass(4); CHECK(!lyingBricks()); noRoom = false; Sleep(600); pass(2); CHECK(lyingBricks() == 2); { Palette p; for (int i = 0; i < 4; i++) p.push_back({&col[i], 30, 6, STONE, i, i}); change(0, p, UNDO); } const int undone = have("Stone"); CHECK(undone == stone + 36);
-        takeOutTool(-1); stand(x + .15f, 1, z + .15f); pass(18); printf("%d left, %d\n", lyingBricks(), have("Stone") - stone); CHECK(!lyingBricks() && have("Stone") == stone + 60);
+        noRoom = true; pass(1); dig(30, 6); pass(4); CHECK(!lyingBricks()); noRoom = false; Sleep(600); pass(2); CHECK(lyingBricks() == 2);
+        stand(x + .15f, 1, z + .15f); pass(18); printf("%d left, %d\n", lyingBricks(), have("Stone") - stone); CHECK(!lyingBricks() && have("Stone") == stone + 84);
         // Many at once: the game's own studs keep their room, and nothing is lost.
-        stand(x + 3, 2, z); fill(); for (int y = 0; y < 90; y += 9) dig(y, 9); pass(4); const int most = lyingBricks(); printf("%d bricks lie there\n", most); CHECK(most >= 8 && most <= kRoom / 2); for (int i = 0; i < 40; i++) { stand(x + .15f, float(i % 12) * .3f, z + .15f); pass(14); } CHECK(!lyingBricks() && have("Stone") == stone + 60 + 360);
+        stand(x + 3, 2, z); fill(); for (int y = 0; y < 90; y += 9) dig(y, 9); pass(4); const int most = lyingBricks(); printf("%d bricks lie there\n", most); CHECK(most >= 8 && most <= kRoom / 2); for (int i = 0; i < 40; i++) { stand(x + .15f, float(i % 12) * .3f, z + .15f); pass(14); } CHECK(!lyingBricks() && have("Stone") == stone + 84 + 360);
         for (auto& b : loose) if (!of<void*>(b, 0x28)) { of<void*>(b, 0x28) = b; of<float>(b, 0xEC) = 9; break; }
         pass(2); CHECK(lyingBricks() == 1); removePart(loose[0], 0, 0);                    // one of the game's own is left alone
         // Defeated enemies drop things where they stood. The game hands them over.

@@ -38,9 +38,7 @@ std::vector<int> around(const float* place); bool isFree(const float* place);   
 namespace native {
 void install(bool backpack);                                        // once, before a world is loaded. Without the backpack, the game is only kept from tripping over the added items
 bool active();                                                      // the game's own backpack and chests are connected
-int tool();                                                          // sm::LANDSCAPE while the player has the Landscape Tool in hand, or else -1
-int usedTool();                                                      // the one last used: the ground changes a little later
-bool toolsActive(); bool flyingActive(); bool hasPlayer(); bool traderSells(); bool friendsTrade();
+bool flyingActive(); bool hasPlayer(); bool traderSells(); bool friendsTrade();
 struct Hit { bool on = false, players = false; const void* by = nullptr; }; Hit hit();              // whether someone is being hit right now, and by whom, if anyone. players: by the player
 int isPlayers(const void* health, sm::Spot* where = nullptr, std::string* own = nullptr, const void** body = nullptr);  // body: where the game keeps whoever it is. own: which of the player's own characters it is. where: gets the place of whoever it is. 1: that health is the player's, 0: someone else's, -1: not known. g_lock not held
 int slot(bool* saved);                                               // which of the game's saved games is being played: 0 to 3, -1: none, -2: not known in this game version, -3: something else for a moment. saved: which of the four there are

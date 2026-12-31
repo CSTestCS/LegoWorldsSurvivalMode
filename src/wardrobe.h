@@ -120,13 +120,14 @@ inline tex::Image drawIcon(const Mesh& m, const tex::Image& im, int size = 96, i
 // How the game's items work as survival gear. The numbers follow the game's own damage and price.
 inline std::vector<sm::ItemDef> gearOf(const content::Catalog& c, const content::ModelFinder& finder, std::map<std::string, content::ModelFile>* models = nullptr, int* without = nullptr) {
     std::vector<sm::ItemDef> v; std::set<std::string> ids; float most = 1; for (auto& i : c.items.all) if (i.kind == content::GameItem::WEAPON) most = std::max(most, float(i.damage));
-    // Everything else that can be held comes after that. The player doesn't get those as gear, but characters can have them in any material.
-    for (bool rest : {false, true}) for (auto& i : c.items.all) {
-        if (c.items.lasting(i) == rest || (rest && i.kind == content::GameItem::WORN)) continue;
+    // After what the game gives the player comes what it doesn't, but what can be made. Last is what the player doesn't get as gear at all,
+    // like food. Characters can have even that in any material.
+    for (int part : {0, 1, 2}) for (auto& i : c.items.all) {
+        const bool rest = part == 2; if ((c.items.lasting(i) ? 0 : c.items.makeable(i) ? 1 : 2) != part || (rest && i.kind == content::GameItem::WORN)) continue;
         content::ModelFile file; try { file = finder.item(i, c.items.folders); } catch (std::exception&) { if (without && !rest) ++*without; continue; }
-        sm::ItemDef d; d.id = "game_" + sm::safeId(i.id); while (!ids.insert(d.id).second) d.id += "x"; d.name = i.label; d.source = i.id; d.slot = sm::WEAPON; d.game = true; d.hidden = rest; d.materialTint = 1; bool tool = i.kind == content::GameItem::TOOL, thing = !i.gear();
+        sm::ItemDef d; d.id = "game_" + sm::safeId(i.id); while (!ids.insert(d.id).second) d.id += "x"; d.name = i.label; d.source = i.id; d.slot = sm::WEAPON; d.game = true; d.hidden = rest; d.workshop = part == 1; d.materialTint = 1; bool tool = i.kind == content::GameItem::TOOL, thing = !i.gear();
         const std::string n = content::upper(i.id + " " + i.object + " " + i.label); auto has = [&](std::initializer_list<const char*> l) { for (const char* k : l) if (n.find(k) != n.npos) return true; return false; };
-        bool heavy = i.flags.count("BLUNT") || i.flags.count("HAMMER") || has({"HAMMER", "AXE", "CLUB", "MACE"}), gun = i.flags.count("ACTUALGUN") || i.flags.count("MAX_AMMO") || has({"GUN", "PISTOL", "RIFLE", "BLASTER", "BOW", "CANNON", "BAZOOKA", "LAUNCHER"});
+        bool heavy = i.flags.count("BLUNT") || i.flags.count("HAMMER") || has({"HAMMER", "AXE", "CLUB", "MACE"}), gun = c.items.shoots(i) || i.flags.count("MAX_AMMO") || has({"GUN", "PISTOL", "RIFLE", "BLASTER", "BOW", "CANNON", "ZOOKA", "LAUNCHER"});
         d.power = thing ? 5 : tool ? 15 : int(30 + 120 * std::sqrt(float(i.damage) / most)) + (i.blast ? 40 : 0) + (heavy ? 15 : 0); d.durability = tool || thing ? 110 : gun ? 60 : heavy ? 100 : 80;
         if (has({"PICKAXE", "PICK_AXE", "PICK AXE", "SHOVEL", "SPADE"})) d.dig = 60; else if (has({"JACKHAMMER", "JACK_HAMMER", "PNEUMATIC", "DRILL"})) d.dig = 100;
         d.uses = !d.dig && (gun || tool || thing);

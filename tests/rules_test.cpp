@@ -32,14 +32,14 @@ struct Player : Survival {
 
 int main() {
     prices();
-    // Nobody starts with armor, a weapon or bricks. Only the tools are there, because nothing could be built without them.
-    { Survival t; t.setEnabled(true); CHECK(t.bag.size() == 1 && t.protection() == 0 && t.weaponBonus() == 0); for (int k = HEAD; k <= WEAPON; k++) CHECK(t.equipped[k] < 0); for (auto c : t.cells) CHECK(c == 0); CHECK(builtinItems().size() == 1); }
+    // Nobody starts with armor, a weapon or bricks. The building tools are the game's own and always there.
+    { Survival t; t.setEnabled(true); CHECK(t.bag.empty() && t.protection() == 0 && t.weaponBonus() == 0); for (int k = HEAD; k <= WEAPON; k++) CHECK(t.equipped[k] < 0); for (auto c : t.cells) CHECK(c == 0); }
     Player s;
     CHECK(s.onPlayerHealth(12, 10, 99) == 10);  // off: game untouched
     s.setEnabled(true);
-    CHECK(s.bag.size() == 5 && s.protection() == 6 + 10 + 7 && s.weaponBonus() == 25);
+    CHECK(s.bag.size() == 4 && s.protection() == 6 + 10 + 7 && s.weaponBonus() == 25);
     s.setEnabled(false); s.setEnabled(true);
-    CHECK(s.bag.size() == 5);  // the tools only once
+    CHECK(s.bag.size() == 4);
 
     // 100 one-point hits at 23% protection cost 77 health (fractions carry), wearing 1 durability each.
     { Player t; t.setEnabled(true); for (auto& b : t.bag) b.durability = 1000;
@@ -51,7 +51,7 @@ int main() {
     // Breaking removes the right item and keeps the others equipped.
     s.bag[0].durability = 1; s.messages.clear();
     s.onPlayerHealth(8, 7, 99);
-    CHECK(s.bag.size() == 4 && s.equipped[HEAD] == -1);
+    CHECK(s.bag.size() == 3 && s.equipped[HEAD] == -1);
     CHECK(s.bag[s.equipped[TORSO]].def == "chestplate" && s.bag[s.equipped[WEAPON]].def == "sword");
     CHECK(s.messages.size() == 1 && s.messages[0] == "Wood Helmet broke!");
 
@@ -75,7 +75,7 @@ int main() {
     { Player t; ItemDef c; c.id = "custom_hat"; c.slot = HEAD; t.defs.push_back(c); t.setEnabled(true); t.discover(M("Granite"));
       t.bag.insert(t.bag.begin(), {"custom_hat", M("Granite"), 9}); t.had(t.bag[0]); for (int& e : t.equipped) e++; t.equip(0);
       Player u; u.fromText(t.toText());
-      CHECK(u.enabled && u.toolsGiven && u.bag.size() == 5 && u.equipped[HEAD] == -1 && u.bag[u.equipped[WEAPON]].def == "sword");
+      CHECK(u.enabled && u.bag.size() == 4 && u.equipped[HEAD] == -1 && u.bag[u.equipped[WEAPON]].def == "sword");
       Player v; v.defs.push_back(c); v.fromText(t.toText()); CHECK(v.toText() == t.toText()); }
     { Player t; t.bag.clear(); t.fromText("version 2\nitem sword nonsense 5\nitem\nequipped 9 -4 x\nitem sword iron 999999\n"); CHECK(t.bag.size() == 1 && t.bag[0].durability == 120 && t.bag[0].material == M("LegoBrick_Metal_SilverMetallic")); }
 
@@ -91,37 +91,29 @@ int main() {
       int hits = 0; for (int r = 0; r < 256; r += 5) for (int g = 0; g < 256; g += 5) for (int b = 0; b < 256; b += 5) { const float c[3] = {float(r) / 255, float(g) / 255, float(b) / 255}; hits += t.find(c) >= 0; } CHECK(!hits); for (float v : {0.f, 1.f, NAN, INFINITY}) { const float c[3] = {v, v, v}; CHECK(t.find(c) < 0); }
       capes::List l; l.tagged = true; capes::Cape c; c.owner = "item:custom_vest"; c.file = "LWSM_CAPE_RED_0A"; c.same = true; c.offset[13] = -.125f; l.all = {c}; const auto r = capes::fromText(capes::toText(l)); CHECK(r.tagged && r.all.size() == 1 && r.of("item:Custom_Vest") && !r.of("item:x") && r.all[0].same && r.all[0].offset[13] == -.125f && r.all[0].file == c.file && r.all[0].layer == 10);
       CHECK(capes::fromText("cape a b\ncape item:x f 9 10 0 1 nan\ncape\n\nother 3\ncape item:x f 900 10 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1\n").all.empty()); }
-    // The Landscape Tool wears out and works at the speed of its material. The other building tools are the game's own business.
+    // All five building tools are the game's own business: they are no gear, and a saved game from when they were loses them and nothing else.
     CHECK(gamesTool("ModelCannon") && gamesTool("Multitool_Colour") && !gamesTool("Sword") && !gamesTool("Apple"));  // these never get lost
-    { Player t; std::string why; CHECK(t.hasTool(LANDSCAPE, why)); t.setEnabled(true); auto left = [&](int s) { return t.bag[size_t(t.equipped[s])].durability; }; int d0 = left(LANDSCAPE); CHECK(builtinItems().size() == 1);
-      t.wearTool(LANDSCAPE, 10, 50); t.wearTool(LANDSCAPE, 10.1, 50); CHECK(left(LANDSCAPE) == d0 - 1); t.wearTool(LANDSCAPE, 11, 50); CHECK(left(LANDSCAPE) == d0 - 2);  // not more than a few times a second
-      std::vector<int> none(gMaterials.size()), dug = none; dug[0] = 12; d0 = left(LANDSCAPE); t.terrainChanged(BY_TOOL, dug, none, -1, LANDSCAPE, 40, 999, 0); CHECK(left(LANDSCAPE) == d0 - 1); t.terrainChanged(BY_FORCE, dug, none, -1, LANDSCAPE, 50, 999, 0); t.terrainChanged(BY_TOOL, none, none, -1, LANDSCAPE, 60, 999, 0); CHECK(left(LANDSCAPE) == d0 - 1);
-      CHECK(t.toolDelay(LANDSCAPE) > .59 && t.toolDelay(LANDSCAPE) < .61); t.bag[size_t(t.equipped[LANDSCAPE])].durability = 1; t.wearTool(LANDSCAPE, 90, 50); CHECK(t.equipped[LANDSCAPE] < 0 && !t.hasTool(LANDSCAPE, why) && why == "You need a Landscape tool (F8, Workshop)");
-      // A saved game from when the other tools were gear: they are gone, and everything else is where it was.
-      Player v; v.fromText("enabled 1\nversion 2\nitem sword Stone 40\nitem build_tool Stone 60\nitem landscape_tool Stone 50\nitem discovery_tool Stone 60\ntools 1\ncarried 3\ndiscover 0\nequipped -1 -1 -1 0 1 -1 2 3 -1\n"); CHECK(v.bag.size() == 2 && v.equipped[WEAPON] == 0 && v.equipped[LANDSCAPE] == 1 && v.bag[1].def == "landscape_tool" && v.toText().find("carried") == std::string::npos); { Player w; w.fromText(v.toText()); CHECK(w.equipped[LANDSCAPE] == 1 && w.bag.size() == 2); }
-      CHECK(itemFromText("x", "name=Old\nslot=discover\n").slot == LANDSCAPE); }
-    // The ground changing: every cell taken out is kept, every cell put in is paid for, and the first of a material unlocks gear made from it.
-    { Player t; const size_t n = gMaterials.size(), ice = size_t(M("Ice")), stone = size_t(M("Stone")); std::vector<int> none(n), dug(n), laid(n); double now = 1; dug[ice] = 30;
-      auto change = [&](Cause c, const std::vector<int>& in, const std::vector<int>& out, int refused = -1, int roll = 999, int pick = 0) { t.terrainChanged(c, in, out, refused, -1, now += 5, roll, pick); };
-      change(BY_FORCE, dug, none); CHECK(t.cells[ice] == 0); t.setEnabled(true); t.messages.clear(); size_t had = t.bag.size(); int sword = t.bag[size_t(t.equipped[WEAPON])].durability;
+    { Player v; v.fromText("enabled 1\nversion 2\nitem landscape_tool Stone 50\nitem sword Stone 40\nitem build_tool Stone 60\nitem discovery_tool Stone 60\nitem helmet Stone 30\ntools 1\ncarried 3\ndiscover 0\nequipped 4 -1 -1 1 0 -1 2 3 -1\n"); CHECK(v.bag.size() == 2 && v.bag[0].def == "sword" && v.equipped[WEAPON] == 0 && v.equipped[HEAD] == 1 && v.toText().find("carried") == std::string::npos && v.toText().find("_tool") == std::string::npos && v.toText().find("\ntools") == std::string::npos); { Player w; w.fromText(v.toText()); CHECK(w.equipped[WEAPON] == 0 && w.equipped[HEAD] == 1 && w.bag.size() == 2); }
+      Survival t; t.setEnabled(true); CHECK(t.bag.empty()); t.setEnabled(false); t.setEnabled(true); CHECK(t.bag.empty() && SLOT_COUNT == 4); }
+    // The ground changing: every cell taken out is kept, and the first of a material unlocks gear made from it.
+    { Player t; const size_t n = gMaterials.size(), ice = size_t(M("Ice")), stone = size_t(M("Stone")); std::vector<int> dug(n); double now = 1; dug[ice] = 30;
+      auto change = [&](Cause c, int roll = 999, int pick = 0) { t.terrainChanged(c, dug, now += 5, roll, pick); };
+      change(BY_FORCE); CHECK(t.cells[ice] == 0); t.setEnabled(true); t.messages.clear(); size_t had = t.bag.size(); int sword = t.bag[size_t(t.equipped[WEAPON])].durability;
       t.cells[ice] = 1200; CHECK(!t.craft(*t.def("sword"), int(ice))); t.cells[ice] = 0;
-      change(BY_FORCE, dug, none); CHECK(t.cells[ice] == 30 && t.bricks(int(ice)) == 2 && t.known[ice] && t.lastDug == int(ice) && t.messages.size() == 1 && t.messages[0].find("New material: Ice") == 0); CHECK(t.bag[size_t(t.equipped[WEAPON])].durability == sword);
-      change(BY_HAND, dug, none); CHECK(t.cells[ice] == 60 && t.bag[size_t(t.equipped[WEAPON])].durability == sword - 1); t.terrainChanged(BY_HAND, dug, none, -1, -1, now + .1, 999, 0); CHECK(t.bag[size_t(t.equipped[WEAPON])].durability == sword - 1);  // a pneumatic hammer doesn't eat a weapon in seconds
-      int64_t s0 = t.cells[stone] = 4800; laid[stone] = 500; change(BY_TOOL, none, laid); CHECK(t.cells[stone] == s0 - 500 && t.lastLaid == int(stone)); laid[stone] = 999999; change(BY_TOOL, none, laid); CHECK(t.cells[stone] == 0); laid[stone] = 0;
-      t.messages.clear(); change(BY_TOOL, none, none, int(ice)); t.terrainChanged(BY_TOOL, none, none, int(ice), -1, now + .1, 999, 0); CHECK(t.messages.size() == 1 && t.messages[0] == "Out of Ice bricks" && t.lastLaid == int(ice));
-      laid[ice] = 30; change(BY_UNDO, none, laid); CHECK(t.cells[ice] == 60); laid[ice] = 0;  // 90 less the 30 that went back
-      dug[ice] = 12000; change(BY_FORCE, dug, none, -1, 19, 3); CHECK(t.bag.size() == had + 1 && t.bag.back().material == int(ice)); dug[ice] = 12; change(BY_FORCE, dug, none, -1, 1, 3); CHECK(t.bag.size() == had + 1);  // a blast may turn up gear, one brick doesn't
+      change(BY_FORCE); CHECK(t.cells[ice] == 30 && t.bricks(int(ice)) == 2 && t.known[ice] && t.lastDug == int(ice) && t.messages.size() == 1 && t.messages[0].find("New material: Ice") == 0); CHECK(t.bag[size_t(t.equipped[WEAPON])].durability == sword);
+      change(BY_HAND); CHECK(t.cells[ice] == 60 && t.bag[size_t(t.equipped[WEAPON])].durability == sword - 1); t.terrainChanged(BY_HAND, dug, now + .1, 999, 0); CHECK(t.bag[size_t(t.equipped[WEAPON])].durability == sword - 1);  // a pneumatic hammer doesn't eat a weapon in seconds
+      dug[ice] = 12000; change(BY_FORCE, 19, 3); CHECK(t.bag.size() == had + 1 && t.bag.back().material == int(ice)); dug[ice] = 12; change(BY_FORCE, 1, 3); CHECK(t.bag.size() == had + 1);  // a blast may turn up gear, one brick doesn't
       t.cells[ice] = 350 * 12; CHECK(t.craft(*t.def("sword"), int(ice)) && t.cells[ice] == 0 && t.label(t.bag.back()) == "Ice Sword" && !t.craft(*t.def("sword"), int(ice)));
-      dug[ice] = 2000000000; change(BY_FORCE, dug, none, -1, 999); CHECK(t.bricks(int(ice)) == Survival::kMaxBricks);
+      dug[ice] = 2000000000; change(BY_FORCE); CHECK(t.bricks(int(ice)) == Survival::kMaxBricks);
       had = t.bag.size(); t.studsFound(10, 0, 0); t.studsFound(90000, 0, 0); CHECK(t.bag.size() == had); t.studsFound(10000, 50, 3); CHECK(t.bag.size() == had + 1 && t.bag.back().material == int(ice)); t.enemyDefeated(50, 0); CHECK(t.bag.size() == had + 1); t.enemyDefeated(5, 0); CHECK(t.bag.size() == had + 2 && t.bag.back().durability >= 1);
-      Survival u; u.setEnabled(true); u.enemyDefeated(5, 7000); CHECK(u.bag.size() == 1); u.gain(int(stone), 1); u.enemyDefeated(5, 7000); CHECK(u.bag.size() == 2 && u.known[size_t(u.bag.back().material)]); }
+      Survival u; u.setEnabled(true); u.enemyDefeated(5, 7000); u.defs = t.defs; CHECK(u.bag.empty()); u.gain(int(stone), 1); u.enemyDefeated(5, 7000); CHECK(u.bag.size() == 1 && u.known[size_t(u.bag.back().material)]); }
     // Lava swords hit twice as hard now and then; sand digs up extra bricks.
-    { Player t; t.setEnabled(true); t.add(*t.def("sword"), M("Lava")); t.equip(int(t.bag.size()) - 1); CHECK(t.onEnemyHealth(30, 28, 99) == 27 && t.onEnemyHealth(30, 28, 0) <= 23); t.add(*t.def("landscape_tool"), M("Sand")); t.equip(int(t.bag.size()) - 1); std::vector<int> none(gMaterials.size()), dug = none; dug[size_t(M("Mud"))] = 100; t.terrainChanged(BY_TOOL, dug, none, -1, LANDSCAPE, 1, 999, 0); CHECK(t.cells[size_t(M("Mud"))] == 115); t.terrainChanged(BY_FORCE, dug, none, -1, LANDSCAPE, 1, 999, 0); CHECK(t.cells[size_t(M("Mud"))] == 215); }
+    { Player t; t.setEnabled(true); t.add(*t.def("sword"), M("Lava")); t.equip(int(t.bag.size()) - 1); CHECK(t.onEnemyHealth(30, 28, 99) == 27 && t.onEnemyHealth(30, 28, 0) <= 23); t.add(*t.def("sword"), M("Sand")); t.equip(int(t.bag.size()) - 1); std::vector<int> dug(gMaterials.size()); dug[size_t(M("Mud"))] = 100; t.terrainChanged(BY_HAND, dug, 1, 999, 0); CHECK(t.cells[size_t(M("Mud"))] == 115); }
     // Every one of the game's materials makes sensible gear, and names are unique.
-    { std::vector<std::string> names; for (int m = 0; m < materialCount(); m++) { const Material& x = gMaterials[size_t(m)]; names.push_back(x.name); CHECK(findMaterial(x.id) == m && x.power > 0 && x.durability > 0 && !effectText(x).empty()); for (auto& d : builtinItems()) { Stats k = statsFor(d, m); CHECK(k.durability > 0 && (d.slot >= WEAPON || k.power <= 40)); } }
+    { std::vector<std::string> names; for (int m = 0; m < materialCount(); m++) { const Material& x = gMaterials[size_t(m)]; names.push_back(x.name); CHECK(findMaterial(x.id) == m && x.power > 0 && x.durability > 0 && !effectText(x).empty()); for (auto& d : Player().defs) { Stats k = statsFor(d, m); CHECK(k.durability > 0 && (d.slot >= WEAPON || k.power <= 40)); } }
       std::sort(names.begin(), names.end()); for (size_t i = 1; i < names.size(); i++) if (names[i] == names[i - 1]) printf("  twice: %s\n", names[i].c_str()); CHECK(std::adjacent_find(names.begin(), names.end()) == names.end() && names.size() == 160); }
     // Saves from before gear was real: the wooden set and the free bricks the mod handed out go, what the player got themselves stays.
-    { Survival t; t.defs.push_back(gear("sword", "Sword", WEAPON, 50, 80, 700)); t.defs.push_back(gear("hammer", "Hammer", WEAPON, 90, 45, 900)); t.fromText("enabled 1\nstarter 1\nbrick VariedColWood 400\nitem helmet wood 30\nitem chestplate wood 40\nitem leggings wood 35\nitem sword wood 40\nitem hammer Lava 20\nequipped 0 1 2 3\n"); for (auto& o : t.bag) CHECK(o.def == "hammer"); CHECK(t.bag.size() == 1 && t.equipped[HEAD] < 0 && t.equipped[WEAPON] < 0); t.setEnabled(true); CHECK(t.bag.size() == 2); Survival u; u.defs = t.defs; u.fromText(t.toText()); CHECK(u.toText() == t.toText() && u.bag.size() == 2); }
+    { Survival t; t.defs.push_back(gear("sword", "Sword", WEAPON, 50, 80, 700)); t.defs.push_back(gear("hammer", "Hammer", WEAPON, 90, 45, 900)); t.fromText("enabled 1\nstarter 1\nbrick VariedColWood 400\nitem helmet wood 30\nitem chestplate wood 40\nitem leggings wood 35\nitem sword wood 40\nitem hammer Lava 20\nequipped 0 1 2 3\n"); for (auto& o : t.bag) CHECK(o.def == "hammer"); CHECK(t.bag.size() == 1 && t.equipped[HEAD] < 0 && t.equipped[WEAPON] < 0); t.setEnabled(true); CHECK(t.bag.size() == 1); Survival u; u.defs = t.defs; u.fromText(t.toText()); CHECK(u.toText() == t.toText() && u.bag.size() == 1); }
     // Real items: every place in the backpack can be anything, any number of times.
     auto places = [](int n, std::initializer_list<const char*> ids) { std::string o; for (int i = 1; i <= n; i++) o += "slot " + std::to_string(i) + " P" + std::to_string(i) + "\n"; int m = 1000; for (const char* d : ids) { o += std::string("like ") + d + " GAME_" + d + "\n"; m++; const std::string n = std::to_string(m); o += "model " + n + " M" + n + " " + d + "\nbytes " + n + " id 4 90\nbytes " + n + " texture 8\nbytes " + n + " mark 30\n"; } return o; };
     { Player t; t.setEnabled(true); Standins in = standinsFromText(places(10, {"helmet", "chestplate", "leggings", "sword"}) + "look 40 Lava sword 2\npattern LWSM_like_001\nslot 0 x\nslot 99999 x\nslot\nmodel 7\nlook 41 Nothing sword 2\nlook 42 Lava sword 9\njunk\n");
@@ -143,8 +135,8 @@ int main() {
       { Player v; v.setEnabled(true); v.places(in); v.giveStands(); int n = v.bag[3].stand; v.remove(3); v.gain(lava, 1200000); CHECK(v.craft(*v.def("sword"), lava) && v.bag.back().stand != n && v.bag.back().stand == 5); } }  // the place that was just left is the last to be used again
     // Chests: every kind and many materials, and it is the player's once it is picked up.
     { Survival t; t.defs.push_back(gear("cap", "Cap", HEAD, 10, 50, 300)); t.defs.push_back(gear("axe", "Axe", WEAPON, 40, 50, 300)); t.defs.push_back(gear("secret", "Secret", WEAPON, 40, 50, 300)); t.places(standinsFromText(places(60, {"cap", "axe", "secret"}))); applyOwners("secret LWSM_kai LWSM_jay\nnothing LWSM_kai\n", t.defs); t.locksKnown = true; auto kind = [&](int n) { for (auto& o : t.waiting) if (o.stand == n) return o.def; return std::string(); };
-      CHECK(t.chestLoot(3, 500) < 0); t.setEnabled(true); std::set<std::string> got; std::set<int> made; for (int i = 0; i < 3000; i++) { int n = t.chestLoot(i * 37 % 10000, i * 7 % 1000); CHECK(n > 0 && n <= 60); got.insert(kind(n)); made.insert(t.waiting.back().material); } CHECK(got == std::set<std::string>({"cap", "axe"}) && made.size() > 60 && t.waiting.size() == 40 && t.bag.size() == 1);
-      int n = t.waiting.back().stand; const std::string what = t.waiting.back().def; t.pickedUp(n); t.pickedUp(n); t.pickedUp(777); CHECK(t.bag.size() == 2 && t.bag.back().stand == n && t.bag.back().def == what && t.waiting.size() == 39); CHECK(std::any_of(t.messages.begin(), t.messages.end(), [](const std::string& m) { return m.find("You found a ") == 0; }));
+      CHECK(t.chestLoot(3, 500) < 0); t.setEnabled(true); std::set<std::string> got; std::set<int> made; for (int i = 0; i < 3000; i++) { int n = t.chestLoot(i * 37 % 10000, i * 7 % 1000); CHECK(n > 0 && n <= 60); got.insert(kind(n)); made.insert(t.waiting.back().material); } CHECK(got == std::set<std::string>({"cap", "axe"}) && made.size() > 60 && t.waiting.size() == 40 && t.bag.empty());
+      int n = t.waiting.back().stand; const std::string what = t.waiting.back().def; t.pickedUp(n); t.pickedUp(n); t.pickedUp(777); CHECK(t.bag.size() == 1 && t.bag.back().stand == n && t.bag.back().def == what && t.waiting.size() == 39); CHECK(std::any_of(t.messages.begin(), t.messages.end(), [](const std::string& m) { return m.find("You found a ") == 0; }));
       CHECK(t.locked(*t.def("secret")) && !t.offered(*t.def("secret")) && !t.locked(*t.def("axe"))); t.gain(0, 1200000); CHECK(!t.craft(*t.def("secret"), 0)); t.unlocked.insert("LWSM_jay"); CHECK(t.offered(*t.def("secret")) && t.craft(*t.def("secret"), 0)); bool secret = false; t.remove(int(t.bag.size()) - 1); for (int i = 0; i < 300; i++) secret = secret || kind(t.chestLoot(i * 37 % 10000, 1)) == "secret"; CHECK(secret);
       // A full backpack doesn't stop chests: something that isn't in use makes room.
       t.waiting.clear(); t.gain(0, 1200000000); while (t.bag.size() < 300) t.add(*t.def("axe"), 0); t.held(t.bag[10].stand); n = t.chestLoot(37, 500); CHECK(n > 0 && t.waiting.size() == 1 && t.bag[10].stand > 0 && t.bag.size() == 300); t.pickedUp(n); CHECK(t.bag.size() == 301 && t.bag.back().stand == n); }
@@ -159,22 +151,20 @@ int main() {
       CHECK(gMaterials.size() == before.size() + 1 && gMaterials.back().look == ROCK && gBiomes.size() == 2); std::string out = materialsToText(gMaterials, gBiomes); auto copy = before; std::vector<std::string> bio; applyMaterials(out, copy, bio); CHECK(materialsToText(copy, bio) == out);
       gMaterials = before; gBiomes.clear(); }
     {   // Bricks that drop: nothing is the player's before it is picked up, and nothing gets lost or made up on the way.
-        Survival t; t.setEnabled(true); t.bricksDrop = true; const std::vector<int> none(gMaterials.size()); double now = 100; int64_t dug = 0, there = 0; unsigned r = 7;
-        auto change = [&](Cause c, int in, int out, const std::vector<Spot>& spots = {}) { auto a = none, b = none; a[1] = in; b[1] = out; t.terrainChanged(c, a, b, -1, -1, now += 5, 999, 0, spots); };
+        Survival t; t.setEnabled(true); t.bricksDrop = true; double now = 100; int64_t dug = 0, there = 0; unsigned r = 7;
+        auto change = [&](Cause c, int in, const std::vector<Spot>& spots = {}) { std::vector<int> a(gMaterials.size()); a[1] = in; t.terrainChanged(c, a, now += 5, 999, 0, spots); };
         Spot here; here.material = 1; here.at[0] = 5; here.known = true; Spot other = here; other.material = 2; other.at[0] = 9;
-        for (int i = 0; i < 400; i++) { r = r * 1103515245 + 12345; const int n = int(r >> 16) % (i % 50 ? 40 : 60000); change(i % 2 ? BY_FORCE : BY_HAND, n, 0, {other, here}); dug += n; CHECK(t.cells[1] == 0 && t.loose.size() <= Survival::kMostLoose); }
+        for (int i = 0; i < 400; i++) { r = r * 1103515245 + 12345; const int n = int(r >> 16) % (i % 50 ? 40 : 60000); change(i % 2 ? BY_FORCE : BY_HAND, n, {other, here}); dug += n; CHECK(t.cells[1] == 0 && t.loose.size() <= Survival::kMostLoose); }
         for (auto& l : t.loose) { there += l.cells; CHECK(l.material == 1 && l.cells > 0 && l.cells % Survival::kBrick == 0 && l.from.known && l.from.at[0] == 5); }
         CHECK(there + t.crumbs[1] == dug && t.crumbs[1] < Survival::kBrick);
         for (auto& l : t.loose) t.collected(l.material, l.cells);
         t.loose.clear(); CHECK(t.cells[1] == there && t.lastDug == 1 && t.known[1]);
-        // Undoing a dig before its bricks were picked up can't be used to get them twice.
-        const int64_t had = t.cells[1]; t.cells[1] = 0; t.crumbs[1] = 0; change(BY_HAND, 120, 0); change(BY_UNDO, 0, 120); CHECK(t.cells[1] == 0); for (auto& l : t.loose) t.collected(1, l.cells);
-        CHECK(t.cells[1] == 0); t.collected(1, 24); CHECK(t.cells[1] == 24 && had > 0);
+        t.collected(1, 24); CHECK(t.cells[1] == there + 24);
     }
     {   // Loot rates: the player's choice, kept in the save, back to normal in a new one.
-        Survival t; t.setEnabled(true); t.gain(1, 12); auto found = [&](int roll) { const size_t n = t.bag.size(); t.enemyDefeated(roll, 0); return t.bag.size() > n; }; CHECK(found(11) && !found(12)); t.rates[RATE_ENEMIES] = 100; CHECK(found(99)); t.rates[RATE_ENEMIES] = 0; CHECK(!found(0));
-        const std::vector<int> none(gMaterials.size()); auto dig = [&](Cause c, int n) { auto a = none; a[1] = n; const int64_t had = t.cells[1]; t.terrainChanged(c, a, none, -1, -1, 1, 999, 0); return t.cells[1] - had; };
-        CHECK(dig(BY_FORCE, 120) == 120); t.rates[RATE_BRICKS] = 250; CHECK(dig(BY_FORCE, 120) == 300 && dig(BY_UNDO, 120) == 120); t.rates[RATE_BRICKS] = 0; CHECK(dig(BY_FORCE, 120) == 0);
+        Survival t; t.defs.push_back(gear("cap", "Cap", HEAD, 10, 50, 300)); t.setEnabled(true); t.gain(1, 12); auto found = [&](int roll) { const size_t n = t.bag.size(); t.enemyDefeated(roll, 0); return t.bag.size() > n; }; CHECK(found(11) && !found(12)); t.rates[RATE_ENEMIES] = 100; CHECK(found(99)); t.rates[RATE_ENEMIES] = 0; CHECK(!found(0));
+        auto dig = [&](Cause c, int n) { std::vector<int> a(gMaterials.size()); a[1] = n; const int64_t had = t.cells[1]; t.terrainChanged(c, a, 1, 999, 0); return t.cells[1] - had; };
+        CHECK(dig(BY_FORCE, 120) == 120); t.rates[RATE_BRICKS] = 250; CHECK(dig(BY_FORCE, 120) == 300); t.rates[RATE_BRICKS] = 0; CHECK(dig(BY_FORCE, 120) == 0);
         CHECK(t.onStuds(1000, 1100) == 1100); t.rates[RATE_WORTH] = 300; CHECK(t.onStuds(1000, 1100) == 1300); t.rates[RATE_WORTH] = 0; CHECK(t.onStuds(1000, 1100) == 1000);
         t.rates[RATE_TRADER] = 5; Survival u; u.fromText(t.toText()); for (int i = 0; i < RATE_COUNT; i++) CHECK(u.rates[i] == t.rates[i]); u.fromText("rate enemies 900\nrate nothing 4\nrate bricks -3\nrate trader\n"); CHECK(u.rates[RATE_ENEMIES] == 100 && u.rates[RATE_BRICKS] == 0 && u.rates[RATE_TRADER] == kRates[RATE_TRADER].usual && u.rates[RATE_STUDS] == kRates[RATE_STUDS].usual);
     }
@@ -186,43 +176,45 @@ int main() {
     }
     {   // Throwing things away: they leave the player, lie in the world, and are only the player's again when picked up.
         Survival t; for (auto& d : {gear("helmet", "Helmet", HEAD, 12, 60, 400), gear("sword", "Sword", WEAPON, 25, 60, 400)}) t.defs.push_back(d);
-        t.places(standinsFromText(places(8, {"helmet", "sword", "landscape_tool"}))); t.setEnabled(true); t.add(*t.def("helmet"), 1); t.equip(1); t.add(*t.def("sword"), 2); t.held(t.bag[2].stand);
+        t.places(standinsFromText(places(8, {"helmet", "sword"}))); t.setEnabled(true); t.add(*t.def("helmet"), 3); t.add(*t.def("helmet"), 1); t.equip(1); t.add(*t.def("sword"), 2); t.held(t.bag[2].stand);
         CHECK(!t.drop(1) && t.bag.size() == 3); t.gearDrops = t.bricksDrop = true; CHECK(!t.drop(-1) && !t.drop(99) && t.drop(1)); CHECK(t.bag.size() == 2 && t.equipped[HEAD] < 0 && t.bag[size_t(t.equipped[WEAPON])].def == "sword" && t.waiting.size() == 1 && t.dropped.size() == 1 && t.dropped[0].away && t.dropped[0].own && t.dropped[0].stand == t.waiting[0].stand);
         { std::set<int> all; for (auto* l : {&t.bag, &t.waiting}) for (auto& o : *l) if (o.stand >= 0) CHECK(all.insert(o.stand).second); }
         t.pickedUp(t.waiting[0].stand); CHECK(t.bag.size() == 3 && t.bag.back().def == "helmet" && t.bag.back().material == 1);
-        CHECK(t.fits(*t.def("helmet")) && !t.fits(*t.def("landscape_tool")) && t.droppable(*t.def("landscape_tool")));
-        CHECK(t.drop(0) && t.equipped[LANDSCAPE] < 0 && t.waiting.back().def == "landscape_tool" && t.waiting.back().stand > 0); t.pickedUp(t.waiting.back().stand); CHECK(t.bag.back().def == "landscape_tool" && t.bag.back().stand < 0);
         // The place of something thrown away isn't given to the next thing that wants one.
         while (t.bag.size() < 40) t.add(*t.def("sword"), 3); for (int i = 0; i < 30; i++) { CHECK(t.drop(int(t.bag.size()) - 1)); std::set<int> all; for (auto* l : {&t.bag, &t.waiting}) for (auto& o : *l) if (o.stand >= 0) CHECK(all.insert(o.stand).second); if (i % 3 == 0) t.pickedUp(t.waiting.back().stand); }
         t.gain(1, 100 * 12); CHECK(!t.dropBricks(2, 5) && t.dropBricks(1, 10) && t.bricks(1) == 90 && t.loose.size() == 4); int64_t lying = 0; for (auto& l : t.loose) { lying += l.cells; CHECK(l.away && l.material == 1); } CHECK(lying == 120); CHECK(t.dropBricks(1, 5000) && t.bricks(1) == 0);
     }
     {   // Being defeated: nothing happens with "keep", and ten things are left behind without it.
-        auto fresh = [&] { Survival t; for (auto& d : {gear("helmet", "Helmet", HEAD, 12, 60, 400), gear("bound", "Bound", TORSO, 12, 60, 400), gear("sword", "Sword", WEAPON, 25, 60, 400)}) t.defs.push_back(d); t.defs[2].perks[KEPT] = 1; t.places(standinsFromText(places(60, {"helmet", "bound", "sword"}))); t.setEnabled(true); t.gearDrops = t.bricksDrop = true; for (int i = 0; i < 20; i++) t.add(*t.def("sword"), i); t.add(*t.def("bound"), 1); t.equip(21); t.gain(1, 1000 * 12); t.gain(2, 5 * 12); return t; };
-        Spot here; here.known = true; here.at[0] = 3; { Survival t = fresh(); CHECK(t.keep); CHECK(t.onPlayerHealth(4, -40, 99, false, here, 7) == -40 && t.bag.size() == 22 && t.dropped.empty()); }
+        auto fresh = [&] { Survival t; for (auto& d : {gear("helmet", "Helmet", HEAD, 12, 60, 400), gear("bound", "Bound", TORSO, 12, 60, 400), gear("sword", "Sword", WEAPON, 25, 60, 400)}) t.defs.push_back(d); t.defs[1].perks[KEPT] = 1; t.places(standinsFromText(places(60, {"helmet", "bound", "sword"}))); t.setEnabled(true); t.gearDrops = t.bricksDrop = true; for (int i = 0; i < 20; i++) t.add(*t.def("sword"), i); t.add(*t.def("bound"), 1); t.equip(20); t.gain(1, 1000 * 12); t.gain(2, 5 * 12); return t; };
+        Spot here; here.known = true; here.at[0] = 3; { Survival t = fresh(); CHECK(t.keep); CHECK(t.onPlayerHealth(4, -40, 99, false, here, 7) == -40 && t.bag.size() == 21 && t.dropped.empty()); }
         std::set<size_t> many; int bricks = 0; for (unsigned luck = 1; luck < 60; luck++) {
-            Survival t = fresh(); t.keep = false; t.tally["alive"] = 500; CHECK(t.onPlayerHealth(2, -5, 99, false, here, luck) <= 0); const size_t gone = 22 - t.bag.size(); std::set<int> kinds; for (auto& l : t.loose) { kinds.insert(l.material); CHECK(l.from.known && l.from.at[0] == 3 && !l.away); }
+            Survival t = fresh(); t.keep = false; t.tally["alive"] = 500; CHECK(t.onPlayerHealth(2, -5, 99, false, here, luck) <= 0); const size_t gone = 21 - t.bag.size(); std::set<int> kinds; for (auto& l : t.loose) { kinds.insert(l.material); CHECK(l.from.known && l.from.at[0] == 3 && !l.away); }
             CHECK(gone + kinds.size() == 10 && t.dropped.size() == gone && t.waiting.size() == gone && t.equipped[TORSO] >= 0 && t.bag[size_t(t.equipped[TORSO])].def == "bound"); many.insert(gone); bricks += t.bricks(1) == 1000 - 64; CHECK(t.tally["alive"] == 0);
             const size_t left = t.bag.size(); t.onPlayerHealth(8, 0, 99, false, here, luck); CHECK(t.bag.size() == left);  // the game says it twice
         }
-        CHECK(many.size() > 1 && bricks > 5 && bricks < 55); { Survival t = fresh(); t.keep = false; t.bag.resize(1); t.cells.assign(t.cells.size(), 0); for (int& e : t.equipped) e = -1; t.defeated(here, 5); CHECK(t.bag.size() == 1); }  // the tool has no model here, so it stays
+        CHECK(many.size() > 1 && bricks > 5 && bricks < 55); { Survival t = fresh(); t.keep = false; t.bag.resize(1); t.cells.assign(t.cells.size(), 0); for (int& e : t.equipped) e = -1; t.defeated(here, 5); CHECK(t.bag.empty()); }
         {   // What the game itself put into the backpack counts as well, one thing each, and can be thrown away.
             Survival t = fresh(); t.keep = false; t.bag.clear(); t.cells.assign(t.cells.size(), 0); for (int& e : t.equipped) e = -1; t.meals.clear(); for (int i = 0; i < 30; i++) t.pack.push_back({"Thing" + std::to_string(i), "Thing"}); t.larder = {{"Thing3", "Thing"}}; t.gearDrops = true;
             CHECK(t.dropOther("Thing3", here) && !t.dropOther("Thing3") && t.larder.empty() && t.pack.size() == 29 && t.meals.size() == 1 && t.meals[0].theirs && t.meals[0].away); t.meals.clear(); t.defeated(here, 5);
             std::set<std::string> gone; for (auto& m : t.meals) { gone.insert(m.type); CHECK(m.theirs && !m.away && m.from.known); } CHECK(gone.size() == 10 && t.pack.size() == 19); for (auto& p : t.pack) CHECK(!gone.count(p.first)); }
-        { Survival t = fresh(); t.keep = false; t.gameSaved = true; Survival u; u.defs = t.defs; u.places(standinsFromText(places(60, {"helmet", "bound", "sword"}))); u.fromText(t.toText()); CHECK(!u.keep && u.gameSaved && u.acquired == t.acquired && u.acquired.size() == 22); u.fromText(""); CHECK(u.keep && !u.enabled && !u.toolsGiven && u.acquired.empty() && u.bag.empty()); }
-        { Survival t = fresh(); t.rates[RATE_ENEMIES] = 5; t.startOver(); CHECK(t.enabled && t.bag.size() == 1 && t.acquired.size() == 1 && t.bricks(1) == 0 && !t.known[1] && t.rates[RATE_ENEMIES] == 5); }
+        { Survival t = fresh(); t.keep = false; t.gameSaved = true; Survival u; u.defs = t.defs; u.places(standinsFromText(places(60, {"helmet", "bound", "sword"}))); u.fromText(t.toText()); CHECK(!u.keep && u.gameSaved && u.acquired == t.acquired && u.acquired.size() == 21); u.fromText(""); CHECK(u.keep && !u.enabled && u.acquired.empty() && u.bag.empty()); }
+        { Survival t = fresh(); t.rates[RATE_ENEMIES] = 5; t.startOver(); CHECK(t.enabled && t.bag.empty() && t.acquired.empty() && t.bricks(1) == 0 && !t.known[1] && t.rates[RATE_ENEMIES] == 5); }
     }
     {   // What armor does.
         ItemDef d = itemFromText("custom_cap", "slot=head\nability=swift 40\nability=lava\nability=regrow 0\nability=nonsense 3\nability=guard 9999\n"); CHECK(d.perks.size() == 4 && d.perks[SWIFT] == 40 && d.perks[REGROW] == 12 && d.perks[GUARD] == 75 && itemFromText("x", itemToText(d)).perks == d.perks); CHECK(itemFromText("x", "slot=weapon\nability=swift 40\n").perks.empty() && perkText(SWIFT, 40) == "Moves 40% faster" && perkText(LAVA, 1) == "Lava does no damage"); std::set<std::string> ids; for (auto& p : kPerks) CHECK(ids.insert(p.id).second && (p.most == 0 || (p.least <= p.usual && p.usual <= p.most)));
         Survival t; auto make = [&](const char* id, int slot, Perks p) { ItemDef x = gear(id, id, slot, 0, 1000, 400); x.perks = p; t.defs.push_back(x); }; make("a", HEAD, {{SWIFT, 20}, {REGROW, 10}, {SELF_REPAIR, 5}}); make("b", TORSO, {{SWIFT, 30}, {REGROW, 4}, {LAVA, 1}, {HARVEST, 100}, {FORTUNE, 50}}); make("c", LEGS, {{MIGHT, 50}, {SECOND_WIND, 60}, {FEAST, 100}, {LUCK, 300}, {REVIVE, 100}});
-        t.setEnabled(true); for (const char* id : {"a", "b", "c"}) { t.add(*t.def(id), 1); t.equip(int(t.bag.size()) - 1); } CHECK(t.perk(SWIFT) == 50 && t.perk(REGROW) == 4 && t.perk(WATER) == 0 && t.weaponBonus() == 0); t.unequip(TORSO); CHECK(t.perk(SWIFT) == 20 && t.perk(REGROW) == 10); t.equip(2);
+        t.setEnabled(true); for (const char* id : {"a", "b", "c"}) { t.add(*t.def(id), 1); t.equip(int(t.bag.size()) - 1); } CHECK(t.perk(SWIFT) == 50 && t.perk(REGROW) == 4 && t.perk(WATER) == 0 && t.weaponBonus() == 0); t.unequip(TORSO); CHECK(t.perk(SWIFT) == 20 && t.perk(REGROW) == 10); t.equip(1);
         CHECK(t.onPlayerHealth(6, 4, 99, true) == 6 && t.onPlayerHealth(6, 4, 99, false) == 4); CHECK(t.onPlayerHealth(2, 0, 99) == 1 && t.onPlayerHealth(1, 0, 99) == 0); for (int i = 0; i < 60; i++) t.tickSecond(); CHECK(t.healing >= 14 && t.onPlayerHealth(2, 0, 99) == 1);
-        t.bag[1].durability = 10; for (int i = 0; i < 50; i++) t.tickSecond(); CHECK(t.bag[1].durability >= 20); CHECK(t.odds(RATE_ENEMIES) == 48); t.healing = 0; t.enemyDefeated(99, 0); CHECK(t.healing == 1); CHECK(t.onStuds(1000, 1100) >= 1150);
+        t.bag[0].durability = 10; for (int i = 0; i < 50; i++) t.tickSecond(); CHECK(t.bag[0].durability >= 20); CHECK(t.odds(RATE_ENEMIES) == 48); t.healing = 0; t.enemyDefeated(99, 0); CHECK(t.healing == 1); CHECK(t.onStuds(1000, 1100) >= 1150);
         t.enabled = false; CHECK(t.perk(SWIFT) == 0);
     }
+    {   // What the game never gives the player: it can be made, but doesn't turn up.
+        Survival t; ItemDef a = gear("game_a", "A", WEAPON, 5, 60, 400), b = a; a.custom = b.custom = false; a.game = b.game = true; a.source = "A"; b.id = "game_b"; b.source = b.name = "B"; b.workshop = true; const auto back = gearFromText(gearToText({a, b})); CHECK(back.size() == 2 && !back[0].workshop && back[1].workshop && !back[1].hidden); t.defs = back; t.places(standinsFromText(places(8, {"game_a", "game_b"}))); t.setEnabled(true); t.gain(1, 1200000000);
+        CHECK(t.offered(t.defs[1]) && t.craft(t.defs[1], 1) && t.bag.back().def == "game_b" && !t.swaps("B", false) && t.swaps("A", false)); for (int i = 0; i < 200; i++) CHECK(t.anyGear(i * 37, false)->id == "game_a"); CHECK(starterWeapon({b}) == "sword");
+    }
     {   // Food.
-        for (const char* n : {"Apple", "Banana", "ChickenLeg", "Chicken Leg", "ICE_CREAM", "Ice Cream", "Croissant", "Bread Loaf", "Cherry Pie", "Pizza Slice", "Carrots", "HotDog", "Mushroom_Red", "Meatball", "TurkeyLeg", "Corn on the Cob"}) if (!foodValue(n)) { failed++; printf("not food: %s\n", n); }
-        for (const char* n : {"Sword", "Banana Gun", "Apple Tree", "Ham Radio Tower Box", "PizzaCutter", "Pie Launcher", "Shield", "Chicken", "Hammer", "Pineapple Bomb", "Champion Belt", "Pearl", "Grapple", "Grappling Hook", "Pieces of eight", "Eggplant Costume", "Orange Brick House", "Candy Cane Sword", "Cartridge", "Hamster Ball", ""}) if (foodValue(n)) { failed++; printf("food: %s\n", n); }
+        for (const char* n : {"Apple", "Banana", "ChickenLeg", "Chicken Leg", "ICE_CREAM", "Ice Cream", "Croissant", "Bread Loaf", "Cherry Pie", "Pizza Slice", "Carrots", "HotDog", "Mushroom_Red", "CarrotCake", "Blue Berries", "CherryGreen", "AppleRed", "Doughnut", "Baguette", "IceCream", "Easter Egg", "Cheeseburger", "Orange Juice", "candycane", "Meatball", "TurkeyLeg", "Corn on the Cob"}) if (!foodValue(n)) { failed++; printf("not food: %s\n", n); }
+        for (const char* n : {"Sword", "Banana Gun", "Apple Tree", "Ham Radio Tower Box", "PizzaCutter", "Pie Launcher", "Shield", "Chicken", "Hammer", "Pineapple Bomb", "Champion Belt", "Pearl", "Grapple", "Grappling Hook", "Pieces of eight", "Eggplant Costume", "Orange Brick House", "Candy Cane Sword", "Cartridge", "Hamster Ball", "Carrotzooka", "Carrot Zooka", "CARROTZOOKA", "Bananazooka", "CarrotLauncher", "DragonEgg_White", "DragonEgg", "Torch_Orange", "Orange Umbrella", "Candy Lance", "CherryBlossom", "HoneyDipper", "Pumpkin Lantern", "Mushroom Stool", "applecart", ""}) if (foodValue(n)) { failed++; printf("food: %s\n", n); }
         Survival t; t.foods = foodsFromText("Apple 25\nPie 60\nRock 0\n"); CHECK(t.foods.size() == 2 && t.eat("Apple", 3, 8) == -1); t.setEnabled(true); CHECK(t.eat("Apple", 3, 8) == 5 && t.eat("Pie", 5, 8) == 8 && t.eat("Apple", 8, 8) == -1 && t.eat("Sword", 3, 8) == -1 && t.eat("Apple", 0, 8) == -1 && t.eat("Apple", 1, 3) == 2 && t.tally["food"] == 3);
         t.gearDrops = true; int left = 0; std::set<std::string> kinds; for (int i = 0; i < 1000; i++) { t.meals.clear(); t.enemyDefeated(99, i * 7919); if (!t.meals.empty()) { left++; kinds.insert(t.meals[0].type); } } CHECK(left > 250 && left < 450 && kinds.size() == 2); t.rates[RATE_FOOD] = 0; t.meals.clear(); for (int i = 0; i < 100; i++) t.enemyDefeated(99, i * 11); CHECK(t.meals.empty());
     }
@@ -258,10 +250,10 @@ int main() {
         CHECK(!t.mends(k, 10) && !t.mends(k, 14.9) && t.mends(k, 15.1) == 1 && !t.mends(k, 16)); t.wonBy(k, 50); CHECK(t.mends(k, 16.5) == 1);
         CHECK(t.kit(c) == &k && !t.kit(&t) && !t.kit(nullptr)); t.enabled = false; CHECK(!t.kit(c) && !t.perk(k.outfit(), SWIFT) && t.hitOn(k, 12, 9, 50, false, 1) == 9 && t.hitWith(k, 12, 9, 50) == 9 && !t.outfit(c).on[HEAD]); t.enabled = true;
         t.rates[RATE_ENEMIES] = t.rates[RATE_FOOD] = 0; std::map<std::string, int> left; unsigned r = 7; const Spot where{-1, {1, 2, 3}, true}; for (int i = 0; i < 4000; i++) { r = r * 1103515245u + 12345u; t.enemyDefeated(int(r >> 16) % 100, int(r >> 16 & 0x7FFF), where, "LWSM_kai", &k); for (auto& d : t.dropped) { for (auto& o : t.waiting) if (o.stand == d.stand) { CHECK(o.material == stone && o.durability >= 1); left[o.def]++; } CHECK(d.from.known && !d.away); } t.dropped.clear(); t.waiting.clear(); }
-        CHECK(left.size() == 3); for (auto& x : left) CHECK(x.second > 850 && x.second < 1150); t.rates[RATE_WORN] = 100; t.enemyDefeated(50, 5, where, "", &k); CHECK(t.dropped.size() == 3 && t.bag.size() == 1); t.dropped.clear(); t.waiting.clear(); t.rates[RATE_WORN] = 0; t.enemyDefeated(50, 5, where, "", &k); t.enemyDefeated(50, 5, where); CHECK(t.dropped.empty());
+        CHECK(left.size() == 3); for (auto& x : left) CHECK(x.second > 850 && x.second < 1150); t.rates[RATE_WORN] = 100; t.enemyDefeated(50, 5, where, "", &k); CHECK(t.dropped.size() == 3 && t.bag.empty()); t.dropped.clear(); t.waiting.clear(); t.rates[RATE_WORN] = 0; t.enemyDefeated(50, 5, where, "", &k); t.enemyDefeated(50, 5, where); CHECK(t.dropped.empty());
         // Unlocked, they bring the look of what they always have on, in that material and no other, and nothing the player could wear for real.
         std::map<std::string, Chances> all; all["LWSM_kai"].wears[HEAD] = "cap"; all["LWSM_kai"].usual[HEAD] = "Lava"; const std::string text = chancesToText(all); t.chances = chancesFromText(text); CHECK(chancesToText(t.chances) == text && !t.chances["LWSM_kai"].any() && t.chances["LWSM_kai"].gear());
-        CHECK(!t.shownBy("cap", M("Lava"))); t.unlocked.insert("LWSM_kai"); CHECK(t.shownBy("cap", M("Lava")) && !t.shownBy("cap", stone) && !t.shownBy("vest", M("Lava")) && t.bag.size() == 1 && !t.acquired.count({"cap", M("Lava")}));
+        CHECK(!t.shownBy("cap", M("Lava"))); t.unlocked.insert("LWSM_kai"); CHECK(t.shownBy("cap", M("Lava")) && !t.shownBy("cap", stone) && !t.shownBy("vest", M("Lava")) && t.bag.empty() && !t.acquired.count({"cap", M("Lava")}));
     }
     {   // The models of armor as it is worn.
         const Standins in = standinsFromText("object thing\nmodel 1001 LWSM\\M1001 cap\nbase 1002 Survival\\LWSM\\M1002 cap 0\nbase 1003 x cap 9\nbytes 1002 id 5 6\nbytes 1002 mark 7\n"); CHECK(in.object == "thing" && in.bases.size() == 1 && in.bases[0].piece == 0 && in.bases[0].sceneIds.size() == 2 && in.bases[0].marks.size() == 1 && in.shapes.size() == 1 && in.shapes[0].sceneIds.empty() && in.shapes[0].piece < 0);

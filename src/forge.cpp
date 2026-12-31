@@ -260,7 +260,7 @@ static void start(Editor& e, const std::string& id, const path& folder) {
     startExtras(e, id, folder);
 }
 static void startItem(const sm::ItemDef& d, const std::string& id, const path& folder) { g_gear.def = d; start(g_gear, id, folder); }
-static const char* const kNewNames[sm::SLOT_COUNT] = {"Custom Helmet", "Custom Chestplate", "Custom Leggings", "Custom Weapon", "Custom Landscape Tool"};
+static const char* const kNewNames[sm::SLOT_COUNT] = {"Custom Helmet", "Custom Chestplate", "Custom Leggings", "Custom Weapon"};
 static void newItem() { sm::ItemDef d; d.name = kNewNames[d.slot]; d.custom = true; d.bends = sm::bendsUsually(d.slot); startItem(d, "", {}); }
 static void startGear(const sm::ItemDef& d);
 static void startPart(const content::NewPart& p, const std::string& id, const path& folder) {
@@ -589,7 +589,10 @@ static std::string checkEverything(const World& w, const Progress& say) {  // wh
     auto test = [&](const std::string& name, auto&& find) { if (++n % 100 == 0) say("Checking parts (" + std::to_string(n) + ")"); std::string where; try { content::ModelFile f = find(); where = f.file + " " + f.object; if (!done.insert(where).second) return; if (readModel(w.files, f).bits.empty()) throw content::Problem("nothing to show"); good++; } catch (std::exception& e) { if (bad++ < 400) o << "  " << name << ": " << e.what() << "  " << where << "\n"; } };
     for (auto& p : c.parts) { auto& pool = c.pools[size_t(p.pool)]; if (!pool.body && pool.name != "FaceTex" && !p.main.path.empty()) test(pool.name + " " + p.main.path + " " + p.special, [&] { return w.finder->part(p.main.path, p.special); }); }
     for (auto& i : c.items.all) if (c.items.lasting(i)) test("item " + i.id, [&] { return w.finder->item(i, c.items.folders); });
-    o << good << " fine, " << bad << " not\n"; return o.str();
+    o << good << " fine, " << bad << " not\n";
+    // What the mod takes each of the game's items for.
+    std::string is[7]; for (auto& i : c.items.all) { std::string& to = is[i.block.empty() ? 6 : c.items.lasting(i) ? 0 : c.items.makeable(i) ? 1 : c.items.food(i) ? 2 : sm::gamesTool(i.id) ? 4 : c.items.says(i, {"CONSUMABLE"}) || content::GameItems::hatches(i) ? 3 : i.kind == content::GameItem::WORN ? 5 : 6]; to += (to.empty() ? "" : ", ") + i.id; }
+    const char* const what[] = {"Gear that turns up and can be made", "Gear that can only be made", "Food", "What there is a number of", "The game's own tools", "Worn", "Not things of their own"}; o << "\nThe game's items:\n"; for (int k = 0; k < 7; k++) o << "  " << what[k] << ": " << is[k] << "\n"; return o.str();
 }
 // What Windows itself wrote down about the game's crashes: the time, the file that failed, and where in it.
 static std::string windowsRecord() {
@@ -985,7 +988,7 @@ static const std::vector<GameLook>& gameLooks() {
     static std::vector<GameLook> v; static const void* of; auto w = worldNow(); if (!w || of == w.get()) return v;
     of = w.get(); v.clear(); const auto& c = w->catalog;
     for (auto& p : c.parts) { auto& pool = c.pools[size_t(p.pool)]; if (pool.body || pool.name == "FaceTex" || p.main.path.empty()) continue; std::string b = boneFor(pool.name, p.locator); v.push_back({"part:" + p.key, p.name.empty() ? "Unnamed" : p.name, pool.title.empty() ? pool.name : pool.title, b == "Head" ? sm::HEAD : b == "Spine2" ? sm::TORSO : b == "RightHand" || b == "LeftHand" ? sm::WEAPON : sm::LEGS, pool.name == "Cape" || content::upper(p.main.path + " " + p.name).find("CAPE") != std::string::npos, isCloth(c, "part:" + p.key)}); }
-    for (auto& i : c.items.all) if (i.gear() || c.items.lasting(i)) v.push_back({"item:" + i.id, i.label, i.kind == content::GameItem::TOOL ? "Tools" : i.gear() ? "Weapons" : "Other things", sm::WEAPON});
+    for (auto& i : c.items.all) if (i.gear() || c.items.lasting(i) || c.items.makeable(i)) v.push_back({"item:" + i.id, i.label, i.kind == content::GameItem::TOOL ? "Tools" : i.gear() ? "Weapons" : "Other things", sm::WEAPON});
     return v;
 }
 static void gameModels(bool& changed) {
@@ -1083,7 +1086,7 @@ static void itemsTab() {
         ImGui::SeparatorText("From the game"); static char want[40]; ImGui::SetNextItemWidth(-1); ImGui::InputTextWithHint("##gear", "Search weapons and tools", want, sizeof want);
         for (int tools = 0; tools < 2; tools++) {
             std::vector<const sm::ItemDef*> v; for (auto& d : gear) { auto* i = g_world->catalog.items.find(d.source); if (!d.hidden && (i && i->kind == content::GameItem::TOOL) == bool(tools) && lower(d.name).find(lower(want)) != std::string::npos) v.push_back(&d); }
-            if (v.empty() || !ImGui::TreeNodeEx(tools ? "tools" : "weapons", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth, "%s (%zu)", tools ? "Tools" : "Weapons", v.size())) continue;
+            if (v.empty() || !ImGui::TreeNodeEx(tools ? "tools" : "weapons", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth, "%s (%zu)", tools ? "Tools" : "Weapons and other things", v.size())) continue;
             const sm::ItemDef* open = nullptr; ImGuiListClipper clip; clip.Begin(int(v.size())); while (clip.Step()) for (int i = clip.DisplayStart; i < clip.DisplayEnd; i++) if (ImGui::Selectable((v[size_t(i)]->name + "##" + v[size_t(i)]->id).c_str(), g_gear.id == v[size_t(i)]->id)) open = v[size_t(i)];
             if (open) startGear(*open);
             ImGui::TreePop();
@@ -1092,14 +1095,14 @@ static void itemsTab() {
     ImGui::EndChild(); ImGui::SameLine();
 
     ImGui::BeginChild("form", {ImGui::GetContentRegionAvail().x * .5f, 0});
-    sm::ItemDef& d = g_gear.def; bool ch = false, tool = d.slot > sm::WEAPON;
+    sm::ItemDef& d = g_gear.def; bool ch = false;
     ImGui::PushItemWidth(-110);
     if (d.game) { ImGui::SeparatorText(d.name.c_str()); ImGui::PushTextWrapPos(); ImGui::TextDisabled("One of the game's own. Change how it works in Survival Mode; it can be made of every material."); ImGui::PopTextWrapPos(); }
     else {
         ch |= nameField(d.name);
-        if (ImGui::Combo("Used as", &d.slot, sm::kSlotNames, sm::SLOT_COUNT, sm::SLOT_COUNT)) { ch = true; for (auto* n : kNewNames) if (d.name == n) { d.name = kNewNames[d.slot]; break; } tool = d.slot > sm::WEAPON; if (tool) d.power = std::max(d.power, 100); d.bends = sm::bendsUsually(d.slot); for (size_t i = 0; i < g_gear.more.size(); i++) g_gear.more[i]->waiting = d.extras[i].model; if (!d.model.empty()) { fitModel(); wantModel(g_gear); } else if (g_gear.fbx.empty()) setShape(g_gear, simpleShape(d)); else fitModel(); }
+        if (ImGui::Combo("Used as", &d.slot, sm::kSlotNames, sm::SLOT_COUNT, sm::SLOT_COUNT)) { ch = true; for (auto* n : kNewNames) if (d.name == n) { d.name = kNewNames[d.slot]; break; } d.bends = sm::bendsUsually(d.slot); for (size_t i = 0; i < g_gear.more.size(); i++) g_gear.more[i]->waiting = d.extras[i].model; if (!d.model.empty()) { fitModel(); wantModel(g_gear); } else if (g_gear.fbx.empty()) setShape(g_gear, simpleShape(d)); else fitModel(); }
     }
-    ch |= amount(tool ? "Speed" : d.slot == sm::WEAPON ? "Extra damage" : "Protection", d.power, tool ? 10 : 0, tool ? 400 : d.slot == sm::WEAPON ? 200 : 40, "%d%%");
+    ch |= amount(d.slot == sm::WEAPON ? "Extra damage" : "Protection", d.power, 0, d.slot == sm::WEAPON ? 200 : 40, "%d%%");
     if (d.slot == sm::WEAPON) ch |= amount("Digging", d.dig, 0, 200, "%d%% more bricks");
     if (d.slot == sm::WEAPON && !d.game && g_world && !busy()) {  // what it does when it is used, like shooting or digging
         std::vector<const sm::ItemDef*> v; std::string shown = "An ordinary sword"; for (auto& g : g_world->gear) { v.push_back(&g); if (g.source == d.like) shown = g.name; } if (d.like.empty() && !d.model.compare(0, 5, "item:")) shown = "What its model is from";
@@ -1122,7 +1125,7 @@ static void itemsTab() {
     ImGui::SeparatorText("In each material");
     static char find[40]; ImGui::SetNextItemWidth(-1); ImGui::InputTextWithHint("##find", "Search the game's materials", find, sizeof find);
     if (ImGui::BeginTable("mats", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY, {0, std::max(120.f, ImGui::GetContentRegionAvail().y - 60)})) {
-        ImGui::TableSetupScrollFreeze(0, 1); ImGui::TableSetupColumn("Material", 0, 2.6f); ImGui::TableSetupColumn(tool ? "Speed" : d.slot == sm::WEAPON ? "Damage" : "Protects"); ImGui::TableSetupColumn("Lasts"); ImGui::TableSetupColumn("Price"); ImGui::TableHeadersRow();
+        ImGui::TableSetupScrollFreeze(0, 1); ImGui::TableSetupColumn("Material", 0, 2.6f); ImGui::TableSetupColumn(d.slot == sm::WEAPON ? "Damage" : "Protects"); ImGui::TableSetupColumn("Lasts"); ImGui::TableSetupColumn("Price"); ImGui::TableHeadersRow();
         std::vector<int> hits; for (int m = 0; m < sm::materialCount(); m++) if (lower(madeOf(m).name).find(lower(find)) != std::string::npos) hits.push_back(m);
         ImGuiListClipper clip; clip.Begin(int(hits.size()));
         while (clip.Step()) for (int i = clip.DisplayStart; i < clip.DisplayEnd; i++) {
@@ -1278,7 +1281,7 @@ static bool unlockField() {
         case sm::Unlock::SURVIVE: count("Minutes", 5); break;
         case sm::Unlock::BRICKS: ImGui::SetNextItemWidth(half); material("##of"); ImGui::SameLine(0, 8); ImGui::SetNextItemWidth(half); count("Bricks", 100); break;
         case sm::Unlock::GEAR: {
-            static std::vector<sm::ItemDef> all; static double at = -9; if (ImGui::GetTime() - at > 1) { at = ImGui::GetTime(); all = allItems(g_game, g_world.get()); all.erase(std::remove_if(all.begin(), all.end(), [](auto& d) { return d.slot > sm::WEAPON || d.hidden; }), all.end()); std::stable_partition(all.begin(), all.end(), [](auto& d) { return d.custom; }); }
+            static std::vector<sm::ItemDef> all; static double at = -9; if (ImGui::GetTime() - at > 1) { at = ImGui::GetTime(); all = allItems(g_game, g_world.get()); all.erase(std::remove_if(all.begin(), all.end(), [](auto& d) { return d.hidden; }), all.end()); std::stable_partition(all.begin(), all.end(), [](auto& d) { return d.custom; }); }
             std::string shown = u.what.empty() ? "Pick an item" : "Missing"; for (auto& d : all) if (d.id == u.what) shown = d.name; size_t i; ImGui::SetNextItemWidth(half);
             if (pick("##item", shown, all.size(), [&](size_t k) { return all[k].name + (all[k].custom ? "  (yours)" : ""); }, i)) { u.what = all[i].id; ch = true; } ImGui::SameLine(0, 8); ImGui::SetNextItemWidth(half); material("Item"); break;
         }

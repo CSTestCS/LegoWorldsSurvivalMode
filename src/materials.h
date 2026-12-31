@@ -1,4 +1,4 @@
-// The game's own materials: everything terrain and builds are made of, and what the Paint, Build and Landscape tools offer.
+// The game's own materials: everything terrain and builds are made of, and what the Paint, Build and Landscape Tool offer.
 //
 // Names and ids are the game's. The colors here are a starting point: Forge reads the player's game files and writes
 // SurvivalMode/materials.txt with the real names, colors and biomes, and anything this list doesn't know.
@@ -31,9 +31,9 @@ inline std::string effectText(const Material& m) {
     const std::string n = std::to_string(m.amount) + "% ";
     switch (m.bonus) {
         case MEND: return "Mends itself, 1 durability every " + std::to_string(m.amount) + " seconds";
-        case STUDS: return "+" + n + "studs per worn piece; tools sometimes work for free";
-        case BLOCK: return n + "chance per armor piece to block a hit; tools sometimes don't wear";
-        case CRIT: return n + "chance to hit twice as hard; armor and tools sometimes don't wear";
+        case STUDS: return "+" + n + "studs per piece of gear you use";
+        case BLOCK: return n + "chance per armor piece to block a hit";
+        case CRIT: return n + "chance to hit twice as hard; armor sometimes doesn't wear";
         case GATHER: return n + "chance of an extra brick when you collect";
         default: return "Plain and dependable";
     }

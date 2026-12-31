@@ -6,7 +6,7 @@
 
 namespace surprise {
 static constexpr uint32_t kLayersOf = 0xD2F1E0;
-static std::atomic<bool> g_on{false};
+static std::atomic<bool> g_on{false}; static constexpr int kOwnPlaces = 120;  // beyond those that Forge gives out (content.h)
 static constexpr struct { int piece, locator, layer, slot; } kSpots[] = {{models::HEAD, 3, 13, 0}, {models::TORSO, 9, 16, 1}, {models::LEG_RIGHT, 30, 17, 2}, {models::LEG_LEFT, 31, 17, 2}};
 struct Worn {
     std::string file; int locator = 0, layer = 0, slot = 0, place = -1; uint8_t *thing = nullptr, *plan = nullptr; cape::Files files{}; double since = 0; bool failed = false;
@@ -41,8 +41,8 @@ static void dress(uint8_t* who, Someone& s) {
         if (w->thing && !there.count(w->thing)) w->thing = nullptr;
         if (w->thing || w->failed) continue;
         if (!w->plan) {
-            int place = -1, last = 0; each(pool, 0x100, [&](uint8_t* p) { const int n = look<int>(p, 8); if (n < 0 || n > 200) return; last = std::max(last, n); if (place < 0 && !taken.count(n) && !call<uint8_t*>(0xD2D750, kind, n)) place = n; });
-            if (place < 0) { place = last + 1; while (taken.count(place)) place++; }
+            // The game has numbered places for this, and takes out what is in one when it puts something else there. Past the last of them nothing is taken out.
+            int place = kOwnPlaces; each(pool, 0x100, [&](uint8_t* p) { if (const int n = look<int>(p, 8); n < 5000) place = std::max(place, n + 1); }); while (taken.count(place)) place++;
             uint8_t* d = call<uint8_t*>(0x12C390, memory(), size_t(0xD0), 16, 1, "", uintptr_t(0)); if (!d) return; static const float same[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
             call(0xCF2800, d, place); w->plan = d; w->place = place; d[0x24] = uint8_t(w->locator); memcpy(d + 0x28, &w->layer, 4); memcpy(d + 0x38, same, 64); call(0xD5EEE0, d, w->file.c_str(), outfits::g_object.c_str(), 0, (const char*)nullptr);
             w->begin(); ((void (*)(void*, void*, int))at<void**>(d, 0)[3])(d, &w->files, 0); w->since = seconds(); taken.insert(place); continue;

@@ -21,14 +21,12 @@
 namespace sm {
 namespace fs = std::filesystem;
 
-// The Discovery, Copy, Build and Paint Tool aren't here: they are the game's own business, in survival mode as well.
-enum Slot { HEAD, TORSO, LEGS, WEAPON, LANDSCAPE, SLOT_COUNT };
-inline constexpr int GEAR_SLOTS = LANDSCAPE;  // worn gear first, then the game's tool
-inline const char* const kSlotIds[SLOT_COUNT] = {"head", "torso", "legs", "weapon", "landscape"};
-inline const char* const kSlotNames[SLOT_COUNT] = {"Head", "Torso", "Legs", "Weapon", "Landscape tool"};
-inline constexpr float kToolSeconds = .3f;  // time between two uses while the button is held, before material
+// The Discovery, Landscape, Copy, Build and Paint Tool aren't here: they are the game's own business, in survival mode as well.
+enum Slot { HEAD, TORSO, LEGS, WEAPON, SLOT_COUNT };
+inline const char* const kSlotIds[SLOT_COUNT] = {"head", "torso", "legs", "weapon"};
+inline const char* const kSlotNames[SLOT_COUNT] = {"Head", "Torso", "Legs", "Weapon"};
 
-enum Cause { BY_TOOL, BY_HAND, BY_FORCE, BY_UNDO };  // what changed the ground: the Landscape Tool, a spade or pickaxe, a blast or vehicle, or taking a change back
+enum Cause { BY_HAND, BY_FORCE };  // what broke the ground: a spade or pickaxe, or a blast or vehicle
 
 // Something added to an item or part: another imported model, or a cape and the like from the game. Each has a look of its own.
 struct Extra {
@@ -45,7 +43,7 @@ inline int sideOf(size_t pieces) { int n = 1; while (size_t(n * n) < pieces) n *
 struct ItemDef {
     std::string id, name;
     int slot = HEAD;
-    int power = 10;        // armor: % damage removed. weapon: % extra damage. tool: % speed. All before material.
+    int power = 10;        // armor: % damage removed. weapon: % extra damage. Both before material.
     int durability = 60;   // hits before breaking, before material
     int price = 500;       // studs, before material
     float materialTint = 1.0f;              // 0 = keep the texture's own colors, 1 = fully material colored
@@ -54,6 +52,7 @@ struct ItemDef {
     bool uses = false;     // it wears with every use: guns, bows and things that don't hit anything. The rest wears when it hits or digs
     bool game = false;     // one of the game's own weapons or tools, read from its files by Forge
     bool hidden = false;   // still works when owned, but isn't offered. Of the game's things: only characters have it as gear, made of a material
+    bool workshop = false; // the game never gives it to the player, so it doesn't turn up by itself: it is only made
     int dig = 0;           // % more bricks when ground is broken with it by hand
     std::string source;    // the game's own name for it
     std::string model;     // custom items that look like something from the game: "part:<key>" or "item:<name>"
@@ -65,14 +64,6 @@ struct ItemDef {
 };
 
 inline bool bendsUsually(int slot) { return slot == TORSO || slot == LEGS; }  // a helmet turns with the head as it is
-// The game's Landscape Tool, as survival gear. Weapons come from the game, armor and everything else from what the player made.
-inline std::vector<ItemDef> builtinItems() {
-    auto make = [](const char* id, const char* name, int slot, int power, int dur, int price) {
-        ItemDef d; d.id = id; d.name = name; d.slot = slot; d.power = power; d.durability = dur; d.price = price; d.bends = bendsUsually(slot);
-        return d;
-    };
-    return {make("landscape_tool", "Landscape Tool", LANDSCAPE, 100, 60, 700)};
-}
 // What the ground leaves behind: the shape of a Gold Brick, in every material. Never in a backpack.
 inline const char* const kLooseBrick = "material_brick";
 inline ItemDef looseBrick() { ItemDef d; d.id = kLooseBrick; d.name = "Brick"; d.slot = WEAPON; d.hidden = true; return d; }
@@ -87,7 +78,7 @@ inline std::string grouped(int64_t n) { std::string s = std::to_string(n); for (
 inline Stats statsFor(const ItemDef& d, int material) {
     const Material& m = gMaterials[(size_t)material];
     int power = (int)std::lround(d.power * m.power);
-    return {d.slot >= WEAPON ? std::max(power, d.slot > WEAPON ? 10 : 0) : std::min(power, 40), std::max(1, (int)std::lround(d.durability * m.durability)),
+    return {d.slot == WEAPON ? std::max(power, 0) : std::min(power, 40), std::max(1, (int)std::lround(d.durability * m.durability)),
             int(std::clamp(std::round(double(d.price) * m.price), 0., double(kMostPrice))), std::clamp(plainPrice(d) / 2, 50, 1500)};
 }
 
@@ -132,7 +123,7 @@ inline void sanitize(ItemDef& d) {
     for (char& c : d.name) if ((unsigned char)c < 32) c = ' ';
     if (d.name.size() > 60) d.name.resize(60);
     d.slot = std::clamp(d.slot, 0, SLOT_COUNT - 1);
-    d.power = d.slot > WEAPON ? std::clamp(d.power, 10, 400) : std::clamp(d.power, 0, d.slot == WEAPON ? 500 : 40);
+    d.power = std::clamp(d.power, 0, d.slot == WEAPON ? 500 : 40);
     d.durability = std::clamp(d.durability, 1, 10000);
     d.price = std::clamp(d.price, 0, kMostPrice);
     d.materialTint = finite(d.materialTint, 0, 1, 1);
@@ -171,7 +162,7 @@ inline std::string itemToText(const ItemDef& d) {
     if (d.dig) o << "dig=" << d.dig << "\n";
     if (d.game) o << "studs=" << kGamePrice << "\n";  // the price is in these. Without it, it is from before they were raised
     if (d.game && d.uses) o << "wears=use\n";
-    if (d.game && d.hidden) o << "only=characters\n";
+    if (d.game && d.hidden) o << "only=characters\n"; else if (d.game && d.workshop) o << "only=workshop\n";
     if (!d.model.empty()) o << "model=" << d.model << "\n";
     if (d.slot < WEAPON) o << "bends=" << d.bends << "\n";
     if (!d.like.empty()) o << "like=" << d.like << "\n";
@@ -190,7 +181,7 @@ inline ItemDef itemFromText(const std::string& id, const std::string& text) {
         std::string k = line.substr(0, eq), v = line.substr(eq + 1);
         std::istringstream s(v);
         if (k == "name" && !v.empty()) d.name = v;
-        else if (k == "slot") { for (int i = 0; i < SLOT_COUNT; i++) if (v == kSlotIds[i]) d.slot = i; if (v == "build" || v == "paint" || v == "discover" || v == "copy") d.slot = LANDSCAPE; }  // tools that aren't gear any more
+        else if (k == "slot") { for (int i = 0; i < SLOT_COUNT; i++) if (v == kSlotIds[i]) d.slot = i; for (const char* old : {"build", "paint", "discover", "copy", "landscape"}) if (v == old) d.slot = WEAPON; }  // the game's tools aren't gear any more, so what was made as one is something to hold
         else if (k == "power") s >> d.power;
         else if (k == "durability") s >> d.durability;
         else if (k == "price") s >> d.price;
@@ -200,7 +191,7 @@ inline ItemDef itemFromText(const std::string& id, const std::string& text) {
         else if (k == "scale") s >> d.scale;
         else if (k == "dig") { s >> d.dig; d.dig = std::clamp(d.dig, 0, 500); }
         else if (k == "wears") d.uses = v == "use";
-        else if (k == "only") d.hidden = v == "characters";
+        else if (k == "only") d.hidden = v == "characters", d.workshop = v == "workshop";
         else if (k == "model") d.model = v;
         else if (k == "like") d.like = v;
         else if (k == "source") d.source = v;
@@ -241,7 +232,7 @@ inline void addGear(std::vector<ItemDef>& defs, const std::vector<ItemDef>& gear
 // The weapon earlier versions of the mod gave every new player.
 inline std::string starterWeapon(const std::vector<ItemDef>& defs) {
     const ItemDef* best = nullptr; auto rank = [](const ItemDef& d) { std::string n = d.id; return plainPrice(d) + (n.find("sword") == n.npos ? 1000000 : 0) + (d.dig ? 2000000 : 0) + (n.find("light") != n.npos || n.find("laser") != n.npos ? 500000 : 0); };
-    for (auto& d : defs) if (d.game && !d.hidden && (!best || rank(d) < rank(*best))) best = &d;
+    for (auto& d : defs) if (d.game && !d.hidden && !d.workshop && (!best || rank(d) < rank(*best))) best = &d;
     return best ? best->id : "sword";
 }
 
@@ -277,10 +268,10 @@ struct Dropped { int stand = 0; Spot from; bool away = false; int tries = 0; boo
 struct Meal { std::string type; Spot from; bool away = false, theirs = false; }; // and what is the game's own, like food. theirs: it comes out of the player's backpack
 
 // What someone has on: a helmet, a chestplate, leggings and a weapon, in the order of the slots. For the player as for everyone else.
-struct Outfit { const Owned* on[GEAR_SLOTS] = {}; };
+struct Outfit { const Owned* on[SLOT_COUNT] = {}; };
 // What one of the other characters has on right now, and what is left over from the last hits they took and dealt. It does for them what
 // it would do for the player.
-struct Kit { std::string who; Owned gear[GEAR_SLOTS]; double takenCarry = 0, dealtCarry = 0, windReady = 0, mendAt = 0; int healing = 0; bool any() const { for (auto& g : gear) if (!g.def.empty()) return true; return false; } Outfit outfit() const { Outfit o; for (int s = 0; s < GEAR_SLOTS; s++) if (!gear[s].def.empty()) o.on[s] = &gear[s]; return o; } };
+struct Kit { std::string who; Owned gear[SLOT_COUNT]; double takenCarry = 0, dealtCarry = 0, windReady = 0, mendAt = 0; int healing = 0; bool any() const { for (auto& g : gear) if (!g.def.empty()) return true; return false; } Outfit outfit() const { Outfit o; for (int s = 0; s < SLOT_COUNT; s++) if (!gear[s].def.empty()) o.on[s] = &gear[s]; return o; } };
 
 // How often things are found, which the player decides. Each is a percentage, but for what the trader brings.
 enum Rate { RATE_ENEMIES, RATE_WORN, RATE_DIGGING, RATE_STUDS, RATE_CHESTS, RATE_BRICKS, RATE_WORTH, RATE_FRIENDS, RATE_TRADER, RATE_FOOD, RATE_COUNT };
@@ -305,20 +296,20 @@ inline bool gamesTool(const std::string& id) {
     return false;
 }
 struct Survival {
-    bool enabled = false, toolsGiven = false;
-    std::vector<ItemDef> defs = builtinItems();
+    bool enabled = false;
+    std::vector<ItemDef> defs;
     std::vector<Owned> bag, waiting;  // waiting: handed out by a chest, but not picked up yet
     std::vector<Stand> stands; std::vector<Shape> shapes; std::map<std::string, std::string> like; std::set<std::string> patterns, unlocked; bool locksKnown = false;  // unlocked: the player's own characters that have been unlocked in the game
-    int equipped[SLOT_COUNT] = {-1, -1, -1, -1, -1};
+    int equipped[SLOT_COUNT] = {-1, -1, -1, -1};
     std::vector<int64_t> cells = std::vector<int64_t>(gMaterials.size());  // per material, in the game's smallest pieces: one stud wide, one plate high
     std::vector<char> known = std::vector<char>(gMaterials.size());  // materials collected at least once: gear can be made of them
     static constexpr int kMaxBricks = 999999, kBrick = 12;  // a 2x2 brick is 12 cells
-    int lastDug = -1, lastLaid = -1;  // the materials last collected and last built with
+    int lastDug = -1;  // the material last collected
     // What comes out of the ground lies in the world until the player picks it up. The in-game part takes both lists and says when something
     // was collected. What can't drop right now waits until it can: nothing the player finds is handed to them. bricksDrop and gearDrops
     // are only off in a version of the game that the in-game part knows nothing about, where it can't put anything into the world.
     bool bricksDrop = false, gearDrops = false; std::vector<Loose> loose; std::vector<Dropped> dropped;
-    std::vector<int64_t> crumbs = std::vector<int64_t>(gMaterials.size()), owed = crumbs;  // crumbs: less than a brick so far. owed: put back into the ground by undoing, though it wasn't picked up yet
+    std::vector<int64_t> crumbs = std::vector<int64_t>(gMaterials.size());  // less than a brick so far
     static constexpr int kPieces = 8; static constexpr size_t kMostLoose = 64;
     int rates[RATE_COUNT]; Survival() { usualRates(); } void usualRates() { for (int i = 0; i < RATE_COUNT; i++) rates[i] = kRates[i].usual; }
     // The game can be saved in several places, and each has its own of all this. keep: nothing drops when the player is defeated.
@@ -331,7 +322,7 @@ struct Survival {
     int64_t windReady = 0; bool gameSaved = false;    // gameSaved: the game itself had a saved game here
     std::vector<std::string> messages;  // drained by the overlay
     bool dirty = false;
-    double takenCarry = 0, dealtCarry = 0, studCarry = 0, nextWear = 0, nextToolWear = 0, nextRefusal = 0;
+    double takenCarry = 0, dealtCarry = 0, studCarry = 0, nextWear = 0;
     int64_t mendClock = 0; unsigned clock = 0;
 
     const ItemDef* def(const std::string& id) const {
@@ -359,7 +350,7 @@ struct Survival {
     }
     std::string modelOf(const Owned& o) const { const Shape* s = shapeOf(o.def); return !s ? "" : o.shape >= kCopies ? s->file + "_" + std::to_string(o.shape) : s->file; }
     bool droppable(const ItemDef& d) const { return like.count(d.id) && shapeOf(d.id) != nullptr; }  // it can lie around in the world
-    bool fits(const ItemDef& d) const { return d.slot <= WEAPON && droppable(d); }                    // and be in the backpack. The Landscape Tool stays in the F8 menu
+    bool fits(const ItemDef& d) const { return droppable(d); }                                        // and be in the backpack
     // The place that has been empty the longest, since the game may still show what was in one a moment ago.
     Stand* freeStand() { std::set<int> used = lent; for (auto* l : {&bag, &waiting}) for (auto& o : *l) used.insert(o.stand); Stand* best = nullptr; for (auto& s : stands) if (!used.count(s.number) && (!best || s.last < best->last)) best = &s; return best; }
     bool settle(Owned& o, bool world = false) {
@@ -413,13 +404,7 @@ struct Survival {
     void add(const ItemDef& d, int material) { bag.push_back({d.id, material, statsFor(d, material).durability}); settle(bag.back()); bag.back().isNew = true; had(bag.back()); dirty = true; }
     void had(const Owned& o) { acquired.insert({o.def, o.material}); }
 
-    void setEnabled(bool on) {
-        enabled = on; dirty = true;
-        if (on && !toolsGiven) {
-            toolsGiven = true;
-            add(*def("landscape_tool"), 0); equip((int)bag.size() - 1);
-        }
-    }
+    void setEnabled(bool on) { enabled = on; dirty = true; }
     void equip(int index) {
         if (index < 0 || index >= (int)bag.size()) return;
         if (const ItemDef* d = def(bag[index].def)) { equipped[d->slot] = index; dirty = true; }
@@ -439,7 +424,7 @@ struct Survival {
             remove(i);
         }
     }
-    Outfit mine() const { Outfit o; for (int s = 0; s < GEAR_SLOTS; s++) if (equipped[s] >= 0) o.on[s] = &bag[size_t(equipped[s])]; return o; }
+    Outfit mine() const { Outfit o; for (int s = 0; s < SLOT_COUNT; s++) if (equipped[s] >= 0) o.on[s] = &bag[size_t(equipped[s])]; return o; }
     Outfit outfit(const void* character) const { auto k = kits.find(character); return k == kits.end() || !enabled ? Outfit() : k->second.outfit(); }
     int powerOf(const Owned* o) const { const ItemDef* d = o ? def(o->def) : nullptr; return d ? statsFor(*d, o->material).power : 0; }
     int protection(const Outfit& w) const { int total = 0; for (int s = 0; s < WEAPON; s++) total += powerOf(w.on[s]); return std::min(total, 80); }
@@ -609,10 +594,10 @@ struct Survival {
     std::vector<std::pair<std::string, std::string>> larder;  // the food the player has, and what it is called
     // Everything that was found, made and done in this saved game is gone. The settings stay.
     void startOver() {
-        const bool on = enabled; bag.clear(); waiting.clear(); loose.clear(); dropped.clear(); meals.clear(); acquired.clear(); earned.clear(); met.clear(); tally.clear(); std::fill(crumbs.begin(), crumbs.end(), 0); owed = crumbs; cells.assign(gMaterials.size(), 0); known.assign(gMaterials.size(), 0);
+        const bool on = enabled; bag.clear(); waiting.clear(); loose.clear(); dropped.clear(); meals.clear(); acquired.clear(); earned.clear(); met.clear(); tally.clear(); std::fill(crumbs.begin(), crumbs.end(), 0); cells.assign(gMaterials.size(), 0); known.assign(gMaterials.size(), 0);
         for (int& e : equipped) e = -1;
         for (auto t = theirs.begin(); t != theirs.end();) if (t->second == BACK) t = theirs.erase(t); else (t++)->second = DUE;
-        lastDug = lastLaid = -1; takenCarry = dealtCarry = studCarry = 0; healing = 0; windReady = 0; lastDefeat = -10; std::fill(counted.begin(), counted.end(), 0); toolsGiven = false; enabled = false; dirty = true; if (on) setEnabled(true);
+        lastDug = -1; takenCarry = dealtCarry = studCarry = 0; healing = 0; windReady = 0; lastDefeat = -10; std::fill(counted.begin(), counted.end(), 0); enabled = on; dirty = true;
     }
     // --- The game's own items ---
     // Whatever the game gives the player for good becomes gear of the same kind: made of something, and it wears out. What it was before is
@@ -622,7 +607,7 @@ struct Survival {
     int gearFor(const std::string& type) const { const ItemDef* d = gearLike(type); int best = -1; for (size_t i = 0; d && i < bag.size(); i++) if (bag[i].def == d->id && (best < 0 || bag[i].durability < bag[size_t(best)].durability)) best = int(i); return best; }
     // What to do with something the game says the player has: 0 leave it alone, 1 take it, 2 take it and give gear for it. again: it comes back by itself, as things from DLCs do.
     int swaps(const std::string& type, bool again) const {
-        const ItemDef* d = gearLike(type); if (!enabled || stands.empty() || gamesTool(type) || !d || d->hidden || !fits(*d) || bag.size() >= 5000) return 0;
+        const ItemDef* d = gearLike(type); if (!enabled || stands.empty() || gamesTool(type) || !d || d->hidden || d->workshop || !fits(*d) || bag.size() >= 5000) return 0;
         auto t = theirs.find(type); const int was = t == theirs.end() ? 0 : t->second; return !was || was == DUE || (was == TAKEN && !fresh && !again) ? 2 : 1;
     }
     // Made of something from around there, or of anything the game has.
@@ -651,7 +636,7 @@ struct Survival {
         int64_t gain = newStuds - oldStuds;
         // From 0, or a jump bigger than the largest stud, is a save being loaded and not a pickup.
         if (!enabled || gain <= 0 || gain > 10000 || oldStuds <= 0) return newStuds;
-        double extra = gain * ((100 + materialSum(STUDS, GEAR_SLOTS) + perk(FORTUNE)) * rates[RATE_WORTH] / 100.0 - 100) / 100.0 + studCarry;
+        double extra = gain * ((100 + materialSum(STUDS, SLOT_COUNT) + perk(FORTUNE)) * rates[RATE_WORTH] / 100.0 - 100) / 100.0 + studCarry;
         int64_t whole = (int64_t)std::floor(extra + 1e-9);
         studCarry = extra - whole;
         return newStuds + whole;
@@ -675,29 +660,24 @@ struct Survival {
         }
     }
     // The player picked bricks up.
-    void collected(int kind, int64_t n, bool own = false) { int64_t& debt = owed[size_t(kind)]; const int64_t back = std::min(debt, n); debt -= back; if (n > back) { gain(kind, n - back); if (!own) count(kind, n - back); } lastDug = kind; dirty = true; }  // own: the player had dropped them
+    void collected(int kind, int64_t n, bool own = false) { if (n > 0) { gain(kind, n); if (!own) count(kind, n); } lastDug = kind; dirty = true; }  // own: the player had dropped them
     void count(int kind, int64_t n) { auto& c = counted[size_t(kind)]; c += n; const int64_t whole = c / kBrick; if (whole > 0) { c -= whole * kBrick; tally["bricks"] += whole; tally["bricks:" + gMaterials[size_t(kind)].id] += whole; } }
     std::vector<int64_t> counted = std::vector<int64_t>(gMaterials.size());
-    // The ground changed. dug and laid count cells of each material; refused is a material that ran out on the way, or -1.
-    void terrainChanged(Cause cause, const std::vector<int>& dug, const std::vector<int>& laid, int refused, int tool, double now, int roll1000, int pick, const std::vector<Spot>& spots = {}) {
+    // Something broke the ground. dug counts cells of each material.
+    void terrainChanged(Cause cause, const std::vector<int>& dug, double now, int roll1000, int pick, const std::vector<Spot>& spots = {}) {
         if (!enabled) return;
-        int lucky = cause == BY_UNDO ? 0 : materialSum(GATHER, GEAR_SLOTS) + perk(HARVEST) + (cause == BY_HAND ? digBonus() : 0) + (cause == BY_TOOL && tool >= 0 && equipped[tool] >= 0 ? madeOf(equipped[tool]).has(GATHER) : 0);
+        const int lucky = materialSum(GATHER, SLOT_COUNT) + perk(HARVEST) + (cause == BY_HAND ? digBonus() : 0);
         int64_t total = 0, most = 0; int main = -1;
         for (size_t i = 0; i < cells.size(); i++) {
-            int64_t in = (dug[i] + dug[i] * int64_t(lucky) / 100) * (cause == BY_UNDO ? 100 : rates[RATE_BRICKS]) / 100; if (!in && !laid[i]) continue;
-            if (laid[i] && cause == BY_TOOL) lastLaid = int(i);
+            int64_t in = (dug[i] + dug[i] * int64_t(lucky) / 100) * rates[RATE_BRICKS] / 100; if (!in) continue;
             total += dug[i]; if (dug[i] > most) { most = dug[i]; main = int(i); }
-            if (in) { if (bricksDrop && cause != BY_UNDO) shed(int(i), in, spots); else { gain(int(i), in); if (cause != BY_UNDO) count(int(i), in); } }
-            if (laid[i]) { if (bricksDrop && cause == BY_UNDO) owed[i] += std::max<int64_t>(0, laid[i] - cells[i]); gain(int(i), -int64_t(laid[i])); }
+            if (bricksDrop) shed(int(i), in, spots); else { gain(int(i), in); count(int(i), in); }
         }
-        if (refused >= 0) { lastLaid = refused; if (now >= nextRefusal) { nextRefusal = now + 2; messages.push_back("Out of " + gMaterials[(size_t)refused].name + " bricks"); } }
-        if (cause == BY_TOOL && tool >= LANDSCAPE && (main >= 0 || std::any_of(laid.begin(), laid.end(), [](int n) { return n > 0; }))) wearTool(tool, now, roll1000 / 10);
-        if (main < 0 || cause == BY_UNDO) return;
+        if (main < 0) return;
         if (!bricksDrop) lastDug = main;
         if (cause == BY_HAND && now >= nextWear) { nextWear = now + .5; hits(); }
         if (roll1000 < std::min<int64_t>(odds(RATE_DIGGING) * 10, total * odds(RATE_DIGGING) / (kBrick * 10))) { Spot from; for (auto& s : spots) if (s.material == main) from = s; findGear(main, pick, from); }  // the more comes loose, the better the odds
     }
-    bool worksForFree(int tool, int roll100) const { return tool >= LANDSCAPE && equipped[tool] >= 0 && roll100 < madeOf(equipped[tool]).has(STUDS); }  // rich materials sometimes build for free
     // Big studs and defeated enemies sometimes come with gear, made of what was dug up last or else of something known.
     int local(int pick) const { if (lastDug >= 0) return lastDug; std::vector<int> k; for (size_t i = 0; i < known.size(); i++) if (known[i]) k.push_back(int(i)); return k.empty() ? -1 : k[size_t(pick) % k.size()]; }
     void studsFound(int64_t gain, int roll100, int pick) { if (enabled && gain >= 1000 && gain <= 10000 && roll100 < odds(RATE_STUDS) * (gain >= 10000 ? 3 : 1)) findGear(local(pick / 1000), pick); }
@@ -730,8 +710,8 @@ struct Survival {
     // Finished gear made from the local material, somewhat used.
     const ItemDef* anyGear(int pick, bool chest) const {
         // There are far more weapons than armor, so first pick what it is. The player's own things come up more often.
-        std::vector<const ItemDef*> kinds[3]; for (auto& x : defs) if (offered(x) && !gamesTool(x.source) && !(chest && !fits(x))) kinds[x.slot > WEAPON ? 2 : x.slot < WEAPON || x.custom ? 1 : 0].push_back(&x);
-        static const int order[10] = {1, 0, 0, 1, 0, 0, 1, 0, 2, 0}; auto* from = &kinds[order[pick % 10]]; for (int k = 0; k < 3 && from->empty(); k++) from = &kinds[k];
+        std::vector<const ItemDef*> kinds[2]; for (auto& x : defs) if (offered(x) && !x.workshop && !gamesTool(x.source) && !(chest && !fits(x))) kinds[x.slot < WEAPON || x.custom].push_back(&x);
+        static const int order[10] = {1, 0, 0, 1, 0, 0, 1, 0, 0, 0}; auto* from = &kinds[order[pick % 10]]; for (int k = 0; k < 2 && from->empty(); k++) from = &kinds[k];
         return from->empty() ? nullptr : (*from)[(size_t)(pick / 10) % from->size()];
     }
     // What a chest gives: any material the game has, common ones more often. Returns the number of the game item, or -1.
@@ -778,20 +758,6 @@ struct Survival {
         messages.push_back("You found a " + label(o) + "!"); discover(kind);
     }
 
-    // The Landscape Tool. Bricks are counted when the ground changes, and that is what wears it out.
-    bool hasTool(int slot, std::string& why) const {
-        if (!enabled || equipped[slot] >= 0) return true;
-        why = std::string("You need a ") + kSlotNames[slot] + " (F8, Workshop)"; return false;
-    }
-    void wearTool(int slot, double now, int roll100) {
-        if (!enabled || equipped[slot] < 0 || now < nextToolWear) return;
-        nextToolWear = now + .35; dirty = true; const Material& m = madeOf(equipped[slot]);
-        if (roll100 < 100 - m.has(BLOCK) - m.has(CRIT)) wear(slot, 1);  // some materials don't always wear
-    }
-    double toolDelay(int slot) const {
-        int i = equipped[slot];
-        return i < 0 ? 0 : kToolSeconds * 100.0 / statsFor(*def(bag[i].def), bag[i].material).power;
-    }
     bool craft(const ItemDef& d, int material) {
         int n = statsFor(d, material).bricks;
         if (!known[(size_t)material] || bricks(material) < n || !offered(d)) return false;
@@ -823,7 +789,7 @@ struct Survival {
 
     std::string toText() const {
         std::ostringstream o;
-        o << "enabled " << enabled << "\nversion 2\ntools " << toolsGiven << "\n";
+        o << "enabled " << enabled << "\nversion 2\n";
         for (size_t i = 0; i < cells.size(); i++) if (known[i] || cells[i]) o << "cells " << gMaterials[i].id << ' ' << cells[i] << "\n";
         for (auto& b : bag) o << "item " << b.def << ' ' << gMaterials[(size_t)b.material].id << ' ' << b.durability << ' ' << b.stand << "\n";
         for (int i = 0; i < RATE_COUNT; i++) if (rates[i] != kRates[i].usual) o << "rate " << kRates[i].id << ' ' << rates[i] << "\n";
@@ -844,14 +810,13 @@ struct Survival {
     void fromText(const std::string& text) {
         std::istringstream in(text);
         std::vector<int> remap; int version = 1; bool kit = true;
-        usualRates(); enabled = toolsGiven = gameSaved = false; keep = true; lastDug = lastLaid = -1; theirs.clear(); fresh = true; acquired.clear(); earned.clear(); met.clear(); tally.clear(); meals.clear(); pack.clear(); larder.clear(); healing = 0; windReady = 0; lastDefeat = -10; std::fill(counted.begin(), counted.end(), 0); bag.clear(); waiting.clear(); loose.clear(); dropped.clear(); crumbs.assign(gMaterials.size(), 0); owed = crumbs; cells.assign(gMaterials.size(), 0); known.assign(gMaterials.size(), 0);
+        usualRates(); enabled = gameSaved = false; keep = true; lastDug = -1; theirs.clear(); fresh = true; acquired.clear(); earned.clear(); met.clear(); tally.clear(); meals.clear(); pack.clear(); larder.clear(); healing = 0; windReady = 0; lastDefeat = -10; std::fill(counted.begin(), counted.end(), 0); bag.clear(); waiting.clear(); loose.clear(); dropped.clear(); crumbs.assign(gMaterials.size(), 0); cells.assign(gMaterials.size(), 0); known.assign(gMaterials.size(), 0);
         for (int& e : equipped) e = -1;
         for (std::string line; std::getline(in, line);) {
             std::istringstream s(line);
             std::string key; s >> key;
             if (key == "enabled") s >> enabled;
             else if (key == "version") s >> version;
-            else if (key == "tools") s >> toolsGiven;
             else if (key == "keep") s >> keep;
             else if (key == "theirs") { int n = 0; std::string id; if (s >> n && std::getline(s >> std::ws, id) && n >= TAKEN && n <= DUE) theirs[id] = n; }
             else if (key == "saved") s >> gameSaved;
@@ -884,7 +849,7 @@ struct Survival {
                 bag.push_back(o); had(o);
             } else if (key == "equipped") {
                 std::vector<int> on; for (int e; s >> e;) on.push_back(e);
-                if (on.size() == 9) on = {on[0], on[1], on[2], on[3], on[6]};  // from when the game's other building tools were gear, too
+                // (Earlier versions had the game's building tools after these.)
                 for (int slot = 0, e; slot < SLOT_COUNT && slot < int(on.size()); slot++)
                     if (e = on[size_t(slot)]; e >= 0 && e < (int)remap.size() && remap[e] >= 0 && def(bag[remap[e]].def)->slot == slot) equipped[slot] = remap[e];
             }

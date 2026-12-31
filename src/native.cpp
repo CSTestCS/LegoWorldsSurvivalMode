@@ -5,7 +5,7 @@
 // which. This file passes that on: it turns a place into the item it holds, with the function the game itself has for making one
 // kind of item from another, and shows it in the backpack under its name. Empty places are out of sight.
 // Taking an item out of the backpack arms the player or puts armor on, and chests give items like these.
-// The game's Landscape Tool is here too: whether it may be used. The other building tools are left alone.
+// The game's building tools are left alone.
 //
 // The places below belong to the last Steam version of the game. If the code there is different, nothing is touched. Should one
 // of the game's functions fail when it is used from here, this part switches itself off and the game goes on.
@@ -153,8 +153,9 @@ static int hides(const std::string& place) {  // 1: a helmet, 2: a chestplate, 0
 #include "outfits.h"
 template <class F> static void each(const void* list, size_t head, F&& f) { int left = 200; for (uint8_t* n = look(list, head); n && left--; n = look(n, 0)) if (uint8_t* item = look(n, 0x10)) f(item); }
 #include "wearcape.h"
-static void cover(uint8_t* who, bool head, bool back) {
-    static std::set<uint8_t*> hidden; static uint8_t *owner, *pool; static std::map<int, int> places; if (!head && !back && hidden.empty()) return;
+// legs: the boots or trousers a character of the player's own always has on, under the ones they wear now.
+static void cover(uint8_t* who, bool head, bool back, bool legs) {
+    static std::set<uint8_t*> hidden; static uint8_t *owner, *pool; static std::map<int, int> places; if (!head && !back && !legs && hidden.empty()) return;
     uint8_t* body = look(who, 0x80); if (body != owner) { hidden.clear(); owner = body; pool = nullptr; } if (!body) return;
     if (!pool) {
         safely("What the character has on", [&] { uint8_t* kind = call<uint8_t*>(0xA08DC0, who); pool = kind ? call<uint8_t*>(0xD34350, kind) : nullptr; }); if (!pool) return;
@@ -163,9 +164,9 @@ static void cover(uint8_t* who, bool head, bool back) {
     }
     std::set<uint8_t*> still; each(body, 0x360, [&](uint8_t* p) {
         if (cape::ours(p) || look(p, 0x10) == nullptr) return;
-        const int place = look<int>(p, 0x84); auto by = places.find(place); const int kind = by != places.end() ? by->second : cape::isCape(p) ? 2 : 0; if (!kind) return;
-        const uint8_t marks = look<uint8_t>(p, 0xB0); const bool ours = hidden.count(p), hide = kind == 1 ? head : back;
-        if (hide) { if (!(marks & kHidden)) { p[0xB0] = marks | kHidden; still.insert(p); static int told; if (told < 5) { told++; logLine("hidden under the %s: place %d", kind == 1 ? "helmet" : "chestplate", place); } } else if (ours) still.insert(p); }
+        const int place = look<int>(p, 0x84); auto by = places.find(place); const int kind = by != places.end() ? by->second : cape::isCape(p) ? 2 : look<int>(p, 0xB4) == 17 && (look<uint8_t>(p, 0xB1) == 30 || look<uint8_t>(p, 0xB1) == 31) ? 3 : 0; if (!kind) return;
+        const uint8_t marks = look<uint8_t>(p, 0xB0); const bool ours = hidden.count(p), hide = kind == 1 ? head : kind == 2 ? back : legs;
+        if (hide) { if (!(marks & kHidden)) { p[0xB0] = marks | kHidden; still.insert(p); static int told; if (told < 5) { told++; logLine("hidden under the %s: place %d", kind == 1 ? "helmet" : kind == 2 ? "chestplate" : "leggings", place); } } else if (ours) still.insert(p); }
         else if (ours) p[0xB0] = marks & uint8_t(~kHidden);
     });
     hidden = still;
@@ -214,35 +215,13 @@ static void tick(uint8_t* who) {
     g_game.held(held);
 }
 
-// --- The game's building tools --------------------------------------------------------------------------------------------------
-// Every character that can build has a manager with one tool of each kind, and the number of the kind that is out. All of them but one are
-// the game's own business: nothing here looks at what the Discovery, Copy, Build and Paint Tool do, or changes it. The Landscape Tool is
-// gear. It does its work through a function that may answer that nothing happened, and that is where the rules say no.
-static constexpr uint32_t kManager = 0xFFFE10; static constexpr int kLandscape = 7, kKinds = 13;  // the first seven kinds are what the Landscape Tool can do
-static constexpr uint32_t kTools[kLandscape] = {0x8348, 0x8348, 0x8348, 0x8360, 0x8360, 0x8378, 0x8378};         // where the manager has it, by kind
-static std::atomic<uint8_t*> g_manager; static std::atomic<bool> g_tools, g_flying; static std::atomic<int> g_kind{-1}; static std::atomic<double> g_usedAt{-99};
-static int kindOut(uint8_t* manager) { const int k = manager ? look<int>(manager, 0x120) : -1; return k >= 0 && k < kKinds ? k : -1; }
-static void followTools(uint8_t* who) {
-    uint8_t *m = nullptr, *part = who + 0x378, *table = look(part, 0); if (table > g_base && table < g_base + 0x4000000) safely("The tools", [&] { m = call<uint8_t*>(kManager, part); });
-    g_manager = m; g_kind = kindOut(m);
-}
-// Whether it is the Landscape Tool in the player's hands. Other people in the world have tools too.
-static bool isLandscape(uint8_t* tool) { if (!g_on || !g_tools || !tool) return false; uint8_t* m = g_manager; const int kind = kindOut(m); return kind >= 0 && kind < kLandscape && look(m, kTools[kind]) == tool; }
-static void refuse(const std::string& why) { static double next; const double now = seconds(); if (now >= next) { next = now + 2; g_game.messages.push_back(why); } }  // g_lock held
+// --- What survival mode takes away ---------------------------------------------------------------------------------------------
+// That is flying, and nothing else. The Discovery, Landscape, Copy, Build and Paint Tool are the game's own business: nothing here looks at
+// what they do, or changes it.
 // g_lock is never held while the game works: it has other threads change the ground, and those come by the mod as well.
+static std::atomic<bool> g_flying;
+static void refuse(const std::string& why) { static double next; const double now = seconds(); if (now >= next) { next = now + 2; g_game.messages.push_back(why); } }  // g_lock held
 static bool surviving() { std::lock_guard<std::mutex> l(g_lock); return g_game.enabled; }
-typedef uint8_t (*UseFn)(uint8_t*, int, uint8_t); static UseFn g_use;
-static uint8_t hkUse(uint8_t* tool, int what, uint8_t hold) {  // what: 0 does the work, 2 ends it. Asked again every frame while the button is held
-    if (!isLandscape(tool) || !surviving()) return g_use(tool, what, hold);
-    static double asked = -9, ready; const double now = seconds();
-    {
-        std::lock_guard<std::mutex> l(g_lock); std::string why; if (what != 2 && !g_game.hasTool(sm::LANDSCAPE, why)) { refuse(why); return 0; }
-        if (what == 0) { const bool held = now - asked < .12; asked = now; if (held && now < ready) return 0; }  // a new click always counts
-    }
-    g_usedAt = now; const uint8_t done = g_use(tool, what, hold);
-    if (done && what == 0) { std::lock_guard<std::mutex> l(g_lock); ready = now + g_game.toolDelay(sm::LANDSCAPE); }
-    return done;
-}
 // The first three worlds of a new game teach how it is played, and what is in their chests is part of that. The game asks itself the same,
 // for quests that wait until later.
 static constexpr uint32_t kLoading = 0x1009E10, kFirst = 0xFF94F0; static std::atomic<bool> g_firsts;
@@ -257,18 +236,11 @@ static uintptr_t hkFly(void* system, uint8_t* who) {
     if (g_on && who && who == player() && surviving()) return 0;
     return g_fly(system, who);
 }
-static void installTools(bool test) {
+static void installFlying(bool test) {
     const uint8_t loading[] = {0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x89, 0xA0}, first[] = {0x8B, 0x89, 0x4C, 0x01, 0, 0, 0xE9}; g_firsts = test || (patch::same(g_base + kLoading, loading, sizeof loading) && patch::same(g_base + kFirst, first, sizeof first)); if (!g_firsts) logLine("the first worlds: the game's code is different, so they are like the others");
-    const uint8_t manager[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0xFF, 0x90, 0xE8, 0, 0, 0};
-    if (!test && !patch::same(g_base + kManager, manager, sizeof manager)) logLine("tools: the game's code at %x is different, so this is off", kManager);
-    else g_tools = patch::put(g_base, {{0x10DD120, {0x48, 0x8B, 0xC4, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xB8}, (void*)hkUse, (void**)&g_use}}, "Landscape Tool");
     if (sm::readFile(g_dir / L"forge.txt").find("flying=1") != std::string::npos) logLine("flying stays, as chosen in Survival Forge");
     else g_flying = patch::put(g_base, {{0x139B2B0, {0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0xDA, 0xFF, 0x90, 0x70, 0x01, 0x00, 0x00}, (void*)hkFly, (void**)&g_fly}}, "flying");
 }
-int tool() { const int k = g_on && g_tools ? int(g_kind) : -1; return k >= 0 && k < kLandscape ? int(sm::LANDSCAPE) : -1; }
-// The ground changes a moment after a tool was used. With another building tool out by then, it may be the work of that one, which is free.
-int usedTool() { const int k = g_on && g_tools ? int(g_kind) : -1; return k >= 0 ? tool() : seconds() - g_usedAt < 5 ? int(sm::LANDSCAPE) : -1; }
-bool toolsActive() { return g_on && g_tools; }
 bool flyingActive() { return g_on && g_flying; }
 
 #include "pickups.h"
@@ -286,9 +258,8 @@ static void hkFrame(float step) {
         static bool told, missed; if (who && !told) { told = true; logLine("the player's character is found"); }
         if (!who && !told && !missed && now - first > 60) { missed = true; uint8_t* all = look(g_base, kPlayers); logLine("the player's character isn't found yet (players %d, first %d, controls %d, characters %d)", !!all, !!look(all, 0xA8), !!look(look(all, 0xA8), 0xD0), !!look(g_base, kCharacters)); }
         if (who != last) { last = who; since = now; if (!who) scene::playerAt(nullptr); }
-        if (who) { bool head, back; { std::lock_guard<std::mutex> l(g_lock); head = g_game.enabled && scene::covered(models::HEAD); back = g_game.enabled && (scene::covered(models::TORSO) || cape::fromArmor()); } cover(who, head, back); }
+        if (who) { bool head, back, legs; { std::lock_guard<std::mutex> l(g_lock); head = g_game.enabled && scene::covered(models::HEAD); back = g_game.enabled && (scene::covered(models::TORSO) || cape::fromArmor()); legs = g_game.enabled && (scene::covered(models::LEG_RIGHT) || scene::covered(models::LEG_LEFT)); } cover(who, head, back, legs); }
         if (who) { const float p[3] = {look<float>(who, 0x180), look<float>(who, 0x184), look<float>(who, 0x188)}; scene::playerAt(p); }
-        if (who && g_tools) followTools(who); else { g_manager = nullptr; g_kind = -1; }
         if (g_on && who && now - since > 5 && now >= next) { next = now + .25; safely("The backpack", [&] { tick(who); }); }
         static double cloth; if (cape::g_on && who && now - since > 3 && now >= cloth) { cloth = now + .1; safely("Capes", [&] { cape::tick(who); }, &cape::g_on); }
     }
@@ -438,7 +409,7 @@ void install(bool backpack) {
     AddVectoredExceptionHandler(0, onError);
     g_on = patch::put(g_base, {{0xA22FE0, {0x48, 0x8B, 0xC4, 0x55, 0x48, 0x8D, 0x68, 0xA1, 0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00}, (void*)hkFrame, (void**)&g_frame}, {0xB7EF49, frame, (void*)hkTake, (void**)&g_take}, {0x1390840, frame, (void*)hkLoot, (void**)&g_loot},
         {0x1A2940, {0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x53, 0x55, 0x56, 0x41, 0x54}, (void*)hkFind, (void**)&g_find}, {0x1AE900, {0x40, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x28, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkRead, (void**)&g_read}}, "backpack");
-    if (g_on) { installTools(test); drops::install(test); cape::install(test); trades::install(test); survive::install(test); surprise::install(test); editor::install(test); }
+    if (g_on) { installFlying(test); drops::install(test); cape::install(test); trades::install(test); survive::install(test); surprise::install(test); editor::install(test); }
     if (g_on && (!g_icons.empty() || !in.bases.empty())) patch::put(g_base, {{0x52A5F0, {0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x70}, (void*)hkIcon, (void**)&g_icon}, {0x52A3F0, {0x40, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x49, 0x8B, 0xF0, 0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xD9}, (void*)hkSprite, (void**)&g_sprite}}, "icon");
 }
 }  // namespace native

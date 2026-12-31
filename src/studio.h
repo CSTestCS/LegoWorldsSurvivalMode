@@ -70,10 +70,6 @@ inline Mesh simpleShape(const sm::ItemDef& d) {  // used until a model is import
         prism(m, no, {.1f, .35f, .1f});
         { prism(m, {0, .38f, 0}, {.38f, .07f, .12f}); prism(m, {0, 1.25f, 0}, {.16f, .85f, .05f}, .45f); }
     }
-    if (d.slot > sm::WEAPON) {  // the Landscape Tool: a grip, a barrel and a head
-        prism(m, no, {.12f, .32f, .12f}); prism(m, {0, .45f, .1f}, {.2f, .22f, .4f});
-        prism(m, {0, .45f, .75f}, {.5f, .06f, .25f}); prism(m, {0, .25f, 1.0f}, {.5f, .25f, .05f});
-    }
     return m;
 }
 
@@ -388,7 +384,7 @@ inline std::vector<sm::ItemDef> loadGear(const fs::path& game, const World& w) {
     auto v = w.gear; for (auto& d : v) { if (d.hidden) continue; std::string t = sm::readFile(gearDir(game) / (d.id + ".txt")); if (t.empty()) continue; sm::ItemDef m = sm::gearDef(d.id, t); d.power = m.power; d.durability = m.durability; if (t.find("studs=") != t.npos || m.price != sm::plainPrice(d)) d.price = m.price; d.materialTint = m.materialTint; d.dig = m.dig; }
     return v;
 }
-inline std::vector<sm::ItemDef> allItems(const fs::path& game, const World* w) { auto v = sm::builtinItems(); if (w) sm::addGear(v, loadGear(game, *w)); for (auto& d : sm::loadItems(modDir(game) / "items")) v.push_back(d); return v; }
+inline std::vector<sm::ItemDef> allItems(const fs::path& game, const World* w) { std::vector<sm::ItemDef> v; if (w) sm::addGear(v, loadGear(game, *w)); for (auto& d : sm::loadItems(modDir(game) / "items")) v.push_back(d); return v; }
 
 inline void copyOutfit(const content::Catalog& c, const std::string& from, content::NewCharacter& n) { n.parts.clear(); for (auto& p : c.outfit(from)) n.parts[p.first] = {p.second}; if (auto* q = c.find(from)) { n.moves = n.voice = q->id; n.weapon = ""; } }
 // From one of the player's own: everything but who it is, where it lives and how it is unlocked. The Survivor is the player, so nothing about behaviour goes to or from them.
@@ -443,7 +439,7 @@ inline std::string unlockProblem(const content::NewCharacter& c, const std::vect
     return (std::any_of(items.begin(), items.end(), [&](auto& d) { return d.id == c.unlock.what && !d.hidden; }) ? "That can't be done: the player only gets this item by unlocking them." : "The item it takes no longer exists, or isn't offered.") + then;
 }
 inline void writeGear(const World& w, const fs::path& game, const content::Template& base, const std::vector<sm::ItemDef>& items, Report& rep, const Progress& say) {
-    const fs::path dir = modDir(game) / "models"; std::string stamp = stampOf(game, "# 3 ") + " " + base.path; bool fresh = sm::readFile(dir / "gear.stamp") == stamp; std::vector<sm::ItemDef> gear; int n = 0, bad = 0;
+    const fs::path dir = modDir(game) / "models"; std::string stamp = stampOf(game, "# 4 ") + " " + base.path; bool fresh = sm::readFile(dir / "gear.stamp") == stamp; std::vector<sm::ItemDef> gear; int n = 0, bad = 0;
     for (auto& d : items) if (d.game) {
         const std::string name = d.id + "." + models::kPieceIds[models::HAND] + ".mesh"; std::error_code ec; if (n++ % 20 == 0) say("Preparing the game's weapons and tools (" + std::to_string(n) + ")");
         if (!fresh || !fs::exists(dir / name, ec)) try {
@@ -520,7 +516,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
             const Shaped whole = wholeOf(d); if (!d.model.empty() || !d.extras.empty()) for (size_t i = 0; i < all.pictures.size(); i++) if (all.pictures[i].w) { auto b = tex::encodeDds(all.pictures[i], false); put(d.id + (i ? "." + std::to_string(i) : "") + ".dds", std::string(b.begin(), b.end())); }
             { std::string where; const size_t n = all.pictures.size(); auto b = tex::encodeDds(drawIcon(whole.mesh, models::joined(whole.pictures), models::kPicture, sm::sideOf(n), n > 1 ? &where : nullptr), true); put(d.id + ".icon.dds", std::string(b.begin(), b.end())); if (n > 1) put(d.id + ".icon.map", where); }
             const bool armor = d.slot < sm::WEAPON; const Bent bent = !armor || !w.rig.ok() ? Bent() : d.bends ? bendable(m, d, w.rig) : rigid(m, d, w.rig);
-            if (armor || d.custom || d.slot > sm::WEAPON) { const Hang loose = {models::LOOSE, armor ? d.slot == sm::HEAD ? 3 : d.slot == sm::LEGS ? 8 : 9 : 0, 0}; gsc::Mesh low = pieceMesh(whole.mesh, d, loose, 1500), g = armor ? pieceMesh(whole.mesh, d, loose) : gsc::Mesh(); put(d.id + ".low", lowToFile(low)); if (armor) { base.orient(g); put(d.id + "." + models::kPieceIds[models::LOOSE] + ".mesh", models::toFile(models::pack(g, base.streams))); } }
+            if (armor || d.custom) { const Hang loose = {models::LOOSE, armor ? d.slot == sm::HEAD ? 3 : d.slot == sm::LEGS ? 8 : 9 : 0, 0}; gsc::Mesh low = pieceMesh(whole.mesh, d, loose, 1500), g = armor ? pieceMesh(whole.mesh, d, loose) : gsc::Mesh(); put(d.id + ".low", lowToFile(low)); if (armor) { base.orient(g); put(d.id + "." + models::kPieceIds[models::LOOSE] + ".mesh", models::toFile(models::pack(g, base.streams))); } }
             for (auto& h : hangs(d.slot)) {
                 const std::string n = d.id + "." + models::kPieceIds[h.piece]; gsc::Mesh g; rig::Rigged r; if (bentPiece(bent, h, w.rig, base.streams, g, r)) put(n + ".bend", rig::toFile(r)); else g = pieceMesh(m, d, h);
                 base.orient(g); put(n + ".mesh", models::toFile(models::pack(g, base.streams)));
@@ -591,7 +587,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
         }
         { std::string h; for (auto& c : people) if (c.id != "survivor" && hearts::kInGame[c.hearts]) h += "LWSM_" + c.id + " " + std::to_string(hearts::kInGame[c.hearts]) + "\n"; sm::writeFile(mod / "hearts.txt", h); }
         sm::writeFile(mod / "unlocks.txt", sm::unlocksToText(locks)); sm::writeFile(mod / "chances.txt", sm::chancesToText(chances));
-        std::string foods; for (auto& i : w.catalog.items.all) if (!i.block.empty() && i.id.compare(0, 12, "FirstPerson_") && !sm::gamesTool(i.id)) if (const int much = std::max(sm::foodValue(i.id), sm::foodValue(i.label))) foods += i.id + " " + std::to_string(much) + "\n";
+        std::string foods; for (auto& i : w.catalog.items.all) if (!i.block.empty() && i.id.compare(0, 12, "FirstPerson_") && !sm::gamesTool(i.id)) if (const int much = w.catalog.items.food(i)) foods += i.id + " " + std::to_string(much) + "\n";
         sm::writeFile(mod / "foods.txt", foods);
     }
     // "<item>|<material>", as something the player's own characters carry or wear.
@@ -604,8 +600,8 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
         auto find = [&](const std::string& id) { const content::GameItem* i = id.empty() ? nullptr : w.catalog.items.find(id); return i && !i->block.empty() ? i : nullptr; };
         int skipped = 0; for (auto& g : w.gear) if (g.id == sm::starterWeapon(w.gear)) fresh.usual = find(g.source);
         std::map<const content::GameItem*, std::string> used; std::map<std::string, const content::GameItem*> likes;
-        for (auto& d : items) if (d.game || shaped.count(d.id)) {  // the Landscape Tool too: it can be dropped
-            const content::GameItem* like = nullptr; if (d.slot <= sm::WEAPON) for (const std::string& k : {d.game ? d.source : d.like, d.model.compare(0, 5, "item:") ? std::string() : d.model.substr(5)}) if (!like) like = find(k); if (!like) like = fresh.usual;
+        for (auto& d : items) if (d.game || shaped.count(d.id)) {
+            const content::GameItem* like = nullptr; for (const std::string& k : {d.game ? d.source : d.like, d.model.compare(0, 5, "item:") ? std::string() : d.model.substr(5)}) if (!like) like = find(k); if (!like) like = fresh.usual;
             gsc::Mesh low; if (!like || !lowFromFile(sm::readFile(mod / "models" / (d.id + ".low")), low)) { skipped++; continue; }
             if (d.game && d.hidden && !lent.count(d.id)) { likes[d.id] = like; continue; }  // one that is always the same doesn't need a place
             std::string& type = used[like]; if (type.empty()) { type = like->id; if (!w.catalog.items.collectable(*like)) { char t[24]; snprintf(t, sizeof t, "LWSM_like_%03d", int(fresh.patterns.size()) + 1); type = t; fresh.patterns.push_back({type, like}); standins += "pattern " + type + "\n"; } }

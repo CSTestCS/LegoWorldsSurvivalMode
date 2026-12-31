@@ -13,11 +13,12 @@ static std::vector<ItemType> types; static List owned, people; static int blocks
 struct Held { uint8_t b[0x100]; ItemType* type; uint8_t item[0x200]; }; static Held* first; static uint8_t bag[0x200];
 // What a character has on: parts in named places, each with a mark that says whether it is drawn.
 struct Node { Node *next, *before; void* item; }; struct Place { void* a; int id; int pad; const char* name; }; struct Part { uint8_t b[0x100]; bool hidden() const { return b[0xB0] & 4; } };
-static uint8_t body[0x400], kind[0x400]; static Part hat, hair, cape, neck, torso;
+static uint8_t body[0x400], kind[0x400]; static Part hat, hair, cape, neck, torso, boots[2];  // boots: what a character of the player's own always has on, past the places that have a name
 static void dress(uint8_t* owner = nullptr) {
-    static const struct { Part* p; int id; const char* name; } all[] = {{&torso, 2, "Torso"}, {&hat, 4, "Hat(FaceTexAnims)"}, {&hair, 5, "SkinnedHair"}, {&cape, 7, "Cape"}, {&neck, 9, "Neck"}}; static Node a[6], b[5]; static Place places[6] = {{}, {}, {}, {}, {}, {nullptr, 31, 0, "Torso_Attachment"}}; a[5] = {nullptr, nullptr, &places[5]};  // nothing is in the last one
-    for (int i = 0; i < 5; i++) { places[i] = {nullptr, all[i].id, 0, all[i].name}; a[i] = {&a[i + 1], nullptr, &places[i]}; b[i] = {i < 4 ? &b[i + 1] : nullptr, nullptr, all[i].p}; memset(all[i].p->b, 0, 0x100); void* o = owner ? owner : body; memcpy(all[i].p->b + 0x10, &o, 8); memcpy(all[i].p->b + 0x84, &all[i].id, 4); all[i].p->b[0xB0] = 0x40; }
+    static const struct { Part* p; int id; const char* name; } all[] = {{&torso, 2, "Torso"}, {&hat, 4, "Hat(FaceTexAnims)"}, {&hair, 5, "SkinnedHair"}, {&cape, 7, "Cape"}, {&neck, 9, "Neck"}}; static Node a[6], b[7]; static Place places[6] = {{}, {}, {}, {}, {}, {nullptr, 31, 0, "Torso_Attachment"}}; a[5] = {nullptr, nullptr, &places[5]};  // nothing is in the last one
+    for (int i = 0; i < 5; i++) { places[i] = {nullptr, all[i].id, 0, all[i].name}; a[i] = {&a[i + 1], nullptr, &places[i]}; b[i] = {&b[i + 1], nullptr, all[i].p}; memset(all[i].p->b, 0, 0x100); void* o = owner ? owner : body; memcpy(all[i].p->b + 0x10, &o, 8); memcpy(all[i].p->b + 0x84, &all[i].id, 4); all[i].p->b[0xB0] = 0x40; }
     { const int four = 4, ten = 10; memcpy(cape.b + 0x80, &four, 4); cape.b[0xB1] = 9; memcpy(cape.b + 0xB4, &ten, 4); }
+    for (int i = 0; i < 2; i++) { b[5 + i] = {i ? nullptr : &b[6], nullptr, &boots[i]}; memset(boots[i].b, 0, 0x100); void* o = owner ? owner : body; const int id = 100 + i, layer = 17; memcpy(boots[i].b + 0x10, &o, 8); memcpy(boots[i].b + 0x84, &id, 4); boots[i].b[0xB0] = 0x40; boots[i].b[0xB1] = uint8_t(30 + i); memcpy(boots[i].b + 0xB4, &layer, 4); }
     void *x = a, *y = b; memcpy(kind + 0x100, &x, 8); memcpy(body + 0x360, &y, 8);
 }
 
