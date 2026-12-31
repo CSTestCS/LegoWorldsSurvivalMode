@@ -9,6 +9,7 @@
 #pragma once
 #include <cstring>
 #include "rules.h"
+#include "tex.h"
 
 namespace copies {
 struct Name { int model = 0, copy = 0; bool textures = false, scene = false; size_t from = 0, to = 0; };  // from, to: the part of the path that only a copy has
@@ -37,6 +38,6 @@ inline std::string pictureOf(const std::string& model) { const size_t slash = mo
 inline void fill(const sm::Shape& s, const Name& name, size_t at, uint8_t* bytes, size_t n) {
     auto put = [&](size_t where, int value) { if (where >= at && where - at < n) bytes[where - at] = uint8_t(value); };
     if (name.scene || name.textures) for (size_t id : name.scene ? s.sceneIds : s.textureIds) { put(id, name.copy); put(id + 1, name.copy >> 8); put(id + 2, 1); }
-    if (name.textures) for (size_t m : s.marks) for (size_t half : {0, 8}) { put(m + half + 4, name.copy); put(m + half + 5, name.copy >> 8); }
+    if (name.textures) for (size_t m : s.marks) for (int i = 0; i < 4; i++) put(m + 12 + size_t(i), int(tex::markDigits(name.copy) >> (8 * i)));
 }
 }  // namespace copies

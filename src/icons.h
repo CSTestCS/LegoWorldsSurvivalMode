@@ -93,6 +93,14 @@ public:
         const GameModel m = readModel(w_.files, w_.finder->part(p->main.path, p->special)); const Mat at = mul(moveBy(hangingFrom(pool.name, p->locator, m)), adjusted(c, pivotOf(pool.name, p->locator)));
         for (auto& b : m.bits) if (!b.glass) { Layer l; l.mesh = b.mesh; for (auto& v : l.mesh) { v.p = apply(at, v.p); v.n = turn(at, v.n); } l.im = b.picture; const float own_[3] = {t.r, t.g, t.b}; if (c.recolor) std::copy_n(c.color, 3, l.color); else if (p->main.tinted) std::copy_n(own_, 3, l.color); else if (m.tinted) std::copy_n(m.tint, 3, l.color); on_.push_back(std::move(l)); }
     }
+    tex::Image mainColor(const std::string& spot) const {  // what a part of the body has most of
+        auto p = paint_.find(spot); if (p == paint_.end() || (!p->second.im.w && !p->second.colored)) return {};
+        float c[3]; std::copy_n(p->second.color, 3, c); std::map<int, std::array<double, 4>> seen; const std::array<double, 4>* most = nullptr;
+        const tex::Image& im = p->second.im; for (size_t i = 0; i + 3 < im.px.size(); i += 4) if (im.px[i + 3] > 127) { auto& s = seen[im.px[i] >> 4 << 8 | im.px[i + 1] >> 4 << 4 | im.px[i + 2] >> 4]; for (size_t k = 0; k < 3; k++) s[k] += im.px[i + k]; s[3]++; }
+        for (auto& s : seen) if (!most || s.second[3] > (*most)[3]) most = &s.second;
+        if (most) for (size_t k = 0; k < 3; k++) c[k] = float((*most)[k] / (*most)[3] / 255);
+        tex::Image o; o.w = o.h = 8; for (int i = 0; i < 64; i++) for (int k = 0; k < 4; k++) o.px.push_back(k == 3 ? 255 : uint8_t(std::clamp(c[k], 0.f, 1.f) * 255 + .5f)); return o;
+    }
     // What there is to draw: these parts of the body (all of it if there are none), and everything that is worn.
     std::vector<Layer> layers(const std::set<std::string>& only = {}) const {
         std::vector<Layer> v = on_; bool head = false;
@@ -118,6 +126,13 @@ inline tex::Image partIcon(const World& w, const content::Built& b) {
     }
     if (!l.empty()) return paint(l, pool == "FaceTex" ? mul(rotate(1, -12), rotate(0, 6)) : iconView());
     Layer flat; prism(flat.mesh, {}, {1, 1, .01f}); flat.im = b.picture; return paint({flat}, scaleBy(1));  // the body couldn't be read, so just the picture
+}
+// Someone's head with their face on it, for the character editor, and what of the head is behind the face.
+inline tex::Image faceIcon(const World& w, const std::vector<content::Built>& built, const content::Choice& head, const content::Choice& face) { Figure f(w, built); f.wear("Head Front", head); f.wear("FaceTex", face); return paint(f.layers({"Head Front", "Head Back"}), mul(rotate(1, -12), rotate(0, 6))); }
+inline tex::Image headBehindFace(const World& w, const std::vector<content::Built>& built, const content::Choice& head) {
+    if (!head.key.compare(0, 5, "lwsm:")) for (auto& b : built) if (b.part.id == head.key.substr(5) && b.part.model) return b.under;
+    Figure f(w, built); f.wear("Head Front", head); FaceOn on; on.on = true; on.map = w.face; for (auto& l : f.layers({"Head Front"})) if (tex::Image im = behindFace(l.mesh, on, l.im, l.color); im.w) return im;
+    return f.mainColor("Head Front");  // the game's head couldn't be read or is somewhere else: one color
 }
 // Head and shoulders of a character.
 inline tex::Image portrait(const World& w, const std::vector<content::Built>& built, const content::NewCharacter& who, std::vector<std::string>* notes = nullptr) {

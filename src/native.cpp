@@ -26,7 +26,7 @@ template <class R = uintptr_t, class... A> static R call(uint32_t where, A... a)
 
 // The functions used from here, with how each starts.
 static constexpr struct { uint32_t at; uint8_t start[5]; } kUsed[] = {
-    {0x522300, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x6958E0, {0x48, 0x89, 0x5C, 0x24, 0x08}}, {0x6A74D0, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x138F9B0, {0x4C, 0x89, 0x44, 0x24, 0x18}},
+    {0x522300, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x6958E0, {0x48, 0x89, 0x5C, 0x24, 0x08}}, {0x6A74D0, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x6A7F80, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0x138F9B0, {0x4C, 0x89, 0x44, 0x24, 0x18}},
     {0x6F5010, {0x48, 0x8B, 0x41, 0x20, 0x4C}}, {0x1391D60, {0x48, 0x89, 0x5C, 0x24, 0x08}}, {0x0B0170, {0x48, 0x89, 0x74, 0x24, 0x18}}, {0x1392200, {0x40, 0x53, 0x48, 0x83, 0xEC}},
     {0x696870, {0x89, 0x54, 0x24, 0x10, 0x48}}, {0x6A1BD0, {0x48, 0x85, 0xD2, 0x74, 0x49}}, {0x6E68D0, {0x40, 0x55, 0x56, 0x48, 0x83}}, {0xD34350, {0x48, 0x8B, 0x81, 0xE8, 0x00}},
     {0xA08DC0, {0x40, 0x53, 0x48, 0x83, 0xEC}}, 
@@ -75,6 +75,14 @@ static uint8_t* typeOf(const std::string& name) { auto it = g_types.find(name); 
 static std::string nameOf(const uint8_t* type) { char n[33] = {}; for (size_t i = 0; type && i < 32; i++) if (!(n[i] = look<char>(type, 0x10 + i))) break; return n; }
 // How the player stands with an item or character: 0 unknown, 1 discovered, 2 owned, 3 owned and new.
 static int stateOf(uint8_t* list, const char* name, uint8_t** entry = nullptr) { uint8_t* e = call<uint8_t*>(0x6958E0, list, name); if (entry) *entry = e; return e ? call<int>(0x6A74D0, e, 0) : 0; }
+// The game keeps two of these for everything: how it is, and how it is going to be once the player was told. It tells them about everything
+// where the two differ ("new item!"), and makes them the same after that, which takes it a moment.
+static int comingOf(uint8_t* list, const char* name) { uint8_t* e = call<uint8_t*>(0x6958E0, list, name); return e ? std::max(call<int>(0x6A74D0, e, 0), call<int>(0x6A7F80, e, 0)) : 0; }
+// The player has it. Quietly: they had it all along, so both change at once and there is nothing to tell. It isn't marked as new either.
+static void give(uint8_t* list, uint8_t* type, bool quietly) { alignas(16) uint8_t nobody[0x20] = {}; call(0x138F9B0, list, type, (void*)nobody, uintptr_t(quietly)); if (!quietly) return;
+    uint8_t* e = nullptr; if (stateOf(list, (const char*)type + 0x10, &e) < 2 && e) { call(0x6F5010, e, 0, 1, 0); call(0x6F5010, e, 2, 1, 0); }  // it was about to be told
+    call(0x1392200, list, type);
+}
 static uint8_t* carried(uint8_t* who, uint8_t* type) { uint8_t* m = at<uint8_t*>(who, 0x780); return m ? call<uint8_t*>(0x696870, m, at<int>(type, 0x448), 0, uintptr_t(1), uintptr_t(0)) : nullptr; }
 static void putAway(uint8_t* who, uint8_t* entry) { uint8_t* m = at<uint8_t*>(who, 0x780); call(0x6A1BD0, m, entry); call(0x6E68D0, m, entry, 0x21); }
 static std::unordered_map<uint8_t*, std::string> g_named, g_is;  // the name of each place now, and what it is
@@ -85,7 +93,7 @@ static void show(uint8_t* type, const std::string& label) {
 static void lose(uint8_t* list, uint8_t* who, uint8_t* type) {
     uint8_t* entry = nullptr; if (stateOf(list, (const char*)type + 0x10, &entry) < 2 || !entry) return;
     if (uint8_t* c = who ? carried(who, type) : nullptr; c && c[0x94] == 3) putAway(who, c);
-    call(0x6F5010, entry, 0, 0, 0); call(0x1391D60, list, entry);
+    call(0x6F5010, entry, 0, 1, 0); call(0x1391D60, list, entry);  // 1: at once
 }
 static void takeAway(uint8_t* list, uint8_t* who, uint8_t* type) {
     lose(list, who, type);
@@ -166,15 +174,15 @@ static void cover(uint8_t* who, bool head, bool back) {
 static int kindNow();  // which building tool is out, by the game's own number
 
 // --- A few times a second ---------------------------------------------------------------------------------------------------------
-struct Item { int number, state; std::string type, label, like, model; };  // state: 0 not there, 1 in a chest or in the world, 2 owned
+struct Item { int number, state; std::string type, label, like, model; bool isNew = false; };  // state: 0 not there, 1 in a chest or in the world, 2 owned
 static void tick(uint8_t* who) {
-    std::vector<Item> items; std::set<std::string> people, unlocked, patterns; std::vector<int> picked; int held = -1, there = 0, mine = 0, inside = 0; int lost = 0; int request = g_request.exchange(-1);
+    std::vector<Item> items; std::set<std::string> people, unlocked, patterns; std::vector<int> picked, shown; int held = -1, there = 0, mine = 0, inside = 0; int lost = 0; int request = g_request.exchange(-1);
     {
         std::lock_guard<std::mutex> l(g_lock); if (g_game.stands.empty()) return;
         g_game.expire(seconds());
         std::unordered_map<int, std::pair<int, const sm::Owned*>> have; if (g_game.enabled) { for (auto& o : g_game.waiting) have[o.stand] = {1, &o}; for (auto& o : g_game.bag) have[o.stand] = {2, &o}; for (auto& x : g_game.dropped) have.erase(x.stand); }  // what is about to drop isn't the player's any more, and nothing to pick up yet
         for (auto& s : g_game.stands) { auto h = have.find(s.number); if (h != have.end()) if (const sm::ItemDef* d = g_game.def(h->second.second->def); d && g_game.locked(*d)) h = have.end();
-            if (h == have.end()) items.push_back({s.number, 0, s.type, "", "", ""}); else { const sm::Owned& o = *h->second.second; const std::string m = g_game.modelOf(o); auto k = g_game.like.find(o.def); items.push_back({s.number, !m.empty() && k != g_game.like.end() ? h->second.first : 0, s.type, g_game.label(o), k != g_game.like.end() ? k->second : "", m}); } }
+            if (h == have.end()) items.push_back({s.number, 0, s.type, "", "", ""}); else { const sm::Owned& o = *h->second.second; const std::string m = g_game.modelOf(o); auto k = g_game.like.find(o.def); items.push_back({s.number, !m.empty() && k != g_game.like.end() ? h->second.first : 0, s.type, g_game.label(o), k != g_game.like.end() ? k->second : "", m, o.isNew}); } }
         patterns = g_game.patterns;
         for (auto& d : g_game.defs) people.insert(d.owners.begin(), d.owners.end());
         for (auto& n : g_game.names) people.insert(n.first);
@@ -189,7 +197,10 @@ static void tick(uint8_t* who) {
         if (!become(type, i.like, i.model)) { takeAway(list, who, type); lost++; continue; }
         uint8_t* entry = nullptr; show(type, i.label); const bool owned = stateOf(list, (const char*)type + 0x10, &entry) >= 2; keepOut(entry);
         if (i.state == 1) { if (owned || type == hand || carried(who, type)) picked.push_back(i.number); }
-        else if (!owned) { alignas(16) uint8_t nobody[0x20] = {}; call(0x138F9B0, list, type, (void*)nobody, uintptr_t(0)); call(0x1392200, list, type); stateOf(list, (const char*)type + 0x10, &entry); keepOut(entry); }
+        else if (!owned) {  // the game forgets the mod's items with every world, so only what the player has just got is news
+            static std::map<int, double> since; const bool told = i.isNew && comingOf(list, (const char*)type + 0x10) >= 2; if (!told) since[i.number] = seconds();
+            if (!told || seconds() - since[i.number] > 8) { give(list, type, !i.isNew || told); stateOf(list, (const char*)type + 0x10, &entry); keepOut(entry); static int said; if (said < 40) { said++; logLine(i.isNew && !told ? "%s is new" : "%s is back in the backpack", i.label.c_str()); } }
+        } else if (i.isNew) shown.push_back(i.number);
         if (i.state == 2) { mine++; inside += stateOf(list, (const char*)type + 0x10) >= 2; }
         if (type == hand) held = i.number;
         if (i.number == request && i.state == 2) ((void (*)(void*, void*, uintptr_t))(g_base + 0xB7EF40))(who, type, 1);
@@ -202,6 +213,7 @@ static void tick(uint8_t* who) {
     static bool missed; if (lost && !missed) { missed = true; logLine("%d items have nothing to be like in this game", lost); }
     std::lock_guard<std::mutex> l(g_lock); if (folk) { g_game.unlocked = unlocked; g_game.locksKnown = true; }
     for (int n : picked) g_game.pickedUp(n);
+    for (int n : shown) for (auto& o : g_game.bag) if (o.stand == n) o.isNew = false;
     g_game.held(held);
 }
 

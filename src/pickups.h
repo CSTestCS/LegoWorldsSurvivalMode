@@ -67,7 +67,9 @@ static void jingle(uint8_t* who, const float* where) {
         ((void (*)(void*, void*, const void*, const float*, uintptr_t, float, float, uintptr_t, uintptr_t))(g_base + 0x7D6FB0))(sounds, who, g_base + kStudSound, pos, 0, .8f, some(1.05f, 1.2f), 0, 0);
 }
 // Where something drops: where it came from, or else next to the player.
-static void placeFor(const sm::Spot& from, const float* me, float* to, bool away = false, bool lost = true) {  // away: the player doesn't want it, so it lands out of reach
+static constexpr float kFar = 60;                                                        // further than anything the player digs up or beats
+static void placeFor(sm::Spot from, const float* me, float* to, bool away = false, bool lost = true) {  // away: the player doesn't want it, so it lands out of reach
+    if (from.known && !(std::fabs(from.at[0] - me[0]) < kFar && std::fabs(from.at[1] - me[1]) < kFar && std::fabs(from.at[2] - me[2]) < kFar)) { static int told; if (told < 3) { told++; logLine("something would drop at %.1f %.1f %.1f, but the player is at %.1f %.1f %.1f, so it drops next to them", from.at[0], from.at[1], from.at[2], me[0], me[1], me[2]); } from.known = false; }
     const bool here = lost && from.known && std::fabs(from.at[0] - me[0]) < .4f && std::fabs(from.at[1] - me[1]) < 1 && std::fabs(from.at[2] - me[2]) < .4f;  // the player was defeated right there: around them, not on top of them
     if (from.known && !here) { for (int i = 0; i < 3; i++) to[i] = from.at[i]; to[1] += .05f; return; }
     for (int tries = 0; tries < 12; tries++) {  // not inside a wall, if there is anywhere else

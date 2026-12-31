@@ -85,13 +85,36 @@ inline Image resize(const Image& a, int w, int h) {
 }
 inline int mipCount(int w, int h) { int n = 1; while (w > 1 || h > 1) { w = std::max(1, w / 2); h = std::max(1, h / 2); n++; } return n; }
 
-// Puts 16 bytes at the start of every size of the image that has room for them, in case the game skips the largest.
-inline void stamp(Bytes& o, const uint8_t* mark) {
-    const int bs = o[87] == '1' ? 8 : 16; size_t at = 128; int w = o[16] | o[17] << 8, h = o[12] | o[13] << 8;
-    for (int l = o[28]; l > 0; l--, w = std::max(1, w / 2), h = std::max(1, h / 2)) { const size_t n = size_t(std::max(1, (w + 3) / 4) * std::max(1, (h + 3) / 4) * bs); if (n >= 16 && at + n <= o.size()) memcpy(&o[at], mark, 16); at += n; }
+// A number (1 to 65535) in the first 16 bytes of a picture, so that the in-game mod can recognise it. Nobody can see it: the few pixels it is
+// in all get the color they have on average. Both colors of such a block are the same then, so which of them a pixel takes makes no
+// difference, and that is where the number is. (Models without places on their picture show exactly that corner all over.)
+inline constexpr uint32_t kMarked = 0x91248619u; inline constexpr uint8_t kMarkedClear[6] = {0x4A, 0x88, 0xAA, 0x48, 0xC5, 0x02};  // never 3, or never 6 and 7: those mean something else
+inline uint32_t markDigits(int number) { uint32_t o = 0, n = uint32_t(number) & 0xFFFF, check = (n * 40503u >> 7) % 243; for (int i = 0; i < 16; i++) { uint32_t& from = i < 11 ? n : check; o |= from % 3 << (2 * i); from /= 3; } return o; }
+inline int markNumber(uint32_t digits) { uint32_t n = 0; for (int i = 10; i >= 0; i--) n = n * 3 + (digits >> (2 * i) & 3); return n && n < 65536 && markDigits(int(n)) == digits ? int(n) : 0; }
+inline void mark(uint8_t* p, int number, bool alpha) {
+    auto even = [&](uint8_t* b, bool four, uint32_t bits) {
+        const uint16_t c0 = uint16_t(b[0] | b[1] << 8), c1 = uint16_t(b[2] | b[3] << 8); int pal[4][3] = {}, sum[3] = {}; from565(c0, pal[0]); from565(c1, pal[1]);
+        for (int k = 0; k < 3; k++) if (four || c0 > c1) { pal[2][k] = (2 * pal[0][k] + pal[1][k]) / 3; pal[3][k] = (pal[0][k] + 2 * pal[1][k]) / 3; } else pal[2][k] = (pal[0][k] + pal[1][k]) / 2;
+        for (int i = 0; i < 16; i++) for (int k = 0; k < 3; k++) sum[k] += pal[b[4 + i / 4] >> (i % 4 * 2) & 3][k];
+        const uint16_t c = uint16_t((sum[0] * 31 + 2040) / 4080 << 11 | (sum[1] * 63 + 2040) / 4080 << 5 | (sum[2] * 31 + 2040) / 4080); b[0] = b[2] = uint8_t(c); b[1] = b[3] = uint8_t(c >> 8); for (int i = 0; i < 4; i++) b[4 + i] = uint8_t(bits >> (8 * i));
+    };
+    if (!alpha) { even(p, false, kMarked); even(p + 8, false, markDigits(number)); return; }
+    uint64_t bits = 0; for (int i = 0; i < 6; i++) bits |= uint64_t(p[2 + i]) << (8 * i); int a[8] = {p[0], p[1]}, sum = 0; for (int i = 1; i < 7; i++) a[i + 1] = p[0] > p[1] ? ((7 - i) * p[0] + i * p[1]) / 7 : i < 5 ? ((5 - i) * p[0] + i * p[1]) / 5 : i == 5 ? 0 : 255;
+    for (int i = 0; i < 16; i++) sum += a[bits >> (3 * i) & 7];
+    p[0] = p[1] = uint8_t(sum / 16); memcpy(p + 2, kMarkedClear, 6); even(p + 8, true, markDigits(number));
 }
-// Encodes with a full mip chain. `mark` puts 16 bytes at the start of the image so the in-game mod can recognise it.
-inline Bytes encodeDds(const Image& src, bool alpha, const uint8_t* mark = nullptr) {
+inline int markAt(const uint8_t* p) {
+    auto digits = [](const uint8_t* b) { return uint32_t(b[4]) | uint32_t(b[5]) << 8 | uint32_t(b[6]) << 16 | uint32_t(b[7]) << 24; }; if (memcmp(p + 8, p + 10, 2)) return 0;
+    if (!memcmp(p, p + 2, 2) && digits(p) == kMarked) return markNumber(digits(p + 8));
+    return p[0] == p[1] && !memcmp(p + 2, kMarkedClear, 6) ? markNumber(digits(p + 8)) : 0;
+}
+// Marks every size of the image that has room for it, in case the game skips the largest.
+inline void stamp(Bytes& o, int number) {
+    const int bs = o[87] == '1' ? 8 : 16; size_t at = 128; int w = o[16] | o[17] << 8, h = o[12] | o[13] << 8;
+    for (int l = o[28]; l > 0; l--, w = std::max(1, w / 2), h = std::max(1, h / 2)) { const size_t n = size_t(std::max(1, (w + 3) / 4) * std::max(1, (h + 3) / 4) * bs); if (n >= 16 && at + n <= o.size()) mark(&o[at], number, bs == 16); at += n; }
+}
+// Encodes with a full mip chain. number: the in-game mod recognises the picture by it.
+inline Bytes encodeDds(const Image& src, bool alpha, int number = 0) {
     int bs = alpha ? 16 : 8, mips = mipCount(src.w, src.h); Bytes o(128, 0);
     auto put = [&](int at, uint32_t v) { for (int i = 0; i < 4; i++) o[at + i] = uint8_t(v >> (8 * i)); };
     put(0, 0x20534444); put(4, 124); put(8, 0xA1007); put(12, uint32_t(src.h)); put(16, uint32_t(src.w));
@@ -107,7 +130,7 @@ inline Bytes encodeDds(const Image& src, bool alpha, const uint8_t* mark = nullp
         }
         if (l + 1 < mips) m = half(m);
     }
-    if (mark) stamp(o, mark);
+    if (number) stamp(o, number);
     return o;
 }
 

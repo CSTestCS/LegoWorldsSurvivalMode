@@ -193,7 +193,9 @@ static void facesTest() {
             if (!strcmp(id, "same") || !strcmp(id, "survivor")) { CHECK(f[0]->path == "FaceTex_Grin" && f[0]->who[0] == cd::nameHash("Cowboy"));  // the same head, so the game's own face is as it should be
                 continue; } CHECK(f[0]->path.find("FaceTex_LWSM_") == 0);
             cd::File s(p.read("chars\\super_character\\facetex\\" + f[0]->path + ".cd")); const cd::Texture t = cd::readTexture(s.list("Texture")->at(0)); tex::Image im; CHECK(tex::decode(p.read(t.path + "_dx11.tex"), im)); if (strstr(t.path.c_str(), "smile")) continue;
-            CHECK(im.px[3] < 5 && im.px[(105 * size_t(im.w) + 130) * 4 + 3] > 250 && im.px[(105 * size_t(im.w) + 130) * 4] < 10);  // only the line is left, so a head of any color shows around it
+            const uint8_t* q = &im.px[(20 * size_t(im.w) + 20) * 4]; const int want[2][3] = {{90, 60, 30}, {250, 200, 10}}; const bool pale = !strcmp(id, "pale"); printf("%s has %d %d %d behind the face\n", id, q[0], q[1], q[2]);
+            CHECK(im.px[(105 * size_t(im.w) + 130) * 4] < 10); for (int k = 0; k < 3; k++) CHECK(pale ? q[k] > 235 : std::abs(q[k] - want[*id == 'n'][k]) < 9);  // the line on the color of their head: the game shows nothing through a face
+            for (size_t i = 3; i < im.px.size(); i += 4) if (im.px[i] != 255) { CHECK(!"nothing is see-through"); break; }
         }
         CHECK(faces.size() == 7); cd::File l(p.read("chars\\badger_facetex.cpj")); std::set<std::string> listed; for (auto& r : *l.list("Char Def Files")) listed.insert(cd::readEntry(r).name); for (auto& f : faces) CHECK(f == "FaceTex_Grin" || listed.count(f));
     } catch (std::exception& e) { CHECK(!"no exception"); printf("  %s\n", e.what()); }
@@ -279,7 +281,14 @@ int main(int argc, char** argv) {
     }
     {   // shapes
         for (int slot : {sm::HEAD, sm::TORSO, sm::LEGS, sm::WEAPON}) for (auto& h : studio::hangs(slot)) { sm::ItemDef d; d.slot = slot; studio::Mesh tube; studio::cylinder(tube, {0, 0, 0}, .4f, .5f); gsc::Mesh g = studio::pieceMesh(tube, d, h); CHECK(slot == sm::WEAPON || studio::simpleShape(d).empty()); CHECK(g.idx.size() > 30); models::Mesh m = models::pack(g, gsc::Model(model()).streams), back; CHECK(models::fromFile(models::toFile(m), back) && back.idx == m.idx); gsc::Mesh low; CHECK(studio::lowFromFile(studio::lowToFile(g), low) && low.idx == g.idx && !studio::lowFromFile(studio::lowToFile(g).substr(1), low)); }
-        for (int k : {1, 7, 980, 32767}) { uint8_t id[16]; models::mark(k, id); CHECK(models::findMark(id) == k); }
+        {   // the number in a picture can be read, and not be seen
+            tex::Image im; im.w = im.h = 32; for (int i = 0; i < 1024; i++) for (int v : {244, 241 - i % 32, 236, 255 - i / 64}) im.px.push_back(uint8_t(v));
+            for (bool clear : {false, true}) for (int k : {1, 7, 980, 8195, 32767, 65535}) {
+                const Bytes a = tex::encodeDds(im, clear), b = tex::encodeDds(im, clear, k); CHECK(!models::findMark(&a[128]) && models::findMark(&b[128]) == k && models::findMark(&b[128 + (clear ? 1024 : 512)]) == k); Bytes c = b; c[128 + 12]++; CHECK(models::findMark(&c[128]) != k);
+                tex::Image x, y; CHECK(tex::decode(a, x) && tex::decode(b, y)); int most = 0; for (size_t i = 0; i < x.px.size(); i++) most = std::max(most, std::abs(x.px[i] - y.px[i])); CHECK(most <= 9);
+            }
+            int seen = 0; for (int k = 1; k < 65536; k++) { const uint32_t d = tex::markDigits(k); seen += tex::markNumber(d) == k && !(d & d >> 1 & 0x55555555); } CHECK(seen == 65535 && !(tex::kMarked & tex::kMarked >> 1 & 0x55555555)); uint64_t c = 0; memcpy(&c, tex::kMarkedClear, 6); for (int i = 0; i < 16; i++) CHECK((c >> (3 * i) & 7) < 6);
+        }
         studio::Mesh ball; for (int i = 0; i < 300; i++) studio::cylinder(ball, {0, i * .01f, 0}, 1 + i * .001f, .01f); gsc::Mesh g = studio::toGame(ball, studio::scaleBy(1), {}, 5000); CHECK(g.verts.size() <= 5000 && g.idx.size() > 3000);
         std::string junk = models::toFile(models::Mesh()); models::Mesh none; CHECK(!models::fromFile(junk, none) && !models::fromFile("LWSMMESH", none));
     }
@@ -362,6 +371,13 @@ int main(int argc, char** argv) {
                 float lo = 9, hi = -9; for (auto& v : f) { CHECK(std::fabs(v.p.z - .587f) < .002f && v.u >= map.lo[0] - 1e-4f && v.u <= map.hi[0] + 1e-4f && v.v >= map.lo[1] - 1e-4f && v.v <= map.hi[1] + 1e-4f); CHECK(std::fabs(v.u - (.125f + v.p.x * studio::kUnit * map.perX)) < 1e-3f); lo = std::min(lo, v.p.y); hi = std::max(hi, v.p.y); } CHECK(hi < r.middle.y + .65f && lo > r.middle.y - .66f && hi - lo > .7f);
                 studio::Mesh both = cube; studio::prism(both, {0, r.middle.y, 1}, {.2f, .2f, .1f}); auto g = studio::faceOn(both, on); int near = 0, far = 0; for (auto& v : g) { near += v.p.z > 1; if (v.p.z < 1 && std::fabs(v.p.x) < .12f && std::fabs(v.p.y - r.middle.y) < .12f) far++; } CHECK(near > 3 && !far);  // a nose has its part of the face, and nothing is behind it
                 Choice c; c.pos[0] = 2; c.scale = 1.5f; studio::Mesh moved = cube; const studio::Mat m = studio::adjusted(c, r.middle); for (auto& v : moved) v.p = studio::apply(m, v.p); auto h = studio::faceOn(moved, studio::faceFor(p, &c, map)); auto area = [](const studio::Mesh& t) { float a = 0; for (size_t i = 0; i + 2 < t.size(); i += 3) a += std::fabs((t[i + 1].u - t[i].u) * (t[i + 2].v - t[i].v) - (t[i + 2].u - t[i].u) * (t[i + 1].v - t[i].v)); return a; }; CHECK(area(f) > .02f && std::fabs(area(h) / area(f) - 1) < .02f); int off = 0; for (auto& v : h) off += std::fabs(v.u - (.125f + (v.p.x - 2) / 1.5f * studio::kUnit * map.perX)) > 1e-3f || std::fabs(v.p.z - .58f * 1.5f - .007f) > .002f; CHECK(!off);  // made bigger and moved for one character, the face goes along
+                {   // what is behind the face has the colors of the head in the same places, so the game can show the face without seeing through it
+                    tex::Image im; im.w = im.h = 64; for (int y = 0; y < 64; y++) for (int q = 0; q < 64; q++) for (int k : {q * 4, y * 4, 40, 255}) im.px.push_back(uint8_t(k)); const float white[3] = {1, 1, 1};
+                    std::vector<std::array<float, 2>> was; const auto shell = studio::faceOn(cube, on, 0, &was); const tex::Image u = studio::behindFace(cube, on, im, white); CHECK(was.size() == shell.size() && u.w == 256); int close = 0, all = 0;
+                    for (size_t i = 0; i < shell.size() && u.w; i++) { if (std::min(was[i][0], was[i][1]) < .02f || std::max(was[i][0], was[i][1]) > .98f) continue; const uint8_t* q = &u.px[(size_t(std::min(255, int(shell[i].v * 1024))) * 256 + size_t(std::min(255, int(shell[i].u * 1024)))) * 4]; all++; close += std::fabs(float(q[0]) - was[i][0] * 256) < 8 && std::fabs(float(q[1]) - was[i][1] * 256) < 8 && q[2] == 40; } printf("behind the face: %d of %d places like the head\n", close, all); CHECK(all > 100 && close > all * 98 / 100);
+                    for (size_t i = 3; i < u.px.size(); i += 4) if (u.px[i] != 255) { CHECK(!"all of it is known"); break; }
+                    tex::Image face; face.w = face.h = 1024; face.px.assign(1024 * 1024 * 4, 0); face.px[(700 * 1024 + 300) * 4 + 3] = 255; putOnHead(face, u); const size_t a = (700 * 1024 + 300) * 4, b = (700 * 1024 + 330) * 4, c2 = ((700 % 256) * 256 + 330 % 256) * 4; CHECK(face.px[a] == 0 && face.px[a + 2] == 0 && !memcmp(&face.px[b], &u.px[c2], 4));  // the line stays, and every one of the 16 has the head behind it
+                }
                 p.face = false; CHECK(studio::faceOn(cube, studio::faceFor(p, nullptr, map)).empty()); p.face = true; p.faceScale = .5f; auto s = studio::faceOn(cube, studio::faceFor(p, nullptr, map)); float a = 9, b = -9; for (auto& v : s) { a = std::min(a, v.p.y); b = std::max(b, v.p.y); } CHECK(std::fabs((b - a) / (hi - lo) - .5f) < .05f);
             }
             CHECK(leftOf("Right Hand") == "Left Hand" && leftOf("Hips").empty() && listOf("Left Leg") == "Right Leg" && listOf("LegRight_Attachment") == "LegRight_Attachment");

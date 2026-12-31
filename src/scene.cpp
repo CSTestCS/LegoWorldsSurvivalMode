@@ -116,7 +116,7 @@ static tex::Image skinOf(const sm::ItemDef& d, int material) {  // any thread
 static ID3D11ShaderResourceView* skinFor(ID3D11Device* dev, const sm::ItemDef& d, int material) {
     const std::string key = d.id + "|" + std::to_string(material); auto it = g_skins.find(key); return it != g_skins.end() ? it->second : g_skins[key] = viewOf(dev, skinOf(d, material));
 }
-tex::Bytes skinFile(const sm::ItemDef& d, int material, int number) { uint8_t id[16]; models::mark(number, id); return tex::encodeDds(tex::resize(skinOf(d, material), models::kSkin, models::kSkin), false, id); }
+tex::Bytes skinFile(const sm::ItemDef& d, int material, int number) { return tex::encodeDds(tex::resize(skinOf(d, material), models::kSkin, models::kSkin), false, number); }
 // The item's picture in the backpack, in its material.
 static tex::Image pictureOf(const sm::ItemDef& d, int material) {
     const tex::Image grey = modelPicture(d.id + ".icon.dds"); if (!grey.w) return grey;

@@ -65,18 +65,19 @@ static void runs(const uint8_t* strip, int lo, int hi, std::vector<Run>& out) {
     out.clear(); const uint64_t* r = read<const uint64_t*>(strip, 0); int top = 0xFFF;
     for (int i = 0, n = read<uint16_t>(strip, 10); r && i < n && top >= lo; i++) { int base = int(r[i] >> 34 & 0xFFF); if (base <= hi) out.push_back({std::min(top, hi), base, uint8_t(r[i] >> 50)}); top = base - 1; }
 }
-// Where in the world something came out of the ground. A change says where it starts, in cells, and a column knows its place within a square
-// of 32 by 32 columns. A few places per material are kept, picked evenly from all of them.
+// Where in the world something came out of the ground. A piece of ground knows which square of 32 by 32 columns it is, counted from a corner of
+// the world, and a column its place within that. (What a change starts from is no help: most of them start from 0 and keep whole places in
+// their list.) A few places per material are kept, picked evenly from all of them.
 static constexpr float kStud = .08f, kPlate = .032f;
 static void remember(Change& c, int kind, const uint8_t* strip, const uint8_t* part, int y) {
     const int seen = c.places[kind]++; size_t to = c.spots.size(); if (seen >= sm::Survival::kPieces) { const int k = rand() % (seen + 1); if (k >= sm::Survival::kPieces) return; for (size_t i = 0, n = 0; i < c.spots.size(); i++) if (c.spots[i].material == kind && int(n++) == k) to = i; }
-    int x = read<int>(c.params, 0x20), z = read<int>(c.params, 0x28), step = 1;
-    if (part) if (const uint8_t* first = read<const uint8_t*>(part, 0x68); first && strip >= first) {
+    int x = 0, z = 0, step = 1; bool known = false; const uint8_t* square = part ? read<const uint8_t*>(part, 0xA0) : nullptr;
+    if (square) if (const uint8_t* first = read<const uint8_t*>(part, 0x68); first && strip >= first) {
         const int shift = part[0x20] & 7, wide = part[0x22]; const size_t at = size_t(strip - first) / 16;
-        if (wide && at < size_t(wide) * part[0x21]) { step = 1 << shift; const bool around = read<int>(c.params, 0x2C) != 0; auto put = [&](int& from, int in) { int d = (in - from) & 31; if (around && d > 15) d -= 32; from += d; }; put(x, int(at) / wide * step); put(z, int(at) % wide * step); }
+        if (wide && at < size_t(wide) * part[0x21]) { step = 1 << shift; x = read<uint16_t>(square, 0x58) * 32 + int(at) / wide * step; z = read<uint16_t>(square, 0x5A) * 32 + int(at) % wide * step; known = true; }
     }
     const uint8_t *world = read<const uint8_t*>(g_base, kWorld), *loaded = world ? read<const uint8_t*>(world, 0x280) : nullptr; const int half = (loaded ? read<uint16_t>(loaded, 0x1190) : 4000) >> 1;
-    sm::Spot s; s.material = kind; s.known = true; s.at[0] = (float(x - half * 32) + step * .5f) * kStud; s.at[1] = float(y) * kPlate; s.at[2] = (float(z - half * 32) + step * .5f) * kStud;
+    sm::Spot s; s.material = kind; s.known = known; s.at[0] = (float(x - half * 32) + step * .5f) * kStud; s.at[1] = float(y) * kPlate; s.at[2] = (float(z - half * 32) + step * .5f) * kStud;
     if (to < c.spots.size()) c.spots[to] = s; else c.spots.push_back(s);
 }
 typedef int (*WriteFn)(uint8_t*, void*, void*, const uint8_t*, int, uint8_t, uint8_t); static WriteFn g_write;

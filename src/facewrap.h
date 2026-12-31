@@ -17,8 +17,8 @@ inline Mat undone(const Mat& m) {
 inline FaceOn faceFor(const content::NewPart& p, const content::Choice* c, const FaceMap& map) {
     FaceOn f; f.on = p.head() && p.face; f.map = map; f.scale = p.faceScale; std::copy_n(p.facePos, 2, f.pos); if (c) f.back = undone(adjusted(*c, roomFor(p.pool, false).middle)); return f;
 }
-// The shell for a head on the mannequin. out: how far it is above the head.
-inline Mesh faceOn(const Mesh& head, const FaceOn& f, float out = .007f) {
+// The shell for a head on the mannequin. out: how far it is above the head. was: where each corner is on the head's own picture.
+inline Mesh faceOn(const Mesh& head, const FaceOn& f, float out = .007f, std::vector<std::array<float, 2>>* was = nullptr) {
     Mesh o; if (!f.on || head.empty()) return o;
     struct At { Vertex v; float x, y, z; };  // x and y: on the picture. z: how far to the front
     const float middle = f.map.top - ((f.map.lo[1] + f.map.hi[1]) / 2 - f.map.v) / f.map.perY, size = std::max(.05f, f.scale);
@@ -35,7 +35,7 @@ inline Mesh faceOn(const Mesh& head, const FaceOn& f, float out = .007f) {
         }
     }
     auto hidden = [&](float x, float y, float z) { float least = 1e30f; const int X = int(cx(x)), Y = int(cy(y)); for (int j = std::max(0, Y - 1); j <= std::min(N - 1, Y + 1); j++) for (int i = std::max(0, X - 1); i <= std::min(N - 1, X + 1); i++) least = std::min(least, front[size_t(j * N + i)]); return least < 1e29f && z < least - .05f; };
-    auto between = [](const At& a, const At& b, float t) { At r = a; auto k = [&](float p, float q) { return p + (q - p) * t; }; r.v.p = a.v.p + (b.v.p - a.v.p) * t; r.v.n = norm(a.v.n + (b.v.n - a.v.n) * t); r.x = k(a.x, b.x); r.y = k(a.y, b.y); r.z = k(a.z, b.z); return r; };
+    auto between = [](const At& a, const At& b, float t) { At r = a; auto k = [&](float p, float q) { return p + (q - p) * t; }; r.v.p = a.v.p + (b.v.p - a.v.p) * t; r.v.n = norm(a.v.n + (b.v.n - a.v.n) * t); r.v.u = k(a.v.u, b.v.u); r.v.v = k(a.v.v, b.v.v); r.x = k(a.x, b.x); r.y = k(a.y, b.y); r.z = k(a.z, b.z); return r; };
     for (auto& t : all) {
         Vec n = t[0].v.n + t[1].v.n + t[2].v.n; if (turn(f.back, n).z < .08f) continue;       // the sides, the top and what is under the chin
         std::vector<At> p(t.begin(), t.end()); for (int side = 0; side < 4 && !p.empty(); side++) {  // only what is on the picture
@@ -47,9 +47,36 @@ inline Mesh faceOn(const Mesh& head, const FaceOn& f, float out = .007f) {
             const auto s = left.back(); left.pop_back(); float longest = 0; int e = 0; for (int k = 0; k < 3; k++) { const At &a = s[size_t(k)], &b = s[size_t((k + 1) % 3)]; const float d = std::max(std::fabs(a.x - b.x) / w, std::fabs(a.y - b.y) / h); if (d > longest) { longest = d; e = k; } }
             if (longest > .08f && o.size() + left.size() * 3 < 60000) { const At &a = s[size_t(e)], &b = s[size_t((e + 1) % 3)], &c = s[size_t((e + 2) % 3)], m = between(a, b, .5f); left.push_back({a, m, c}); left.push_back({m, b, c}); continue; }
             if (hidden((s[0].x + s[1].x + s[2].x) / 3, (s[0].y + s[1].y + s[2].y) / 3, (s[0].z + s[1].z + s[2].z) / 3)) continue;
-            for (auto& a : s) { Vertex v = a.v; v.p = v.p + norm(v.n) * out; v.u = a.x; v.v = a.y; o.push_back(v); }
+            for (auto& a : s) { Vertex v = a.v; v.p = v.p + norm(v.n) * out; if (was) was->push_back({v.u, v.v}); v.u = a.x; v.v = a.y; o.push_back(v); }
         }
     }
+    return o;
+}
+// The game shows a face without anything see-through, so where there are no lines the picture has to look like the head behind it. This is
+// that part of the head, the size of one face. im: the head's picture, over color.
+inline tex::Image behindFace(const Mesh& head, const FaceOn& f, const tex::Image& im, const float* color) {
+    constexpr int N = 256; tex::Image o; std::vector<std::array<float, 2>> was; const Mesh m = faceOn(head, f, 0, &was); if (m.empty()) return o;
+    o.w = o.h = N; o.px.assign(size_t(N) * N * 4, 0); double sum[3] = {}; size_t n = 0;
+    auto look = [&](float u, float v, float* c) {
+        for (size_t k = 0; k < 3; k++) c[k] = color[k] * 255;
+        if (im.w < 1) return;
+        const float x = (u - std::floor(u)) * float(im.w) - .5f, y = (v - std::floor(v)) * float(im.h) - .5f, fx = x - std::floor(x), fy = y - std::floor(y); const int i = int(std::floor(x)), j = int(std::floor(y)); float s[4] = {};
+        for (int q = 0; q < 4; q++) { const uint8_t* p = &im.px[(size_t((j + q / 2 + im.h) % im.h) * size_t(im.w) + size_t((i + q % 2 + im.w) % im.w)) * 4]; const float w = (q % 2 ? fx : 1 - fx) * (q / 2 ? fy : 1 - fy); for (size_t k = 0; k < 4; k++) s[k] += float(p[k]) * w; }
+        for (size_t k = 0; k < 3; k++) c[k] = c[k] * (1 - s[3] / 255) + s[k] * s[3] / 255;
+    };
+    for (size_t i = 0; i + 2 < m.size(); i += 3) {
+        float x[3], y[3]; for (size_t k = 0; k < 3; k++) { x[k] = m[i + k].u * 4 * N; y[k] = m[i + k].v * 4 * N; }
+        const float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]); if (std::fabs(area) < 1e-6f) continue;
+        for (int py = std::max(0, int(std::min({y[0], y[1], y[2]}))); py <= std::min(N - 1, int(std::max({y[0], y[1], y[2]}))); py++) for (int px = std::max(0, int(std::min({x[0], x[1], x[2]}))); px <= std::min(N - 1, int(std::max({x[0], x[1], x[2]}))); px++) {
+            const float dx = float(px) + .5f - x[0], dy = float(py) + .5f - y[0], b = (dx * (y[2] - y[0]) - (x[2] - x[0]) * dy) / area, c = ((x[1] - x[0]) * dy - dx * (y[1] - y[0])) / area, a = 1 - b - c; if (a < -.001f || b < -.001f || c < -.001f) continue;
+            uint8_t* to = &o.px[(size_t(py) * N + size_t(px)) * 4]; if (to[3]) continue;
+            float rgb[3]; look(was[i][0] * a + was[i + 1][0] * b + was[i + 2][0] * c, was[i][1] * a + was[i + 1][1] * b + was[i + 2][1] * c, rgb); for (size_t k = 0; k < 3; k++) { to[k] = uint8_t(std::clamp(rgb[k], 0.f, 255.f) + .5f); sum[k] += to[k]; } to[3] = 255; n++;
+        }
+    }
+    if (!n) return {};
+    // Around it, where smaller sizes of the picture still reach, it goes on the same way.
+    std::vector<size_t> edge, next; for (size_t i = 0; i < size_t(N) * N; i++) if (o.px[i * 4 + 3]) edge.push_back(i);
+    while (!edge.empty()) { next.clear(); for (size_t i : edge) { const int x = int(i % N), y = int(i / N); for (int q = 0; q < 4; q++) { const int a = x + (q == 0) - (q == 1), b = y + (q == 2) - (q == 3); if (a < 0 || b < 0 || a >= N || b >= N) continue; const size_t t = size_t(b) * N + size_t(a); if (o.px[t * 4 + 3]) continue; memcpy(&o.px[t * 4], &o.px[i * 4], 4); next.push_back(t); } } edge.swap(next); }
     return o;
 }
 // The game's own shells, from the files of its faces, and how the picture lies on them.

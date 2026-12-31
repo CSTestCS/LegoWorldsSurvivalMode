@@ -21,12 +21,13 @@ static std::vector<uint8_t> cells(const Column& c) { std::vector<uint8_t> v(4096
 static void store(Column& c, const std::vector<uint8_t>& v) { c.runs = c.room; c.count = 0; for (int y = 0xFFF; y >= 0; y--) if (!y || v[size_t(y - 1)] != v[size_t(y)]) c.room[c.count++] = uint64_t(y) << 34 | uint64_t(v[size_t(y)]) << 50; }
 static int write(Column* c, void*, void*, const uint8_t* span, int, uint8_t, uint8_t) { uint16_t y, h; memcpy(&y, span, 2); memcpy(&h, span + 2, 2); auto v = cells(*c); int n = 0; for (int i = y; i < y + h; i++) if (v[size_t(i)] != span[9]) { v[size_t(i)] = span[9]; n++; } store(*c, v); return n; }
 template <class F> static F at(uint32_t rva) { return (F)(image + rva); }
-static uintptr_t perform(Palette* p, uint8_t* params, void*) { for (auto& w : *p) { uint8_t square[0x80] = {}; if (w.x >= 0) { int x, z; memcpy(&x, params + 0x20, 4); memcpy(&z, params + 0x28, 4); x += w.x; z += w.z; square[0x21] = square[0x22] = 32; const uint8_t* first = (uint8_t*)w.column - ((x & 31) * 32 + (z & 31)) * 16; memcpy(square + 0x68, &first, 8); } uint8_t span[0x20] = {}; uint16_t y = uint16_t(w.base), h = uint16_t(w.height); memcpy(span, &y, 2); memcpy(span + 2, &h, 2); span[9] = w.type; at<decltype(&write)>(0x11008C0)(w.column, nullptr, w.x >= 0 ? square : nullptr, span, 0, 0, 0); } return 0; }
+// The world is made of squares of 32 by 32 columns, and every square knows which one it is. Changes start from 0: their list has whole places.
+static int origin[3];  // where in the world the next change is, in cells
+static uintptr_t perform(Palette* p, uint8_t*, void*) { for (auto& w : *p) { uint8_t square[0x100] = {}, whole[0x80] = {}; if (w.x >= 0) { int x = origin[0] + w.x, z = origin[2] + w.z; const uint16_t at[2] = {uint16_t(x >> 5), uint16_t(z >> 5)}; memcpy(whole + 0x58, at, 4); { void* of = whole; memcpy(square + 0xA0, &of, 8); } square[0x21] = square[0x22] = 32; const uint8_t* first = (uint8_t*)w.column - ((x & 31) * 32 + (z & 31)) * 16; memcpy(square + 0x68, &first, 8); } uint8_t span[0x20] = {}; uint16_t y = uint16_t(w.base), h = uint16_t(w.height); memcpy(span, &y, 2); memcpy(span + 2, &h, 2); span[9] = w.type; at<decltype(&write)>(0x11008C0)(w.column, nullptr, w.x >= 0 ? square : nullptr, span, 0, 0, 0); } return 0; }
 static void* makeJob(Job* j, Palette* p, uint8_t* params) { memcpy(j->bytes + 0x48, params, 0x1B0); j->palette = *p; return j; }
 static uintptr_t queued(void*, Item* i) { Job* j = new Job{}; at<void* (*)(Job*, Palette*, uint8_t*)>(0x11F9310)(j, &i->palette, i->bytes + 0x190); waiting = j; while (waiting) Sleep(1); delete j; return 0; }
-static int origin[3];  // where the next change starts
 static uint32_t nextId = 7; static Palette* wanted;
-static uintptr_t add(void*, uint8_t*, Item** out, uint8_t) { Item* i = new Item{}; i->palette = *wanted; { void* on = nextId % 2 ? world + 0xA8 : world + 0x870; memcpy(i->bytes + 0x198, &on, 8); memcpy(i->bytes + 0x1B0, origin, 12); } memcpy(i->bytes + 0x348, &nextId, 4); nextId++; *out = i; return 0; }
+static uintptr_t add(void*, uint8_t*, Item** out, uint8_t) { Item* i = new Item{}; i->palette = *wanted; { void* on = nextId % 2 ? world + 0xA8 : world + 0x870; memcpy(i->bytes + 0x198, &on, 8); } memcpy(i->bytes + 0x348, &nextId, 4); nextId++; *out = i; return 0; }
 typedef uintptr_t (*AddFn)(void*, uint8_t*, Item**, uint8_t); static Item* lastItem;
 static uintptr_t wrap(void* q, uint8_t* change) { return at<AddFn>(0x1165AC0)(q, change, &lastItem, 1); }
 
@@ -61,7 +62,7 @@ static void change(uint32_t caller, Palette p, int type = SPHERE, bool bare = fa
 }
 static uint8_t* ground() { return world + 0x800; }
 static void remote(Palette p) { Item* i = new Item{}; i->palette = p; i->bytes[0x368] = 2; { void* on = world + 0xA8; memcpy(i->bytes + 0x198, &on, 8); } at<uintptr_t (*)(void*, Item*)>(0x1161D10)(nullptr, i); delete i; }
-static void direct(uint32_t caller, Palette p, bool preview = false) { static uint8_t params[0x200]; void* on = preview ? params : ground() + 0x70; memcpy(params + 8, &on, 8); memcpy(params + 0x20, origin, 12); auto fn = (uintptr_t(*)(Palette*, uint8_t*, void*))(caller ? from(caller, 0x10EA2A0) : image + 0x10EA2A0); fn(&p, params, nullptr); }
+static void direct(uint32_t caller, Palette p, bool preview = false) { static uint8_t params[0x200]; void* on = preview ? params : ground() + 0x70; memcpy(params + 8, &on, 8); auto fn = (uintptr_t(*)(Palette*, uint8_t*, void*))(caller ? from(caller, 0x10EA2A0) : image + 0x10EA2A0); fn(&p, params, nullptr); }
 static HRESULT show(void* chain) { return at<HRESULT (*)(void*)>(0xA9670)(chain); }
 static void end() { stop = true; worker.join(); }
 }  // namespace fake

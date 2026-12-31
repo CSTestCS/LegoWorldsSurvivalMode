@@ -53,7 +53,7 @@ inline bool unpacked(const std::string& s, tex::Image& im) {  // w and h are kno
 // The result of one piece of work. Which of these there are depends on what it is.
 struct Work {
     std::vector<std::pair<std::string, uint64_t>> files;  // in SurvivalMode/models, and how long they are
-    gsc::Mesh mesh, whole; tex::Image picture, back; content::Bytes skin; std::vector<content::Cloth> capes; std::vector<std::pair<int, gsc::Mesh>> limbs;
+    gsc::Mesh mesh, whole; tex::Image picture, back, under; content::Bytes skin; std::vector<content::Cloth> capes; std::vector<std::pair<int, gsc::Mesh>> limbs;
 };
 struct Out {
     std::string s; template <class T> void num(const T& v) { static_assert(std::is_trivially_copyable_v<T>); s.append((const char*)&v, sizeof v); }
@@ -73,14 +73,14 @@ struct In {
 };
 inline std::string toBytes(const Work& w) {
     Out o; o.num(uint32_t(w.files.size())); for (auto& f : w.files) { o.put(f.first); o.num(f.second); }
-    o.put(w.mesh); o.put(w.whole); o.put(w.picture); o.put(w.back); o.put(w.skin); o.num(uint32_t(w.capes.size()));
+    o.put(w.mesh); o.put(w.whole); o.put(w.picture); o.put(w.back); o.put(w.under); o.put(w.skin); o.num(uint32_t(w.capes.size()));
     for (auto& c : w.capes) { o.put(c.key); o.num(c.tinted); o.num(c.same); o.num(c.material); o.num(c.tint); o.num(c.offset); }
     o.num(uint32_t(w.limbs.size())); for (auto& l : w.limbs) { o.num(l.first); o.put(l.second); } return o.s;
 }
 inline bool fromBytes(const std::string& s, Work& w) {
     w = {}; In i{s}; uint32_t n = 0; auto many = [&] { n = 0; i.num(n); return n; };
     for (uint32_t k = many(); k && i.ok; k--) { w.files.emplace_back(); i.get(w.files.back().first); i.num(w.files.back().second); }
-    i.get(w.mesh); i.get(w.whole); i.get(w.picture); i.get(w.back); i.get(w.skin);
+    i.get(w.mesh); i.get(w.whole); i.get(w.picture); i.get(w.back); i.get(w.under); i.get(w.skin);
     for (uint32_t k = many(); k && i.ok; k--) { w.capes.emplace_back(); auto& c = w.capes.back(); i.get(c.key); i.num(c.tinted); i.num(c.same); i.num(c.material); i.num(c.tint); i.num(c.offset); }
     for (uint32_t k = many(); k && i.ok; k--) { w.limbs.emplace_back(); i.num(w.limbs.back().first); i.get(w.limbs.back().second); }
     return i.ok && i.at == s.size();

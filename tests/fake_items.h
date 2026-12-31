@@ -6,7 +6,7 @@
 #include <string>
 
 namespace fake {
-struct ItemType { char b[0x490]; }; struct Entry { uint8_t b[0x1C] = {}; int package = 0; std::string name; int state = 0; Entry() {} Entry(const char* n, int s) : name(n), state(s) {} };
+struct ItemType { char b[0x490]; }; struct Entry { uint8_t b[0x1C] = {}; int package = 0; std::string name; int state = 0, next = -1, waits = 0; Entry() {} Entry(const char* n, int s) : name(n), state(s) {} };
 struct Block { int first; int pad; ItemType* types; int count; };
 typedef std::map<std::string, Entry> List;
 static std::vector<ItemType> types; static List owned, people; static int blocks; static uint8_t who[0x3000]; static bool broken; static std::string chest = "Apple";
@@ -54,11 +54,15 @@ static int have(const char* n) { auto it = owned.find(n); return it == owned.end
 static ItemType* findType(void*, const char* n) { return typeNamed(n); }
 static Entry* find(List* l, const char* n) { if (broken) return *(Entry* volatile*)0x30; auto it = l->find(n); return it == l->end() ? nullptr : &it->second; }
 static int state(Entry* e) { return e->state; }
-static void collect(List* l, ItemType* t, void** who, uint8_t) { if (*who || who[1] || who[2]) return;  // the game reads who it was from here
-    Entry& e = (*l)[t->b + 0x10]; e.name = t->b + 0x10; e.state = 3; }
+// The game tells the player about everything that is going to be different from what it is, and only then it is.
+static std::map<std::string, int> news; static int coming(Entry* e) { return e->next < 0 ? e->state : e->next; }
+static void change(Entry* e, int to, int atOnce) { if (coming(e) == to && !atOnce) return; if (e->state == to) return; e->next = to; e->waits = 0; if (atOnce) { e->state = to; e->next = -1; } }
+static void tellNews(List& l) { for (auto& e : l) if (e.second.next >= 0 && ++e.second.waits > 2) { if (e.second.next >= 2) news[e.first]++; e.second.state = e.second.next; e.second.next = -1; } }
+static void collect(List* l, ItemType* t, void** who, uint8_t atOnce) { if (*who || who[1] || who[2]) return;  // the game reads who it was from here
+    Entry& e = (*l)[t->b + 0x10]; e.name = t->b + 0x10; if (e.state < 2 && coming(&e) < 2) change(&e, 3, atOnce); }
 static void notNew(List* l, ItemType* t) { auto it = l->find(t->b + 0x10); if (it != l->end() && it->second.state == 3) it->second.state = 2; }
-static void forget(Entry* e, int, int, int) { e->state = -1; }
-static void erase(List* l, Entry* e) { if (e->state == -1) { std::string n = e->name; l->erase(n); } }
+static void forget(Entry* e, int to, int atOnce, int) { change(e, to, atOnce); }
+static void erase(List*, Entry*) {}  // counts what is new
 // Loading: a record for every item, from room for a number of them. The game crashes when there is none left.
 static Block block, extra; static void makeRecords(List* l, int part) { Block& b = part ? extra : block; int &room = *(int*)(image + 0x2107A84), &used = *(int*)(image + 0x2AA8F84); for (int i = 0; i < b.count; i++) { if (used >= room) *(volatile int*)0x14 = 0; used++; const char* n = b.types[i].b + 0x10; if (!l->count(n)) (*l)[n] = {n, 0}; } }
 static int saved() { int n = 0; for (auto& e : owned) n += e.second.package == 0; return n; }
@@ -111,7 +115,7 @@ static uint8_t controls[0x100], pad[0x300], pads[0x100], other[0x3000]; static b
 // The files in the game's archives. A model comes in two: the shape with the id of its texture, and the texture with its id and its picture.
 static const std::vector<uint8_t>& empty() { static const std::vector<uint8_t> d = [] { tex::Image im; im.w = im.h = models::kPicture; im.px.assign(size_t(im.w) * size_t(im.h) * 4, 0); return tex::encodeDds(im, true); }(); return d; }
 static constexpr size_t kPic = 272;  // where the picture starts, its header included. The mark comes after the header
-static std::vector<uint8_t> stored(bool textures) { std::vector<uint8_t> d(700); if (textures) { tex::Image im; im.w = im.h = models::kSkin; im.px.assign(size_t(im.w) * size_t(im.h) * 4, 190); uint8_t id[16]; models::mark(104, id); const auto p = tex::encodeDds(im, false, id); d.resize(kPic + p.size() + 40); memcpy(&d[kPic], p.data(), p.size()); for (size_t i = 0; i < 40; i++) d[kPic + p.size() + i] = uint8_t(i + 1); } for (size_t i = 0; i < (textures ? kPic : d.size()); i++) d[i] = uint8_t(i * 7 + 3); for (int i = 0; i < 16; i++) d[size_t(textures ? 21 : 333) + size_t(i)] = uint8_t(i == 2 ? 0 : 0x90 + i); return d; }
+static std::vector<uint8_t> stored(bool textures) { std::vector<uint8_t> d(700); if (textures) { tex::Image im; im.w = im.h = models::kSkin; im.px.assign(size_t(im.w) * size_t(im.h) * 4, 190); const auto p = tex::encodeDds(im, false, 104); d.resize(kPic + p.size() + 40); memcpy(&d[kPic], p.data(), p.size()); for (size_t i = 0; i < 40; i++) d[kPic + p.size() + i] = uint8_t(i + 1); } for (size_t i = 0; i < (textures ? kPic : d.size()); i++) d[i] = uint8_t(i * 7 + 3); for (int i = 0; i < 16; i++) d[size_t(textures ? 21 : 333) + size_t(i)] = uint8_t(i == 2 ? 0 : 0x90 + i); return d; }
 static std::string lastFound; static bool findFile(void*, const char** path, void*, void*) { lastFound = *path; const std::string& p = lastFound; return strlen(*path) + 1 == *(uint16_t*)(path + 1) && (p == "CHARS\\MISC\\ITEMS\\LWSM\\M104_DX11.GSC" || p == "CHARS\\MISC\\ITEMS\\LWSM\\M104_DX11.NXG_TEXTURES" || p == "chars/misc/items/lwsm/m104_dx11.nxg_textures" || p == "ICONS\\LWSM\\I_DX11.TEX" || p == "ICONS\\APPLE_DX11.TEX" || p == "CHARS\\SUPER_CHARACTER\\SURVIVAL\\LWSM\\M130_DX11.GSC" || p == "CHARS\\SUPER_CHARACTER\\SURVIVAL\\LWSM\\M130_DX11.NXG_TEXTURES" || p == "icons\\LWSM\\ROW_DX11.TSH"); }
 struct FileEntry { void* archive; int64_t first, now; int size; }; struct Archived { uint8_t b[0x18] = {}; const char* name; uint8_t c[0x110] = {}; FileEntry* entry; void* packed = nullptr; }; static_assert(offsetof(Archived, name) == 0x18 && offsetof(Archived, entry) == 0x130 && offsetof(Archived, packed) == 0x138);
 static const std::vector<uint8_t>& iconSheet() { static const std::vector<uint8_t> d = [] { tex::Image im; im.w = im.h = 256; im.px.assign(256 * 256 * 4, 0); auto p = tex::encodeCutout(im); p.insert(p.begin(), 200, uint8_t(3)); return p; }(); return d; }
@@ -139,7 +143,7 @@ static void buildItems() {
     plant(0x1A2940, {0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x53, 0x55, 0x56, 0x41, 0x54}, {0x41, 0x5C, 0x5E, 0x5D, 0x5B}, (void*)findFile);
     plant(0x1AE900, {0x40, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x28, 0xFE, 0xFF, 0xFF, 0xFF}, {0x48, 0x83, 0xC4, 0x40, 0x41, 0x5F, 0x41, 0x5E, 0x5F, 0x5E, 0x5D}, (void*)readFile);
     plant(0x52A5F0, {0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x70}, {0x48, 0x83, 0xC4, 0x70, 0x5F}, (void*)findIcon); plant(0x52A3F0, {0x40, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x49, 0x8B, 0xF0, 0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xD9}, {0x48, 0x83, 0xC4, 0x70, 0x5F, 0x5E, 0x5B}, (void*)findSprite);
-    const std::pair<uint32_t, void*> rest[] = {{0x522300, (void*)findType}, {0x6958E0, (void*)find}, {0x6A74D0, (void*)state}, {0x138F9B0, (void*)collect}, {0x6F5010, (void*)forget}, {0x1391D60, (void*)erase}, {0x0B0170, (void*)setText}, {0x1392200, (void*)notNew},
+    const std::pair<uint32_t, void*> rest[] = {{0x522300, (void*)findType}, {0x6958E0, (void*)find}, {0x6A74D0, (void*)state}, {0x6A7F80, (void*)coming}, {0x138F9B0, (void*)collect}, {0x6F5010, (void*)forget}, {0x1391D60, (void*)erase}, {0x0B0170, (void*)setText}, {0x1392200, (void*)notNew},
         {0x696870, (void*)carried}, {0x6A1BD0, (void*)away}, {0x6E68D0, (void*)finish}, {0xD34350, (void*)partsOf}, {0xA08DC0, (void*)kindOf}, {0x75D350, (void*)copyType}, {0x789070, (void*)clearFound}, {0x1153D0, (void*)heap}, {0x109230, (void*)heapOf}, {0x12C390, (void*)take}, {0x0F79E0, (void*)give},
         {0xD2D750, (void*)placeOf}, {0xCF2800, (void*)newPlan}, {0xD5EEE0, (void*)setPlan}, {0x0EA580, (void*)options}, {0xD2A850, (void*)preparePlan}, {0xEE33E0, (void*)emptyList}, {0xD134A0, (void*)makeThing}, {0xD20830, (void*)showLayer}, {0xD2F1E0, (void*)layersOf}, {0xD1B030, (void*)takeThing}, {0xCE8310, (void*)setTint}};
     for (auto& r : rest) plant(r.first, {}, {}, r.second);
@@ -149,7 +153,7 @@ static void buildItems() {
     put(controls, ways); put(controls + 0x20, who); put(pad + 0xD0, controls); put(pads + 0xA8, pad); put(image + 0x2A98D38, pads); put(image + 0x2ACF3B8, other); put(other + 0x138, who); put(who + 0x80, body); put(who + 0x780, bag); dress();
 }
 static void (*passing)(float);  // what else happens as time passes
-static bool step() { moved = 0; if (passing) passing(.25f); at<void (*)(float)>(0xA22FE0)(.25f); return moved == .25f; }
+static bool step() { moved = 0; tellNews(owned); if (passing) passing(.25f); at<void (*)(float)>(0xA22FE0)(.25f); return moved == .25f; }
 static void pick(const char* n) { at<uintptr_t (*)(void*, void*, uintptr_t)>(0xB7EF40)(who, typeNamed(n), 0); }
 static std::string open() { ItemType* t = at<ItemType* (*)(void*)>(0x1390840)(&owned); return t ? t->b + 0x10 : ""; }
 static std::string inHand() { for (Held* h = first; h; memcpy(&h, h->b + 8, 8)) if (h->b[0x94] == 3) return h->type->b + 0x10; return ""; }

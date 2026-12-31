@@ -9,12 +9,10 @@ enum Piece { HEAD, TORSO, LEG_RIGHT, HAND, LEG_LEFT, PIECES, LOOSE = PIECES };  
 inline constexpr int kPieceSlot[PIECES] = {sm::HEAD, sm::TORSO, sm::LEGS, sm::WEAPON, sm::LEGS};
 inline const char* const kPieceIds[PIECES + 1] = {"helmet", "chest", "leg_r", "weapon", "leg_l", "item"};
 
-// Written into the first pixels of the textures Forge makes, so the in-game mod can recognise them. The number (1 to 65535) is
-// the one in standins.txt.
+// The in-game mod recognises the textures Forge makes by the number in them (tex::mark). It is the one in standins.txt.
 inline constexpr int kPicture = 128;  // how wide and high the pictures in the backpack are
 inline constexpr int kSkin = 256;     // and the pictures on the models
-inline void mark(int number, uint8_t out[16]) { for (int i = 0; i < 16; i += 8) { const uint8_t m[8] = {'L', 'W', 'S', 'M', uint8_t(number), uint8_t(number >> 8), uint8_t(0x5A + i / 8), 0xC3}; memcpy(out + i, m, 8); } }
-inline int findMark(const uint8_t* p) { return !memcmp(p, "LWSM", 4) && p[6] == 0x5A && p[7] == 0xC3 ? p[4] | p[5] << 8 : 0; }
+inline int findMark(const uint8_t* p) { return tex::markAt(p); }
 
 
 struct Place { uint8_t stream = 0, offset = 0, type = 0; };  // where a corner's position, direction or picture coordinates are; type as in the game's files

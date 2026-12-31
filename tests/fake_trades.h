@@ -12,7 +12,7 @@ static void stock(Trader* t) {  // a heart, then the game's own things
 }
 static void closeTrader(uint8_t* part) { ((Trader*)(part - 0xB8))->open = false; }
 static uint8_t pictureOf(const char** name, uint8_t* to) { FINE(typeNamed(*name)); *(const char**)to = *name; return 1; }
-static bool buy(Ware& w) { if (!w.type() || have(w.type()->b + 0x10) >= 2) return false; void* nobody[4] = {}; collect(&owned, w.type(), nobody, 0); return true; }
+static bool buy(Ware& w) { if (!w.type() || coming(&owned[w.type()->b + 0x10]) >= 2) return false; void* nobody[4] = {}; collect(&owned, w.type(), nobody, 0); return true; }
 // Someone who gives an apple for a hat, if they feel like it.
 struct Wanted { Wanted *before, *next; const char* name; uint64_t length, rest; ItemType* type; };
 struct Group { uint8_t b[0xD0] = {}; Wanted a[3], g[3]; Group() { for (auto* l : {a, g}) { l[0] = {nullptr, &l[1], nullptr, 0, 0, nullptr}; l[1] = {&l[0], &l[2], l == a ? "Hat" : "Apple", 6, 0, typeNamed(l == a ? "Hat" : "Apple")}; l[2] = {&l[1], nullptr, nullptr, 0, 0, nullptr}; } of<void*>(b, 0x78) = &a[0]; of<void*>(b, 0x80) = &a[2]; of<int>(b, 0x88) = 1; of<void*>(b, 0xB0) = &g[0]; of<void*>(b, 0xB8) = &g[2]; of<int>(b, 0xC0) = 1; } };

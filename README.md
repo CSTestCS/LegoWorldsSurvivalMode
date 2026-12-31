@@ -102,6 +102,7 @@ own weapons and tools go back to being its own (see below).
   the app mirrors it for the other side, or turn on "The model has both sides".
 - **Heads** take the place of the game's own, front and back. The character's face is laid over the front of yours and follows its shape, and you
   can move it and change its size. If your head already has a face in its picture, turn the other one off.
+  The game shows faces without anything see-through, so the app puts the colors of the character's own head behind the lines.
 - **Left and right** arms, hands and legs of a character can be different ones.
 - **Characters:** start from one of the game's or one of your own, and combine any part in the game with yours. Give each part one of the game's own colors or any other,
   and type or drag its position, rotation and size. Choose how the character moves, which of the game's weapons, tools and

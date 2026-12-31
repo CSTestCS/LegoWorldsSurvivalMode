@@ -58,7 +58,7 @@ static void pack() {
 static constexpr uint32_t kCounted = 0x1391370, kOwns = 0x13910D0, kAsks = 0x15154D0, kTakes = 0x1391E50, kSets = 0x2AA5B60, kSet = 0x693A50, kByHash = 0x7859B0, kHash = 0x0DE060;
 static std::atomic<bool> g_swaps{false}; static std::map<std::string, double> g_lent;    // those that someone asks for right now, and until when the player has them back. Game thread only
 static bool has(uint8_t* list, uint8_t* type, uint8_t** entry = nullptr) { return stateOf(list, (const char*)type + 0x10, entry) >= 2; }
-static void giveBack(uint8_t* list, uint8_t* type) { alignas(16) uint8_t nobody[0x20] = {}; call(0x138F9B0, list, type, (void*)nobody, uintptr_t(0)); call(0x1392200, list, type); }
+static void giveBack(uint8_t* list, uint8_t* type) { give(list, type, true); }
 static bool keptBack(const std::string& id) { std::lock_guard<std::mutex> l(g_lock); auto t = g_game.theirs.find(id); return g_game.enabled && t != g_game.theirs.end() && t->second == sm::Survival::TAKEN && g_game.gearFor(id) >= 0; }
 static void swap(uint8_t* who) {
     uint8_t* list = global(kOwned); if (!list) return;
@@ -199,7 +199,7 @@ static void people() {
     numbers(); std::set<std::string> met, theirs; std::vector<std::pair<int, bool>> give;
     std::map<std::string, sm::Locked> locks; std::set<std::string> earned, seen; { std::lock_guard<std::mutex> l(g_lock); locks = g_game.locks; earned = g_game.earned; seen = g_game.met; }
     for (auto& n : g_numbers) { const int s = stateOf(folk, n.second.c_str()); if (s >= 1) met.insert(n.second); if (s >= 2) theirs.insert(n.second); auto k = locks.find(n.second); if (s < 2 && k != locks.end() && earned.count(n.second) && (s == 1 || seen.count(n.second) || !k->second.how.find)) give.push_back({n.first, s == 0}); }
-    for (auto& g : give) { const std::string& id = g_numbers[g.first]; if (g.second) say(g.first, 0); if (stateOf(folk, id.c_str()) < 2) say(g.first, 1); const int now = stateOf(folk, id.c_str()); static std::set<std::string> told; if (now >= 2) theirs.insert(id); if (told.insert(id).second) logLine(now >= 2 ? "%s is unlocked" : "%s should be unlocked, but the game says no (%d)", id.c_str(), now); }
+    for (auto& g : give) { const std::string& id = g_numbers[g.first]; if (g.second) say(g.first, 0); if (comingOf(folk, id.c_str()) < 2) say(g.first, 1); const int now = comingOf(folk, id.c_str()); static std::map<std::string, int> tries; if (now >= 2) theirs.insert(id); if (++tries[id] == (now >= 2 ? 1 : 4)) logLine(now >= 2 ? "%s is unlocked" : "%s should be unlocked, but the game says no (%d)", id.c_str(), now); }
     std::lock_guard<std::mutex> l(g_lock); for (auto& m : met) if (g_game.met.insert(m).second) g_game.dirty = true;
     for (auto& t : theirs) g_game.unlocked.insert(t);
 }
@@ -225,12 +225,12 @@ static std::vector<std::pair<std::string, std::string>> g_lacking; static std::v
 static void first(uint8_t* who) {
     uint8_t *folk = global(kPeople), *names = global(kNames), *list = global(kOwned); if (!folk || !names || !list) return;
     std::vector<std::string> all; { std::lock_guard<std::mutex> l(g_m); all.swap(g_find); }
-    for (auto& want : all) if (want == kDiscoveryTool) { if (uint8_t* type = typeOf(want); type && stateOf(list, want.c_str()) < 2) { alignas(16) uint8_t nobody[0x20] = {}; call(0x138F9B0, list, type, (void*)nobody, uintptr_t(0)); call(0x1392200, list, type); const int now = stateOf(list, want.c_str()); logLine("the player gets the Discovery Tool: %d", now); std::lock_guard<std::mutex> l(g_lock); g_game.messages.push_back(now >= 2 ? "The Discovery Tool is in your backpack" : "The game didn't take the Discovery Tool"); }
+    for (auto& want : all) if (want == kDiscoveryTool) { if (uint8_t* type = typeOf(want); type && stateOf(list, want.c_str()) < 2) { give(list, type, true); const int now = stateOf(list, want.c_str()); logLine("the player gets the Discovery Tool: %d", now); std::lock_guard<std::mutex> l(g_lock); g_game.messages.push_back(now >= 2 ? "The Discovery Tool is in your backpack" : "The game didn't take the Discovery Tool"); }
         if (uint8_t* type = typeOf(want); who && type && inHand(who) != type && stateOf(list, want.c_str()) >= 2) { ((void (*)(void*, void*, uintptr_t))(g_base + 0xB7EF40))(who, type, 1); logLine("the player takes out the Discovery Tool from the menu"); } }
     else for (auto& c : kCreatures) if (want == c.id) if (const int n = call<int>(kNumber, names, c.id); n >= 0) {
-        const int was = stateOf(folk, c.id); if (was < 1) say(n, 0); alignas(16) uint8_t nobody[0x20] = {}; if (stateOf(folk, c.id) < 1) call(kFind, folk, n, 1, (void*)nobody);
-        const int found = stateOf(folk, c.id); if (found < 2) say(n, 1);                  // the quest has the player put some down, and that takes more than having seen one
-        const int now = stateOf(folk, c.id); logLine("the player finds a %s from the menu: %d, %d, now %d", c.id, was, found, now); std::lock_guard<std::mutex> l(g_lock); g_game.messages.push_back(now >= 1 ? "Discovered: " + std::string(c.name) : "The game didn't take the " + std::string(c.name));
+        const int was = comingOf(folk, c.id); if (was < 1) say(n, 0); alignas(16) uint8_t nobody[0x20] = {}; if (comingOf(folk, c.id) < 1) call(kFind, folk, n, 1, (void*)nobody);
+        const int found = comingOf(folk, c.id); if (found < 2) say(n, 1);                  // the quest has the player put some down, and that takes more than having seen one
+        const int now = comingOf(folk, c.id); logLine("the player finds a %s from the menu: %d, %d, now %d", c.id, was, found, now); std::lock_guard<std::mutex> l(g_lock); g_game.messages.push_back(now >= 1 ? "Discovered: " + std::string(c.name) : "The game didn't take the " + std::string(c.name));
     }
     std::vector<std::pair<std::string, std::string>> lacks; for (auto& c : kCreatures) if (call<int>(kNumber, names, c.id) >= 0 && stateOf(folk, c.id) < 2) lacks.push_back({c.id, c.name});
     if (uint8_t* type = who ? typeOf(kDiscoveryTool) : nullptr; type && (stateOf(list, kDiscoveryTool) < 2 || (inHand(who) != type && firstWorld()))) lacks.push_back({kDiscoveryTool, "Discovery Tool"});

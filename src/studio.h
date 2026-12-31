@@ -559,6 +559,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
             const auto mine = limbsFrom(p, own.mesh, c, left); const std::string f = (c ? wornId(p.id, *c, left) : p.id) + ".limb", bytes = limbs::toFile(limbModel(mine, w.limbs, w.rig.skeleton, turnedRound, faceFor(p, c, w.face))); save(f, bytes); b.files.push_back({f, bytes.size()});
             for (auto& x : mine) b.limbs.push_back({x.first, x.second.empty() ? gsc::Mesh() : toGame(x.second, scaleBy(1), {})});
             if (p.head()) b.limbs.push_back({limbs::LIMBS, toGame(faceOn(mine[0].second, faceFor(p, c, w.face)), scaleBy(1), {})});  // and the face on it, for the icons
+            if (p.head()) { const float plain[3] = {.78f, .78f, .78f}; b.under = behindFace(mine[0].second, faceFor(p, c, w.face), b.picture, plain); }
         }
         if (!flat) b.skin = content::skinOf(b.picture);
         return b;
@@ -567,7 +568,7 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
         content::Built b; b.part = p; if (c) b.part.id = wornId(p.id, *c, left);
         content::NewPart k = p; k.name = ""; auto print = shelf.print(); print.add(p.id).add(content::toText(k)).add(left); addSources(print, mod / "parts", p.id, p.extras); if (c) { content::NewCharacter n; n.parts["x"] = *c; print.add(content::toText(n)); }
         finished::Work o = shelf.get("part." + b.part.id, print.text(), [&] { say("Fitting " + p.name); return fit(p, c, left); }, [] { return true; });
-        b.mesh = std::move(o.mesh); b.whole = std::move(o.whole); b.picture = std::move(o.picture); b.back = std::move(o.back); b.skin = std::move(o.skin); b.capes = std::move(o.capes); b.limbs = std::move(o.limbs); builtPrints[b.part.id] = print.text();
+        b.mesh = std::move(o.mesh); b.whole = std::move(o.whole); b.picture = std::move(o.picture); b.back = std::move(o.back); b.under = std::move(o.under); b.skin = std::move(o.skin); b.capes = std::move(o.capes); b.limbs = std::move(o.limbs); builtPrints[b.part.id] = print.text();
         if (!b.capes.empty()) hung.push_back({"part:" + b.part.id, b.capes[0]});
         if (p.model) { b.mark = number(); standins += "body " + std::to_string(b.mark) + " " + b.part.id + "\n"; for (auto& f : o.files) limbFiles.insert(f.first); }
         built.push_back(std::move(b));
@@ -670,7 +671,14 @@ inline Report rebuild(const fs::path& game, const World& w, const Progress& say,
         portraits[p.id] = drawn("portrait." + p.id, print.text(), p.name, [&] { return portrait(w, built, p); });
     } catch (std::exception& e) { rep.notes.push_back(p.name + "'s icon: " + e.what()); }
     for (auto& p : built) if (p.part.pool.compare(0, 5, "Worn ")) try { p.icon = drawn("icon." + p.part.id, builtPrints[p.part.id], p.part.name, [&] { return partIcon(w, p); }); } catch (std::exception& e) { rep.notes.push_back(p.part.name + "'s icon: " + e.what()); }  // what characters wear isn't in a list
-    say("Building the new game files"); content::Builder b(w.files, w.catalog, built, fresh); b.portraits = std::move(portraits); b.capes = std::move(hung); b.biomes = loadBiomes(game); for (auto& d : items) if (d.custom) b.ownItems.insert(d.id); for (auto& n : b.biomes) try { b.biomeIcons[n.id] = drawn("biome." + n.id, shelf.print().add(biome::write(n.def)).text(), n.name, [&] { return biomeIcon(w, n); }); } catch (std::exception& e) { rep.notes.push_back(n.name + "'s icon: " + e.what()); } content::Result r = b.build(people); sm::writeFile(mod / "standins.txt", standins + r.places + (r.folder.empty() ? "" : "folder " + r.folder + "\n")); if (r.worn.all.empty() && !r.worn.tagged) fs::remove(mod / "capes.txt", ec); else sm::writeFile(mod / "capes.txt", capes::toText(r.worn));
+    std::map<std::string, tex::Image> heads, faceIcons;
+    for (auto& p : people) if (p.shown() && p.parts.count("FaceTex") && p.parts.count("Head Front") && !p.parts.at("Head Front").key.empty()) try {
+        const content::Choice &h = p.parts.at("Head Front"), &f = p.parts.at("FaceTex"); auto print = shelf.print(); content::NewCharacter k; k.parts = {{"Head Front", h}, {"FaceTex", f}}; print.add(content::toText(k));
+        for (auto* c : {&h, &f}) if (!c->key.compare(0, 5, "lwsm:")) print.add(builtPrints[c->key.substr(5)]);
+        heads[p.id] = shelf.get("head." + p.id, print.text(), [&] { finished::Work o; o.picture = headBehindFace(w, built, h); return o; }, always).picture;
+        faceIcons[p.id] = drawn("face." + p.id, print.text(), p.name + "'s face", [&] { return faceIcon(w, built, h, f); });
+    } catch (std::exception& e) { rep.notes.push_back(p.name + "'s face: " + e.what()); }
+    say("Building the new game files"); content::Builder b(w.files, w.catalog, built, fresh); b.heads = std::move(heads); b.faceIcons = std::move(faceIcons); b.portraits = std::move(portraits); b.capes = std::move(hung); b.biomes = loadBiomes(game); for (auto& d : items) if (d.custom) b.ownItems.insert(d.id); for (auto& n : b.biomes) try { b.biomeIcons[n.id] = drawn("biome." + n.id, shelf.print().add(biome::write(n.def)).text(), n.name, [&] { return biomeIcon(w, n); }); } catch (std::exception& e) { rep.notes.push_back(n.name + "'s icon: " + e.what()); } content::Result r = b.build(people); sm::writeFile(mod / "standins.txt", standins + r.places + (r.folder.empty() ? "" : "folder " + r.folder + "\n")); if (r.worn.all.empty() && !r.worn.tagged) fs::remove(mod / "capes.txt", ec); else sm::writeFile(mod / "capes.txt", capes::toText(r.worn));
     for (auto& n : r.notes) rep.notes.push_back(n);
     rep.characters = r.added.size(); rep.items = r.items; content::Bytes data = r.files.build(content::Files::kTitle);
     say("Writing the new game files"); fs::path tmp = mod / "patch.tmp"; if (!sm::writeFile(tmp, std::string(data.begin(), data.end()))) throw content::Problem("Windows wouldn't let me write to the game folder.");

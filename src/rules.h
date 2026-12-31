@@ -245,7 +245,7 @@ inline std::string starterWeapon(const std::vector<ItemDef>& defs) {
     return best ? best->id : "sword";
 }
 
-struct Owned { std::string def; int material = 0; int durability = 1, stand = -1, shape = -1; bool offer = false; double until = 0; int64_t cells = 0; bool own = false; };  // cells and own are for bricks that lie around as an item (looseItem). stand: its place in the backpack. shape: the number of the model that shows it
+struct Owned { std::string def; int material = 0; int durability = 1, stand = -1, shape = -1; bool offer = false; double until = 0; int64_t cells = 0; bool own = false, isNew = false; };  // isNew: the game hasn't shown the player yet that they have it. cells and own are for bricks that lie around as an item (looseItem). stand: its place in the backpack. shape: the number of the model that shows it
 struct Stand { int number = 0; std::string type; unsigned last = 0; };                 // a place in the backpack: an item in the game's list that can be anything. last: when it was given to something
 struct Shape { int number = 0; std::string file, def; std::vector<size_t> sceneIds, textureIds, marks; int piece = -1; };  // a model file of the game's kind, and where in it and in its textures the bytes are that differ from copy to copy (copies.h)
 inline constexpr int kCopies = 0x2000;                                                 // the first number of a copy. Smaller ones are files
@@ -404,7 +404,7 @@ struct Survival {
         const ItemDef* d = def(o.def);
         return gMaterials[(size_t)o.material].name + " " + (d ? d->name : o.def);
     }
-    void add(const ItemDef& d, int material) { bag.push_back({d.id, material, statsFor(d, material).durability}); settle(bag.back()); had(bag.back()); dirty = true; }
+    void add(const ItemDef& d, int material) { bag.push_back({d.id, material, statsFor(d, material).durability}); settle(bag.back()); bag.back().isNew = true; had(bag.back()); dirty = true; }
     void had(const Owned& o) { acquired.insert({o.def, o.material}); }
 
     void setEnabled(bool on) {
@@ -596,7 +596,7 @@ struct Survival {
     // Made of something from around there, or of anything the game has.
     int receive(const std::string& type, const std::vector<int>& around, unsigned luck) {
         const ItemDef* d = gearLike(type); if (!d) return -1;
-        const int m = !around.empty() && luck % 2 ? around[luck / 2 % around.size()] : anyMaterial(int(luck / 7 % 1000)); known[size_t(m)] = 1; add(*d, m); return int(bag.size()) - 1;
+        const int m = !around.empty() && luck % 2 ? around[luck / 2 % around.size()] : anyMaterial(int(luck / 7 % 1000)); known[size_t(m)] = 1; add(*d, m); bag.back().isNew = false; return int(bag.size()) - 1;
     }
     void traded(const std::string& type) { if (const int i = gearFor(type); i >= 0) { messages.push_back("You gave away the " + label(bag[size_t(i)])); remove(i); } theirs.erase(type); dirty = true; }
     // Common materials come up more often.
