@@ -9,6 +9,7 @@
 //
 // The places below belong to the last Steam version of the game. If the code there is different, nothing is touched. Should one
 // of the game's functions fail when it is used from here, this part switches itself off and the game goes on.
+#include "crash.h"
 #include "capes.h"
 #include "cd.h"
 #include "copies.h"
@@ -243,6 +244,7 @@ static void installFlying(bool test) {
 }
 bool flyingActive() { return g_on && g_flying; }
 
+#include "listeners.h"
 #include "pickups.h"
 #include "trades.h"
 #include "survive.h"
@@ -263,7 +265,7 @@ static void hkFrame(float step) {
         if (g_on && who && now - since > 5 && now >= next) { next = now + .25; safely("The backpack", [&] { tick(who); }); }
         static double cloth; if (cape::g_on && who && now - since > 3 && now >= cloth) { cloth = now + .1; safely("Capes", [&] { cape::tick(who); }, &cape::g_on); }
     }
-    drops::frame(g_on ? player() : nullptr, g_riding);
+    listeners::frame(); drops::frame(g_on ? player() : nullptr, g_riding);
     if (g_on) { survive::frame(player()); surprise::frame(); editor::frame(); }
     g_frame(step);
 }
@@ -409,7 +411,7 @@ void install(bool backpack) {
     AddVectoredExceptionHandler(0, onError);
     g_on = patch::put(g_base, {{0xA22FE0, {0x48, 0x8B, 0xC4, 0x55, 0x48, 0x8D, 0x68, 0xA1, 0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00}, (void*)hkFrame, (void**)&g_frame}, {0xB7EF49, frame, (void*)hkTake, (void**)&g_take}, {0x1390840, frame, (void*)hkLoot, (void**)&g_loot},
         {0x1A2940, {0x4C, 0x89, 0x4C, 0x24, 0x20, 0x4C, 0x89, 0x44, 0x24, 0x18, 0x53, 0x55, 0x56, 0x41, 0x54}, (void*)hkFind, (void**)&g_find}, {0x1AE900, {0x40, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x48, 0xC7, 0x44, 0x24, 0x28, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkRead, (void**)&g_read}}, "backpack");
-    if (g_on) { installFlying(test); drops::install(test); cape::install(test); trades::install(test); survive::install(test); surprise::install(test); editor::install(test); }
+    if (g_on) { installFlying(test); listeners::install(test); drops::install(test); cape::install(test); trades::install(test); survive::install(test); surprise::install(test); editor::install(test); }
     if (g_on && (!g_icons.empty() || !in.bases.empty())) patch::put(g_base, {{0x52A5F0, {0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x70}, (void*)hkIcon, (void**)&g_icon}, {0x52A3F0, {0x40, 0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x49, 0x8B, 0xF0, 0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xD9}, (void*)hkSprite, (void**)&g_sprite}}, "icon");
 }
 }  // namespace native

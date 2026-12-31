@@ -47,7 +47,8 @@ own weapons and tools go back to being its own (see below).
 - **Characters you made** can ask for something first, like defeating enemies. F8 > Characters shows what is left to do.
 - **Weapons and tools** are the game's own: every one the app can read from your game files can be made in the workshop from every
   material, and so can everything else a character can hold, even what the game itself never gives you. Not there: food, things you have a
-  number of, dragon eggs and the game's own building tools. Spades, pickaxes, drills and pneumatic hammers collect more bricks.
+  number of (what is thrown, blows up or is drunk), dragon eggs and the game's own building tools. What the game gives you, from chests too, becomes
+  gear made of a material. Doors and machines that need an item take gear of that kind as well. Spades, pickaxes, drills and pneumatic hammers collect more bricks.
 - **Everything wears out.** What the game gives you for good (weapons, tools, lamps, instruments) becomes gear in survival mode: made of a
   material, with durability. Weapons wear when they hit, guns with every shot, digging tools when they dig, everything else each time you use it. Things you have a
   number of, like bombs and food, stay as they are. Quests that ask for a thing accept the gear and take it. With survival mode off you

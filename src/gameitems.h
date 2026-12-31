@@ -42,18 +42,28 @@ struct GameItems {
     int food(const GameItem& i) const { if (shoots(i)) return 0; bool said = false; for (auto* b : basis(i)) said = said || upper(b->id).find("FOOD") != std::string::npos; return std::max(sm::foodValue(i.id, !said), sm::foodValue(i.label, !said)); }
     // Things that turn into something else when they are used, like the eggs of dragons.
     static bool hatches(const GameItem& i) { const std::string n = upper(i.id); for (size_t p = 0; (p = n.find("EGG", p)) != n.npos; p += 3) if ((!p || !isalpha(uint8_t(i.id[p - 1])) || isupper(uint8_t(i.id[p]))) && (p + 3 >= n.size() || !islower(uint8_t(i.id[p + 3])))) return true; return false; }
+    // Whether the player has a number of them, and one less with each that is used: what is thrown, blows up or is drunk. The game's word for
+    // that isn't enough, because it is also on things that never get fewer, like a pickaxe.
+    bool counted(const GameItem& i) const {
+        if (!says(i, {"ITEMCANBECOLLECTED_CONSUMABLE"})) return false;
+        if (i.blast > 0 && !shoots(i)) return true;
+        for (auto* b : basis(i)) if (upper(b->id).find("THROW") != std::string::npos && !shoots(i)) return true;
+        const std::string n = upper(i.id + " " + i.label); for (const char* k : {"BOMB", "DYNAMITE", "GRENADE", "EXPLOSIVE", "TNT", "FIREWORK", "FIRECRACKER", "POTION", "SNOWBALL", "BALLOON", "FLARE", "LANDMINE"}) if (n.find(k) != n.npos) return !shoots(i);
+        return false;
+    }
+    // What the others only build on, or stand for something else.
+    static bool basic(const GameItem& i) { const std::string& n = i.id; if (n.size() > 3 && !upper(n).compare(0, 3, "REF") && isupper(uint8_t(n[3])) && !isupper(uint8_t(n[1]))) return true; return !upper(n).compare(0, 7, "GENERIC") || !upper(n).compare(0, 5, "LWSM_") || upper(n).find("_ANIMS") != n.npos || !upper(n).compare(0, 11, "FIRSTPERSON"); }
     // What the player keeps once they have it: every weapon, tool and piece of armor, and everything else they can hold. Not what they have a
     // number of, like bombs and food, nor the game's own tools, nor how things look while the player sees through the character's eyes.
     bool lasting(const GameItem& i) const {
-        if (sm::gamesTool(i.id) || !i.id.compare(0, 12, "FirstPerson_") || says(i, {"CONSUMABLE"}) || food(i) || hatches(i)) return false;
+        if (sm::gamesTool(i.id) || basic(i) || counted(i) || food(i) || hatches(i)) return false;
         return i.gear() || (says(i, {"ITEMCANBECOLLECTED", "ITEMDEFAULTCOLLECTED", "GOLDBRICKSUNLOCKITEM"}) && !says(i, {"DONT_SHOW_ITEM_INVENTORY"}));
     }
 
     // What else a character can hold. The game never gives it to the player, but it can be made. Not what the others only build on.
     bool makeable(const GameItem& i) const {
-        if (lasting(i) || i.kind == GameItem::WORN || i.block.empty() || sm::gamesTool(i.id) || says(i, {"CONSUMABLE"}) || food(i) || hatches(i)) return false;
-        const std::string n = upper(i.id); for (const char* k : {"FIRSTPERSON", "REF", "GENERIC", "LWSM_"}) if (!n.compare(0, strlen(k), k)) return false;
-        return n.find("_ANIMS") == n.npos;
+        if (lasting(i) || i.kind == GameItem::WORN || i.block.empty() || sm::gamesTool(i.id) || basic(i) || counted(i) || food(i) || hatches(i)) return false;
+        return true;
     }
 
     // A new item that is used exactly like an existing one: its lines, with what it builds on written out, and its own name, model

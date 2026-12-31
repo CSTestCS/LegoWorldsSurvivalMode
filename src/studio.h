@@ -439,7 +439,7 @@ inline std::string unlockProblem(const content::NewCharacter& c, const std::vect
     return (std::any_of(items.begin(), items.end(), [&](auto& d) { return d.id == c.unlock.what && !d.hidden; }) ? "That can't be done: the player only gets this item by unlocking them." : "The item it takes no longer exists, or isn't offered.") + then;
 }
 inline void writeGear(const World& w, const fs::path& game, const content::Template& base, const std::vector<sm::ItemDef>& items, Report& rep, const Progress& say) {
-    const fs::path dir = modDir(game) / "models"; std::string stamp = stampOf(game, "# 4 ") + " " + base.path; bool fresh = sm::readFile(dir / "gear.stamp") == stamp; std::vector<sm::ItemDef> gear; int n = 0, bad = 0;
+    const fs::path dir = modDir(game) / "models"; std::string stamp = stampOf(game, "# 5 ") + " " + base.path; bool fresh = sm::readFile(dir / "gear.stamp") == stamp; std::vector<sm::ItemDef> gear; int n = 0, bad = 0;
     for (auto& d : items) if (d.game) {
         const std::string name = d.id + "." + models::kPieceIds[models::HAND] + ".mesh"; std::error_code ec; if (n++ % 20 == 0) say("Preparing the game's weapons and tools (" + std::to_string(n) + ")");
         if (!fresh || !fs::exists(dir / name, ec)) try {

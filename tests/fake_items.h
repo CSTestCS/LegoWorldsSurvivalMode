@@ -130,9 +130,12 @@ static std::vector<uint8_t> load(const std::string& path, size_t piece) {
 static bool moreItems;
 // Quests. They ask whether the player has something, someone who wants a thing looks for it, and a quest may take it. A candle does for a torch.
 static struct { void* a; uint8_t* next; uint32_t pad; uint32_t hash; } torches = {nullptr, nullptr, 0, 'T'}; static uint32_t hashOf(const char* n, uint32_t) { return uint8_t(n[0]); } static void* setOf(void*, const uint32_t* h) { return *h == 'C' ? &torches : nullptr; }
-static ItemType* byHash(void*, const uint32_t* h) { for (auto& t : types) if (uint8_t(t.b[0x10]) == *h && *h == 'T') return &t; return nullptr; }
-static uint8_t counted(void*, ItemType* t) { return !strcmp(t->b + 0x10, "Grenade"); } static uint8_t ownsIt(List* l, ItemType* t, uintptr_t) { auto it = l->find(t->b + 0x10); return it != l->end() && it->second.state >= 2; }
+static ItemType* byHash(void*, const uint32_t* h) { for (auto& t : types) if (uint8_t(t.b[0x10]) == *h && (*h == 'T' || *h == 'L')) return &t; return nullptr; }
+static uint8_t ownsIt(List* l, ItemType* t, uintptr_t) { auto it = l->find(t->b + 0x10); return it != l->end() && it->second.state >= 2; }
 static uint8_t wants(uint8_t*, uint8_t*) { return have("Torch") >= 2; } static uintptr_t takesIt(List* l, ItemType* t, uintptr_t, uintptr_t) { auto it = l->find(t->b + 0x10); if (it == l->end() || it->second.state < 2) return 0; l->erase(it); return 1; }
+// Something that needs a lamp, and uses it up. What it needs is a list: next one at 0x18, a number for the item at 0x48.
+static uint8_t need[0x60]; static uint8_t* needOf(uint8_t*, const uint32_t* what) { return *what == 'i' ? need : nullptr; }
+static uintptr_t needs(uint8_t*, uint8_t*, uint8_t*, int* state, uint8_t* ask) { *state = 1; auto it = owned.find("Lamp"); if (it == owned.end() || it->second.state < 2) return 0; owned.erase(it); *state = 0; *ask = 0; return 0; }
 static void buildItems() {
     std::vector<std::string> all = {"Apple", "Sword", "Hat", "ModelCannon", "LWSM_like_001"}; if (moreItems) for (const char* n : {"Lamp", "Torch", "Grenade", "Candle"}) all.insert(all.begin(), n); for (int i = 1; i <= 60; i++) { char n[32]; snprintf(n, sizeof n, "LWSM_place_%03d", i); all.push_back(n); }
     for (auto& name : all) { const char* n = name.c_str(); ItemType t{}; in<char*>(&t, 0x428) = _strdup("LWSM\\M100"); in<char*>(&t, 0x430) = _strdup("item"); char *rows = (char*)calloc(1, 0x90), *f = _strdup((std::string("Icons/") + n).c_str()); memcpy(rows, &f, 8); in<char*>(&t, 0x440) = rows; in<int>(&t, 0x46C) = 8; in<int>(&t, 0x1F0) = 0x3B; memset(t.b + 0x460, 255, 10);

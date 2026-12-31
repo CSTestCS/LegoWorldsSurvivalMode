@@ -292,7 +292,7 @@ inline constexpr RateInfo kRates[RATE_COUNT] = {
 // The game's own tools are in its backpack too, and some things that aren't really there. The game can't be played on without them, so they
 // never get lost: the Discovery Tool above all, which goes by this name.
 inline bool gamesTool(const std::string& id) {
-    for (const char* k : {"ModelCannon", "Multitool", "GoldBrick", "Galaxy_Map", "DiscoveryBrick", "FakeMega", "CharacterPickup", "Blueprint"}) if (!id.compare(0, strlen(k), k)) return true;
+    for (const char* k : {"ModelCannon", "Multitool", "GoldBrick", "Galaxy_Map", "DiscoveryBrick", "FakeMega", "CharacterPickup", "Blueprint", "GenericMultitool", "LEGO_BRICK"}) if (!id.compare(0, strlen(k), k)) return true;
     return false;
 }
 struct Survival {
@@ -738,6 +738,13 @@ struct Survival {
     bool outOfChest(const std::string& type, const Spot& from) {
         for (auto& s : stands) if (s.type == type) { for (auto& o : waiting) if (o.stand == s.number && !o.offer) { dropped.push_back({s.number, from, !from.known}); return true; } return false; }
         return false;
+    }
+    // One of the game's own things that a chest has for good falls out as gear, made of something. False when it stays what it is.
+    bool gearFromChest(const std::string& type, const std::vector<int>& around, unsigned luck, const Spot& from) {
+        if (!gearDrops || swaps(type, false) != 2) return false;
+        const ItemDef* d = gearLike(type); const int m = !around.empty() && luck % 2 ? around[luck / 2 % around.size()] : anyMaterial(int(luck / 7 % 1000));
+        makeRoom(); waiting.push_back({d->id, m, statsFor(*d, m).durability}); if (!squeeze()) { waiting.pop_back(); return false; }
+        theirs[type] = TAKEN; dropped.push_back({waiting.back().stand, from, !from.known}); dirty = true; return true;
     }
     // The player picked something up.
     void pickedUp(int stand) {

@@ -15,7 +15,7 @@ namespace crash {
 enum Care { FULL, NO_BENDING, NOTHING };  // how much the mod leaves out. NOTHING also sets aside the models and characters made with the app
 inline const char* const kCare[] = {"everything is on", "armor isn't shown on characters and the game's backpack isn't used", "Survival Mode and everything made with the app are off"};
 
-struct State { wchar_t file[MAX_PATH + 32] = L"", starting[MAX_PATH + 32] = L""; std::atomic<int> count{0}; std::atomic<uintptr_t> seen[24] = {}; std::atomic<bool> startOver{false}; std::atomic<ULONGLONG> hit{0}; HANDLE hold = INVALID_HANDLE_VALUE; DWORD busy = TLS_OUT_OF_INDEXES; std::atomic<bool> full{false}; };
+struct State { wchar_t file[MAX_PATH + 32] = L"", starting[MAX_PATH + 32] = L""; std::atomic<int> count{0}; std::atomic<uintptr_t> seen[24] = {}; std::atomic<bool> startOver{false}; std::atomic<ULONGLONG> hit{0}; HANDLE hold = INVALID_HANDLE_VALUE; DWORD busy = TLS_OUT_OF_INDEXES; std::atomic<bool> full{false}; std::atomic<uintptr_t> mayFail{0}, instead{0}; };
 inline State& state() { static State s; return s; }
 
 // Only Windows' own calls and memory on the stack, because anything else may be what just broke.
@@ -38,7 +38,10 @@ inline LONG outOfStack(EXCEPTION_POINTERS* e) {
     t.add("\r\n"); t.save(s.file); return EXCEPTION_CONTINUE_SEARCH;
 }
 inline void keepRoom() { ULONG n = 0x10000; SetThreadStackGuarantee(&n); }  // for this thread, so that the above can run
+// One place in the mod's own code that may find nothing where it looks, and where to go on then.
+inline void expect(uintptr_t at, uintptr_t instead) { state().instead = instead; state().mayFail = at; }
 inline LONG CALLBACK onException(EXCEPTION_POINTERS* e) {
+    if (const uintptr_t at = state().mayFail; at && e->ContextRecord->Rip == at) { e->ContextRecord->Rip = state().instead; return EXCEPTION_CONTINUE_EXECUTION; }
     if (e->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) return outOfStack(e);
     const DWORD code = e->ExceptionRecord->ExceptionCode; const uintptr_t at = (uintptr_t)e->ExceptionRecord->ExceptionAddress;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_IN_PAGE_ERROR) return EXCEPTION_CONTINUE_SEARCH;

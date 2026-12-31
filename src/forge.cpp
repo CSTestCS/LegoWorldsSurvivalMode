@@ -591,7 +591,7 @@ static std::string checkEverything(const World& w, const Progress& say) {  // wh
     for (auto& i : c.items.all) if (c.items.lasting(i)) test("item " + i.id, [&] { return w.finder->item(i, c.items.folders); });
     o << good << " fine, " << bad << " not\n";
     // What the mod takes each of the game's items for.
-    std::string is[7]; for (auto& i : c.items.all) { std::string& to = is[i.block.empty() ? 6 : c.items.lasting(i) ? 0 : c.items.makeable(i) ? 1 : c.items.food(i) ? 2 : sm::gamesTool(i.id) ? 4 : c.items.says(i, {"CONSUMABLE"}) || content::GameItems::hatches(i) ? 3 : i.kind == content::GameItem::WORN ? 5 : 6]; to += (to.empty() ? "" : ", ") + i.id; }
+    std::string is[7]; for (auto& i : c.items.all) { std::string& to = is[i.block.empty() ? 6 : c.items.lasting(i) ? 0 : c.items.makeable(i) ? 1 : c.items.food(i) ? 2 : sm::gamesTool(i.id) ? 4 : c.items.counted(i) || content::GameItems::hatches(i) ? 3 : i.kind == content::GameItem::WORN ? 5 : 6]; to += (to.empty() ? "" : ", ") + i.id; }
     const char* const what[] = {"Gear that turns up and can be made", "Gear that can only be made", "Food", "What there is a number of", "The game's own tools", "Worn", "Not things of their own"}; o << "\nThe game's items:\n"; for (int k = 0; k < 7; k++) o << "  " << what[k] << ": " << is[k] << "\n"; return o.str();
 }
 // What Windows itself wrote down about the game's crashes: the time, the file that failed, and where in it.

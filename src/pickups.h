@@ -201,8 +201,8 @@ typedef void (*HandFn)(uint8_t*); static HandFn g_hand; static std::string g_ins
 static void hkHand(uint8_t* entry) {
     bool done = false; if (g_on && g_gear && g_chests) safely("What is in a chest", [&] {
         uint8_t *type = look(entry, 0x50), *who = look(entry, 0x38), *amount = look(entry, 0x28); if (!type || !amount || who != player()) return;
-        const std::string name = nameOf(type); sm::Spot from; { std::lock_guard<std::mutex> l(g_lock); if (!g_game.enabled) return; done = g_game.outOfChest(name, from); }
-        if (!done && name == g_inside && !sm::gamesTool(name) && !firstWorld()) { std::lock_guard<std::mutex> l(g_lock); g_game.meals.push_back({name, from, true}); done = true; }
+        const std::string name = nameOf(type); sm::Spot from; const float at_[3] = {look<float>(who, 0x180), look<float>(who, 0x184), look<float>(who, 0x188)}; const std::vector<int> around = terrain::around(at_); { std::lock_guard<std::mutex> l(g_lock); if (!g_game.enabled) return; done = g_game.outOfChest(name, from); }
+        if (!done && name == g_inside && !sm::gamesTool(name) && !firstWorld()) { std::lock_guard<std::mutex> l(g_lock); if (!g_game.gearFromChest(name, around, unsigned(rand()) * 32768u + unsigned(rand()), from)) g_game.meals.push_back({name, from, true}); done = true; }
         g_inside.clear(); if (!done) return;
         static int told; if (told < 10) { told++; logLine("%s falls out of a chest", name.c_str()); }
         call(0xB9E720, entry, look<int>(amount, 0x48), look<int>(amount, 0x4C), 100, uintptr_t(0));  // the studs that come with it

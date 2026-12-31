@@ -55,7 +55,7 @@ static void pack() {
 // --- The game's own items -----------------------------------------------------------------------------------------------------------
 // What the game lets the player have, it lets them have for good. In survival mode that is swapped for gear of the same kind, which is
 // made of something and wears out. The rules remember what it was. With survival mode off the player has all of it back.
-static constexpr uint32_t kCounted = 0x1391370, kOwns = 0x13910D0, kAsks = 0x15154D0, kTakes = 0x1391E50, kSets = 0x2AA5B60, kSet = 0x693A50, kByHash = 0x7859B0, kHash = 0x0DE060;
+static constexpr uint32_t kOwns = 0x13910D0, kAsks = 0x15154D0, kTakes = 0x1391E50, kSets = 0x2AA5B60, kSet = 0x693A50, kByHash = 0x7859B0, kHash = 0x0DE060;
 static std::atomic<bool> g_swaps{false}; static std::map<std::string, double> g_lent;    // those that someone asks for right now, and until when the player has them back. Game thread only
 static bool has(uint8_t* list, uint8_t* type, uint8_t** entry = nullptr) { return stateOf(list, (const char*)type + 0x10, entry) >= 2; }
 static void giveBack(uint8_t* list, uint8_t* type) { give(list, type, true); }
@@ -81,7 +81,7 @@ static void swap(uint8_t* who) {
         auto t = theirs.find(id); const int was = t == theirs.end() ? 0 : t->second;
         if (!have && was != sm::Survival::DUE) { if (was == sm::Survival::BACK) { std::lock_guard<std::mutex> l(g_lock); g_game.theirs.erase(id); g_game.dirty = true; } continue; }
         static std::set<std::string> stays; if (stays.count(id)) continue;
-        int how; { std::lock_guard<std::mutex> l(g_lock); how = g_game.swaps(id, entry && at<int>(entry, 0x1C) > 0); } if (!how || call<uint8_t>(kCounted, list, type)) continue;
+        int how; { std::lock_guard<std::mutex> l(g_lock); how = g_game.swaps(id, entry && at<int>(entry, 0x1C) > 0); } if (!how) continue;
         if (++done > 12) { more = true; break; }
         const bool held = type == hand; if (have) lose(list, who, type); if (has(list, type)) { stays.insert(id); logLine("%s can't be taken from the player", id.c_str()); continue; }
         std::lock_guard<std::mutex> l(g_lock); g_game.theirs[id] = sm::Survival::TAKEN; g_game.dirty = true; if (how < 2) continue;
@@ -119,6 +119,20 @@ static uint8_t hkAsks(uint8_t* wish, uint8_t* who) {
 }
 typedef uintptr_t (*TakesFn)(uint8_t*, uint8_t*, uintptr_t, uintptr_t); static TakesFn g_takes;
 static uintptr_t hkTakes(uint8_t* list, uint8_t* type, uintptr_t c, uintptr_t d) { if (g_on && g_swaps && type) safely("What a quest takes", [&] { if (const std::string id = nameOf(type); keptBack(id)) lend(list, id, 5); }, &g_swaps); return g_takes(list, type, c, d); }
+// Doors, machines and the like that only work with something the player has, and take it. Gear of that kind does as well.
+static constexpr uint32_t kNeeds = 0xB8E880, kValue = 0xD8D6A0;
+typedef uintptr_t (*NeedsFn)(uint8_t*, uint8_t*, uint8_t*, int*, uint8_t*); static NeedsFn g_needs;
+static uintptr_t hkNeeds(uint8_t* self, uint8_t* who, uint8_t* values, int* state, uint8_t* ask) {
+    if (g_on && g_swaps && who && who == player()) safely("What something needs", [&] {
+        uint32_t what = call<uint32_t>(kHash, "item_requirement", 0x811C9DC5u); uint8_t *list = global(kOwned), *items = global(kItems); std::string mine; int left = 32; if (!list || !items) return;
+        for (uint8_t* n = call<uint8_t*>(kValue, values, (void*)&what); n && left--; n = look(n, 0x18)) if (uint8_t* type = call<uint8_t*>(kByHash, items, (void*)(n + 0x48))) {
+            if (has(list, type)) return;
+            const std::string id = nameOf(type); std::lock_guard<std::mutex> l(g_lock); if (mine.empty() && g_game.enabled && g_game.gearFor(id) >= 0) mine = id;
+        }
+        if (!mine.empty()) lend(list, mine, 5);
+    }, &g_swaps);
+    return g_needs(self, who, values, state, ask);
+}
 // Some characters can only be hurt by some things, which the game knows by name. The player's gear has names of the mod's, so it is asked
 // about as what it is like, as what it is and as what it is made of.
 static constexpr uint32_t kHurts = 0xC083C0, kApply = 0xC08270;
@@ -266,8 +280,9 @@ static void install(bool test) {
     g_speed = patch::put(g_base, {{kSpeed, {0x48, 0x8B, 0xC4, 0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0x68, 0xA1}, (void*)hkPaced, (void**)&g_paced}}, "speed");
     g_fights = patch::put(g_base, {{0x614190, {0x48, 0x8B, 0xC4, 0x55, 0x53, 0x56, 0x57, 0x48, 0x8D, 0xA8, 0x88, 0xFD, 0xFF, 0xFF}, (void*)hkStrike, (void**)&g_strike}}, "who hits whom");
     g_jump = patch::put(g_base, {{0xEAFA50, {0x48, 0x8B, 0xC4, 0x57, 0x48, 0x81, 0xEC, 0x80, 0, 0, 0, 0x48, 0xC7, 0x40, 0x98, 0xFE, 0xFF, 0xFF, 0xFF}, (void*)hkLeap, (void**)&g_leap}}, "jump");
-    g_swaps = fits({{kCounted, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kSet, {0x44, 0x8B, 0x02, 0x8B, 0x91}}, {kByHash, {0x4C, 0x8B, 0x15, 0xC9, 0xAE}}, {kHash, {0x4C, 0x8B, 0xC1, 0x48, 0x85}}}, "the game's own items") && patch::put(g_base, {{kOwns, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x57, 0x41, 0x56}, (void*)lwsm_owns, (void**)&g_owns},
-        {kAsks, {0x40, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x81, 0xF0, 0, 0, 0}, (void*)hkAsks, (void**)&g_asks}, {kTakes, {0x4C, 0x89, 0x44, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56}, (void*)hkTakes, (void**)&g_takes}}, "item swap");
+    g_swaps = fits({{kSet, {0x44, 0x8B, 0x02, 0x8B, 0x91}}, {kByHash, {0x4C, 0x8B, 0x15, 0xC9, 0xAE}}, {kHash, {0x4C, 0x8B, 0xC1, 0x48, 0x85}}, {kValue, {0x4C, 0x8B, 0x49, 0x28, 0x4D}}}, "the game's own items") && patch::put(g_base, {{kOwns, {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x56, 0x57, 0x41, 0x56}, (void*)lwsm_owns, (void**)&g_owns},
+        {kAsks, {0x40, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x81, 0xF0, 0, 0, 0}, (void*)hkAsks, (void**)&g_asks}, {kTakes, {0x4C, 0x89, 0x44, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56}, (void*)hkTakes, (void**)&g_takes},
+        {kNeeds, {0x48, 0x89, 0x5C, 0x24, 0x20, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x50}, (void*)hkNeeds, (void**)&g_needs}}, "item swap");
     g_rules = fits({{kApply, {0x40, 0x53, 0x48, 0x83, 0xEC}}}, "special hearts") && patch::put(g_base, {{kHurts, {0x40, 0x55, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x45, 0x33, 0xE4}, (void*)hkHurts, (void**)&g_hurts}}, "special hearts");
     g_gifts = fits({{0xD8C080, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {0xEA9290, {0x48, 0x89, 0x54, 0x24, 0x10}}, {0xD79710, {0x40, 0x57, 0x48, 0x83, 0xEC}}}, "abilities");
     g_first = fits({{kNumber, {0x40, 0x53, 0x48, 0x83, 0xEC}}, {kFind, {0x48, 0x8B, 0xC4, 0x4C, 0x89}}, {kSay, {0x40, 0x55, 0x56, 0x57, 0x41}}}, "help with the first world");
